@@ -8,7 +8,8 @@ import type {
   DecisionStage,
   ExecutionStrategyTier,
 } from "../execution/types.js";
-import type { ToolExecutionObservation } from "./run-efficiency.js";
+import type { TaskExecutionDomain } from "../types.js";
+import type { StallKind, ToolExecutionObservation } from "./run-efficiency.js";
 
 export interface TaskComplexityDimensions {
   estimatedSteps: "single" | "few" | "multi";
@@ -66,15 +67,16 @@ export function extractPromptConstraints(prompt: string): string[] {
   const text = String(prompt ?? "").trim();
   if (!text) return [];
   const clauses = text
-    .split(/[。！？；.!?\n]+/)
+    // In paths, versions and URLs, ASCII punctuation can occur inside a token.
+    .split(/[。！？；\n]+|[.!?]+(?=\s|$)/)
     .map((c) => c.trim())
     .filter(Boolean);
   const matched: string[] = [];
   const constraintRe =
-    /(?:禁止|不得|不要|严禁|切勿|不能|必须|只允许|仅限|只读|不可|must\s+not|do\s+not|don't|never|read-only|without\s+modifying)/i;
+    /(?:禁止|不得|不要|严禁|切勿|不能|必须|只允许|仅限|只读|不可|\b(?:must|only|do\s+not|don't|never|read-only|without\s+modifying)\b)/i;
   for (const clause of clauses) {
     if (constraintRe.test(clause)) {
-      const normalized = clause.replace(/^[-*•\d.)、\s]+/, "").trim().slice(0, 160);
+      const normalized = clause.replace(/^(?:[-*•]\s+|\d+[.)]\s+|\d+、\s*)/, "").trim().slice(0, 160);
       if (normalized && !matched.includes(normalized)) {
         matched.push(normalized);
       }
@@ -585,14 +587,38 @@ export function analyzeStallAndStrategyShift(input: {
   maxNoProgressTurns?: number;
   attemptedTools?: string[];
   hasActivePlan?: boolean;
+  domain?: TaskExecutionDomain;
+  stallKind?: StallKind;
 }): StallStrategyAnalysis {
   const maxNoProgress = input.maxNoProgressTurns ?? 12;
   const tool = input.failedTool ?? "unknown_tool";
   const fp = input.failureFingerprint ?? "repeated_unproductive_action";
+  const domain = input.domain;
+  const stallKind = input.stallKind;
 
-  // 1. 失败根因分析
+  // 1. 失败根因分析（按执行域 + 停滞类型分流，避免把非编码任务误判为仓库探索）
   let failureRootCause = `工具 ${tool} 连续受阻 (${fp.slice(0, 120)})`;
-  if (/^(?:patch|edit_file|patch_anchored|write|write_file)$/.test(tool)) {
+  if (domain === "computer_use") {
+    if (stallKind === "zero_delta_mutation") {
+      failureRootCause = `连续 ${input.noProgressTurns} 次桌面输入后窗口画面与 UI 结构均未变化，可能是窗口未聚焦、坐标缩放/DPI 偏差或目标控件不响应背景输入`;
+    } else if (stallKind === "oscillation" || stallKind === "state_revisit" || stallKind === "exact_repeat") {
+      failureRootCause = `桌面交互出现重复或来回切换循环 (${fp.slice(0, 120)})，继续重复相同动作无法推进目标状态`;
+    } else if (stallKind === "error_streak") {
+      failureRootCause = `桌面工具 (${tool}) 连续报错 (${fp.slice(0, 120)})，可能是快照已过期、目标元素不可交互或拖拽/坐标参数不符合约束`;
+    } else {
+      failureRootCause = `桌面交互 (${tool}) 连续 ${input.noProgressTurns} 步未产生新的画面或 UI 结构变化`;
+    }
+  } else if (domain === "research") {
+    if (stallKind === "exact_repeat" || stallKind === "zero_novel_info") {
+      failureRootCause = `信息检索/浏览 (${tool}) 连续 ${input.noProgressTurns} 步未返回新信息，可能是查询词重复或目标页面内容未变`;
+    } else if (stallKind === "oscillation" || stallKind === "state_revisit") {
+      failureRootCause = `网页浏览出现反复跳转循环 (${fp.slice(0, 120)})`;
+    } else {
+      failureRootCause = `信息检索工具 (${tool}) 连续受阻 (${fp.slice(0, 120)})`;
+    }
+  } else if (domain === "document") {
+    failureRootCause = `文档/产物生成流程 (${tool}) 连续 ${input.noProgressTurns} 步未推进最终产物写入或校验`;
+  } else if (/^(?:patch|edit_file|patch_anchored|write|write_file)$/.test(tool)) {
     failureRootCause = `编辑工具 ${tool} 锚点或目标行不匹配，继续盲目修补会导致补丁漂移`;
   } else if (/^bash$/.test(tool)) {
     failureRootCause = `命令执行 (${tool}) 连续失败或无状态推进，可能是命令参数、路径或环境依赖不满足`;
@@ -606,10 +632,22 @@ export function analyzeStallAndStrategyShift(input: {
     ? "当前策略仍处于正常探索窗口内"
     : `当前策略已失效（连续失败 ${input.consecutiveFailures} 次，无进展 ${input.noProgressTurns} 轮），禁止原样重试`;
 
-  // 3. 替代执行路径搜索（返回真实 Qling 工具链名称）
+  // 3. 替代执行路径搜索（按领域给出真实可用的替代工具链）
   let alternativeTools: string[] = [];
   let alternativeApproach = "";
-  if (/^(?:patch|edit_file)$/.test(tool)) {
+  if (domain === "computer_use") {
+    alternativeTools = tool === "vision_analyze" ? ["computer_use"] : ["computer_use", "vision_analyze"];
+    alternativeApproach =
+      "停止重复无效点击或拖拽；先调用 computer_use(action=\"capture\") 刷新最新 UIA 元素树，优先使用 element 索引、键盘快捷键 (key) 或 vision_analyze 核对窗口真实尺寸与坐标缩放；若窗口不响应背景输入则向用户说明阻塞根因";
+  } else if (domain === "research") {
+    alternativeTools = ["web_search", "url_fetch", "browser_act"];
+    alternativeApproach =
+      "停止重复相同的查询或抓取；更换检索关键词、切换权威信源或使用 browser_act 获取渲染后的页面快照，若已有足够证据则直接汇总交付";
+  } else if (domain === "document") {
+    alternativeTools = ["write", "read", "bash"];
+    alternativeApproach =
+      "停止继续探索；直接将已整理的素材写入目标文档/产物文件并校验文件非空及格式正确";
+  } else if (/^(?:patch|edit_file)$/.test(tool)) {
     alternativeTools = ["read_anchored", "patch_anchored"];
     alternativeApproach =
       "先使用 read_anchored 获取带行号与锚点哈希的最新片段，再调用 patch_anchored 精确替换";
@@ -631,6 +669,28 @@ export function analyzeStallAndStrategyShift(input: {
       "切换工具路径：先核对输入参数与前置文件状态，必要时拆分步骤";
   }
 
+  // 3b. 已试过的替代工具不再重复推荐。
+  // 旧实现每次都给出同一份建议：模型照做、仍然失败、下一轮又收到同一句"建议改用 X"，
+  // 于是陷入"建议 → 照做 → 再建议"的空转。这里把已经试过的工具剔掉，
+  // 若全部试过则明确要求换**方法**（改参数/改文件/改计划），而不是再换工具。
+  const attempted = new Set((input.attemptedTools ?? []).map((name) => name.trim()).filter(Boolean));
+  const untriedAlternatives = alternativeTools.filter((name) => !attempted.has(name));
+  const alternativesExhausted = attempted.size > 0 && untriedAlternatives.length === 0;
+  if (alternativesExhausted) {
+    alternativeApproach =
+      domain === "computer_use"
+        ? "当前桌面交互工具均已尝试但目标状态仍未变化；不要再重复相同坐标或动作，改为切换交互方式（快捷键 / UIA 元素索引 / 核对窗口真实坐标与 DPI），或诚实报告具体桌面阻塞原因"
+        : domain === "research"
+          ? "检索与抓取工具均已尝试且未获得新增信息；不要再重复抓取，改为更换全新检索维度或基于已有证据直接总结回答"
+          : `上述替代工具均已尝试且未奏效；不要再更换工具，改为缩小问题范围：` +
+            `只针对最近一次失败的最小输入重跑、或先用 read 精确核对参数/路径，再决定是否改计划`;
+  } else if (untriedAlternatives.length < alternativeTools.length) {
+    alternativeApproach += `（已尝试过 ${alternativeTools
+      .filter((name) => attempted.has(name))
+      .join(", ")}，本次请用未试过的工具）`;
+  }
+  const effectiveAlternatives = alternativesExhausted ? [] : untriedAlternatives;
+
   // 4. 是否需要更新计划
   const shouldReplan =
     !strategyEffective && (Boolean(input.hasActivePlan) || input.noProgressTurns >= 5);
@@ -645,7 +705,9 @@ export function analyzeStallAndStrategyShift(input: {
     `<strategy_shift>`,
     `1. 失败根因分析: ${failureRootCause}`,
     `2. 策略有效性评估: ${effectivenessDiagnosis}`,
-    `3. 替代执行路径: 建议改用 [${alternativeTools.join(" → ")}] — ${alternativeApproach}`,
+    effectiveAlternatives.length > 0
+      ? `3. 替代执行路径: 建议改用 [${effectiveAlternatives.join(" → ")}] — ${alternativeApproach}`
+      : `3. 替代执行路径: 无未尝试的替代工具 — ${alternativeApproach}`,
     shouldReplan
       ? `4. 计划调整指令: 当前路径受阻，请调用 planner (action="replan") 或 todo 更新剩余子任务，保留已验证完成的步骤。`
       : `4. 计划调整指令: 修正当前操作参数后继续推进。`,
@@ -656,7 +718,7 @@ export function analyzeStallAndStrategyShift(input: {
     failureRootCause,
     strategyEffective,
     effectivenessDiagnosis,
-    alternativeTools,
+    alternativeTools: effectiveAlternatives,
     alternativeApproach,
     shouldReplan,
     shouldTerminateSafely,

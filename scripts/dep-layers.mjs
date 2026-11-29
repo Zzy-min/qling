@@ -91,6 +91,7 @@ export function layerOf(rel) {
     p === "daemon.ts" ||
     p === "dashboard-server.ts" ||
     p.startsWith("dashboard/") ||
+    p.startsWith("desktop/") ||
     p.endsWith("-report.ts") ||
     p === "doctor.ts" ||
     p === "statusline.ts" ||

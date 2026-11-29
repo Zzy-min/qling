@@ -100,6 +100,7 @@ export interface ManagedCommandResult {
   stdout: string;
   stderr: string;
   timedOut: boolean;
+  aborted?: boolean;
   terminationConfirmed: boolean;
 }
 
@@ -112,7 +113,18 @@ export function runManagedCommand(input: {
   env: NodeJS.ProcessEnv;
   timeoutMs: number;
   outputLimit?: number;
+  signal?: AbortSignal;
 }): Promise<ManagedCommandResult> {
+  if (input.signal?.aborted) {
+    return Promise.resolve({
+      code: 1,
+      stdout: "",
+      stderr: "command canceled before start",
+      timedOut: false,
+      aborted: true,
+      terminationConfirmed: true,
+    });
+  }
   return new Promise((resolve) => {
     const runtime = input.runtime ?? "native";
     const direct = Boolean(input.executable);
@@ -154,6 +166,7 @@ export function runManagedCommand(input: {
     let stdout = "";
     let stderr = "";
     let timedOut = false;
+    let aborted = false;
     let resolved = false;
     let closeCode: number | null = null;
     let closeError: Error | undefined;
@@ -161,22 +174,46 @@ export function runManagedCommand(input: {
     child.stdout?.on("data", (chunk) => { stdout = (stdout + String(chunk)).slice(-limit); });
     child.stderr?.on("data", (chunk) => { stderr = (stderr + String(chunk)).slice(-limit); });
 
+    const onAbort = () => {
+      if (resolved || aborted || timedOut) return;
+      aborted = true;
+      clearTimeout(timer);
+      termination = terminateManagedProcessTree({ child, runtime, ...(wslPidFile ? { wslPidFile } : {}) });
+      void termination.finally(() => finish());
+    };
+
     const finish = async () => {
       if (resolved) return;
-      if (timedOut && !termination) return;
+      if ((timedOut || aborted) && !termination) return;
       resolved = true;
       clearTimeout(timer);
+      if (input.signal) input.signal.removeEventListener("abort", onAbort);
       const terminationConfirmed = termination ? await termination : true;
-      if (wslPidFile && !timedOut) {
+      if (wslPidFile && !timedOut && !aborted) {
         try { await execFileAsync("wsl.exe", ["rm", "-f", wslPidFile], { windowsHide: true, timeout: 2_000 }); } catch {}
       }
-      resolve({ code: closeCode ?? 1, stdout, stderr: `${stderr}${closeError?.message ?? ""}`, timedOut, terminationConfirmed });
+      resolve({
+        code: closeCode ?? 1,
+        stdout,
+        stderr: `${stderr}${closeError?.message ?? ""}`,
+        timedOut,
+        ...(aborted ? { aborted: true } : {}),
+        terminationConfirmed,
+      });
     };
     const timer = setTimeout(() => {
+      if (resolved || aborted) return;
       timedOut = true;
       termination = terminateManagedProcessTree({ child, runtime, ...(wslPidFile ? { wslPidFile } : {}) });
       void termination.finally(() => finish());
     }, input.timeoutMs);
+    if (input.signal) {
+      if (input.signal.aborted) {
+        onAbort();
+      } else {
+        input.signal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
     child.once("error", (error) => { closeError = error; void finish(); });
     child.once("close", (code) => { closeCode = code; void finish(); });
   });

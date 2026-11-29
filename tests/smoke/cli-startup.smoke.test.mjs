@@ -1198,24 +1198,32 @@ test("cli startup smoke: permissions explain exits with code 0 and keeps secrets
 });
 
 test("cli startup smoke: config exits with code 0 and redacts local secrets", () => {
-  const result = spawnSync(process.execPath, [ENTRY, "配置"], {
-    encoding: "utf-8",
-    env: {
-      ...process.env,
-      QLING_LLM_MODEL: "local-config-model",
-      QLING_LLM_API_KEY: "sk-smoke-secret",
-      QLING_LLM_ENDPOINT: "https://user:pass@example.com/v1?token=smoke-secret",
-    },
-  });
+  // 隔离状态目录：宿主 ~/.qling/auth/connections.json 里若存在 active 连接，
+  // applyActiveAuthProfile 会用它覆盖 env 里的 provider/model/endpoint，
+  // 断言就会读到宿主真实配置而不是本测试注入的值。
+  const stateRoot = mkdtempSync(join(tmpdir(), "qling-cli-config-"));
+  try {
+    const result = spawnSync(process.execPath, [ENTRY, "--file-state-dir", stateRoot, "配置"], {
+      encoding: "utf-8",
+      env: {
+        ...process.env,
+        QLING_LLM_MODEL: "local-config-model",
+        QLING_LLM_API_KEY: "sk-smoke-secret",
+        QLING_LLM_ENDPOINT: "https://user:pass@example.com/v1?token=smoke-secret",
+      },
+    });
 
-  assert.equal(result.status, 0);
-  assert.match(result.stdout, /本地配置摘要/);
-  assert.match(result.stdout, /Model\s*: local-config-model/);
-  assert.match(result.stdout, /Api key\s*: set\(redacted\)/);
-  assert.match(result.stdout, /Endpoint\s*: https:\/\/example\.com\/v1/);
-  assert.doesNotMatch(result.stdout, /sk-smoke-secret/);
-  assert.doesNotMatch(result.stdout, /smoke-secret/);
-  assert.doesNotMatch(result.stdout, /user:pass/);
+    assert.equal(result.status, 0);
+    assert.match(result.stdout, /本地配置摘要/);
+    assert.match(result.stdout, /Model\s*: local-config-model/);
+    assert.match(result.stdout, /Api key\s*: set\(redacted\)/);
+    assert.match(result.stdout, /Endpoint\s*: https:\/\/example\.com\/v1/);
+    assert.doesNotMatch(result.stdout, /sk-smoke-secret/);
+    assert.doesNotMatch(result.stdout, /smoke-secret/);
+    assert.doesNotMatch(result.stdout, /user:pass/);
+  } finally {
+    rmSync(stateRoot, { recursive: true, force: true });
+  }
 });
 
 test("cli startup smoke: mcp exits with code 0 and redacts local mcp secrets", () => {

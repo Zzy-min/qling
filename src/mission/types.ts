@@ -80,6 +80,15 @@ export function missionStatusToLifecyclePhase(
   }
 }
 
+export type MissionPriority = "low" | "normal" | "high" | "critical";
+
+export interface MissionUnknownSideEffect {
+  toolCallId: string;
+  tool: string;
+  recordedAt: number;
+  reason?: string;
+}
+
 export interface Mission {
   id: string;
   name: string;
@@ -103,6 +112,14 @@ export interface Mission {
   sessionId: string;
   workflowRunId?: string;
   sourceMissionId?: string;
+  /** Core 5.0: 任务依赖的父 Mission ID 列表（全部 succeeded 后才可调度） */
+  dependsOn?: string[];
+  /** Core 5.0: 调度优先级（默认 normal） */
+  priority?: MissionPriority;
+  /** Core 5.0: 任务级超时预算（毫秒） */
+  timeoutMs?: number;
+  /** Core 5.0: 存在未知结果的非幂等副作用，恢复前需人工/状态核实 */
+  pendingSideEffectVerifications?: MissionUnknownSideEffect[];
 
   /** 执行上下文快照 */
   lastContext: Message[];

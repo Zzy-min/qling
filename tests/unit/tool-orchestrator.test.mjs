@@ -198,6 +198,9 @@ test("executePreparedTools reports successful file mutations for the run ledger"
     const actionFingerprint = `write:${createHash("sha256").update(JSON.stringify({ content: "hello", path: "created.txt" })).digest("hex")}`;
     assert.deepEqual(result.observations, [{
       tool: "write",
+      outputLength: 7,
+      outputHash: createHash("sha256").update("written").digest("hex"),
+      actionKind: "mutate",
       failed: false,
       actionFingerprint,
       failureFingerprint: undefined,

@@ -644,3 +644,79 @@ export function loadWorkspaceTaskPlan(
     return null;
   }
 }
+
+const CHINESE_STOP_WORDS = new Set([
+  "这个", "那个", "一下", "进行", "可以", "以及", "通过", "需要", "如何", "怎么",
+  "什么", "请帮", "帮我", "查看", "显示", "返回", "我们", "你们", "他们", "并且",
+  "或者", "虽然", "但是", "因为", "所以", "如果", "为了", "关于", "根据", "针对",
+  "对于", "开始", "完成", "实现", "处理", "相关", "代码", "项目", "任务", "问题"
+]);
+
+export function isPlanRelevantToPrompt(
+  plan: StructuredTaskPlan | null | undefined,
+  userPrompt: string,
+  options?: {
+    sessionId?: string;
+    nowMs?: number;
+    maxContinueAgeMs?: number;
+  }
+): boolean {
+  if (!plan || !plan.objective) return false;
+  const planSessionId = (plan as { sessionId?: string }).sessionId;
+  if (options?.sessionId && planSessionId && planSessionId !== options.sessionId) {
+    return false;
+  }
+  const prompt = userPrompt.trim().toLowerCase();
+  const objective = plan.objective.trim().toLowerCase();
+  if (!prompt || !objective) return false;
+  if (prompt.includes(objective) || objective.includes(prompt)) return true;
+  if (
+    !(options?.sessionId && !planSessionId) &&
+    /(?:继续|接着|按照计划|执行计划|推进|下一步|实施计划|完成计划|continue|proceed|next\s+step|implement\s+plan)/i.test(
+      prompt
+    )
+  ) {
+    const nowMs = options?.nowMs ?? Date.now();
+    const maxContinueAgeMs = options?.maxContinueAgeMs ?? 6 * 60 * 60 * 1000;
+    const planUpdatedMs =
+      typeof plan.updatedAt === "number" && Number.isFinite(plan.updatedAt)
+        ? plan.updatedAt
+        : typeof plan.createdAt === "number" && Number.isFinite(plan.createdAt)
+          ? plan.createdAt
+          : 0;
+    if (planUpdatedMs > 0 && nowMs - planUpdatedMs <= maxContinueAgeMs) {
+      return true;
+    }
+  }
+
+  const extractTokens = (text: string): Set<string> => {
+    const tokens = new Set<string>();
+    const latinWords = text.match(/[A-Za-z0-9_]{2,}/g) ?? [];
+    for (const w of latinWords) {
+      tokens.add(w.toLowerCase());
+    }
+    const chineseText = text.replace(/[^\u4e00-\u9fa5]+/g, " ").trim();
+    for (const chunk of chineseText.split(/\s+/)) {
+      if (chunk.length >= 2) {
+        for (let i = 0; i < chunk.length - 1; i++) {
+          const gram = chunk.slice(i, i + 2);
+          if (!CHINESE_STOP_WORDS.has(gram)) {
+            tokens.add(gram);
+          }
+        }
+      }
+    }
+    return tokens;
+  };
+
+  const promptTokens = extractTokens(prompt);
+  const objTokens = extractTokens(objective);
+  let overlapCount = 0;
+  for (const token of objTokens) {
+    if (promptTokens.has(token)) {
+      overlapCount++;
+    }
+  }
+  return overlapCount >= 1;
+}
+

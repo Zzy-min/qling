@@ -28,8 +28,9 @@ import { actionPendingKey } from "./task-actions";
 import { useDashboardLayout } from "./useDashboardLayout";
 import { ActivityPanel } from "./ui/ActivityPanel";
 import { DetailPane } from "./ui/DetailPane";
-import { DashboardHeader, SummaryStrip, TrustLine } from "./ui/Header";
+import { DashboardHeader, SummaryStrip, TrustLine, type WorkbenchDrawerId } from "./ui/Header";
 import { Icon } from "./ui/Icon";
+import { InspectorDrawer } from "./ui/InspectorDrawer";
 import { SessionRail } from "./ui/SessionRail";
 import { TaskExplorer } from "./ui/TaskExplorer";
 import { Toast, type Notice } from "./ui/Toast";
@@ -73,6 +74,13 @@ function DashboardApp() {
 
   const [notice, setNotice] = useState<Notice | null>(null);
   const [actionPending, setActionPending] = useState<string | null>(null);
+  const [theme, setTheme] = useState<"dark" | "light">("dark");
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const [activeDrawer, setActiveDrawer] = useState<WorkbenchDrawerId>("none");
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
 
   const deferredSearch = useDeferredValue(filters.search);
   const effectiveFilters = useMemo<DashboardFilters>(
@@ -188,12 +196,28 @@ function DashboardApp() {
             snapshotError={snapshotError}
             refreshing={refreshing}
             onRefresh={refreshWithNotice}
+            theme={theme}
+            onToggleTheme={() => setTheme((cur) => (cur === "dark" ? "light" : "dark"))}
+            railCollapsed={railCollapsed}
+            onToggleRail={() => setRailCollapsed((cur) => !cur)}
+            activeDrawer={activeDrawer}
+            onSelectDrawer={setActiveDrawer}
           />
           <TrustLine snapshot={snapshot} />
           <SummaryStrip snapshot={snapshot} />
+          <InspectorDrawer
+            active={activeDrawer}
+            snapshot={snapshot}
+            onClose={() => setActiveDrawer("none")}
+            onNotify={notify}
+          />
         </div>
 
-        <div className="workbench" data-detail={detail.state.status === "idle" ? "empty" : "open"}>
+        <div
+          className="workbench"
+          data-detail={detail.state.status === "idle" ? "empty" : "open"}
+          data-rail={railCollapsed ? "collapsed" : "open"}
+        >
           <div className="workbench-background" inert={backgroundInert}>
             <SessionRail
               sessions={snapshot?.sessions ?? []}

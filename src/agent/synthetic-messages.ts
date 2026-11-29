@@ -68,3 +68,12 @@ export function upsertSyntheticMessage(
 export function isSyntheticMessage(message: Message): boolean {
   return Boolean(message.synthetic_reason);
 }
+
+export function removeSyntheticMessage(messages: Message[], reason: SyntheticReason): boolean {
+  const index = messages.findIndex((m) => m.synthetic_reason === reason);
+  if (index >= 0) {
+    messages.splice(index, 1);
+    return true;
+  }
+  return false;
+}

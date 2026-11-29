@@ -1,0 +1,350 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import type { DesktopMissionDetailPayload, DesktopMissionSummary } from "@protocol";
+import type { DesktopBridgeClient } from "../lib/desktop-client";
+import { formatRelativeTime, statusMeta } from "../lib/format";
+import { IconPlus, IconRefresh } from "./Icons";
+
+interface MissionCenterProps {
+  client: DesktopBridgeClient;
+  activeSessionId: string;
+  missionSnapshot?: DesktopMissionSummary[];
+  onJumpToSession: (sessionId: string) => void;
+  onToast: (text: string, level?: "info" | "warn" | "error") => void;
+}
+
+export const MissionCenter: React.FC<MissionCenterProps> = ({
+  client,
+  activeSessionId,
+  missionSnapshot,
+  onJumpToSession,
+  onToast,
+}) => {
+  const [missions, setMissions] = useState<DesktopMissionSummary[]>([]);
+  const [filter, setFilter] = useState<"all" | "active" | "failed">("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [expandedEventIdx, setExpandedEventIdx] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<DesktopMissionDetailPayload | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newDesc, setNewDesc] = useState("");
+  const listRequest = useRef(0);
+  const pendingListRequest = useRef<number | null>(null);
+
+  const updateMissions = useCallback((items: DesktopMissionSummary[]) => {
+    setMissions(items);
+    setSelectedId((current) =>
+      items.some((mission) => mission.id === current) ? current : items[0]?.id ?? null
+    );
+  }, []);
+
+  const loadMissions = useCallback(async (reportError = true) => {
+    if (!reportError && pendingListRequest.current !== null) return;
+    const request = ++listRequest.current;
+    pendingListRequest.current = request;
+    try {
+      const res = await client.rpc<{ missions: DesktopMissionSummary[] }>("mission.list");
+      if (request === listRequest.current) updateMissions(res.missions);
+    } catch (err) {
+      if (reportError && request === listRequest.current) {
+        onToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    } finally {
+      if (pendingListRequest.current === request) pendingListRequest.current = null;
+    }
+  }, [client, onToast, updateMissions]);
+
+  useEffect(() => {
+    void loadMissions();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void loadMissions(false);
+    }, 3000);
+    return () => {
+      ++listRequest.current;
+      pendingListRequest.current = null;
+      window.clearInterval(timer);
+    };
+  }, [loadMissions]);
+
+  useEffect(() => {
+    if (missionSnapshot) {
+      ++listRequest.current;
+      updateMissions(missionSnapshot);
+    }
+  }, [missionSnapshot, updateMissions]);
+
+  const selectedUpdate = missions.find((mission) => mission.id === selectedId)?.updatedAt;
+  useEffect(() => {
+    if (!selectedId) return;
+    let current = true;
+    void client.rpc<DesktopMissionDetailPayload>("mission.detail", { id: selectedId }).then(
+      (result) => { if (current) setDetail(result); },
+      () => { if (current) setDetail(null); }
+    );
+    return () => { current = false; };
+  }, [client, selectedId, selectedUpdate]);
+
+  const handleCreate = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newDesc.trim()) return;
+    try {
+      const res = await client.rpc<{ mission: DesktopMissionSummary; missions: DesktopMissionSummary[] }>("mission.create", {
+        name: newName.trim() || "新建桌面使命",
+        description: newDesc.trim(),
+        sessionId: activeSessionId,
+      });
+      ++listRequest.current;
+      updateMissions(res.missions);
+      setSelectedId(res.mission.id);
+      setNewName("");
+      setNewDesc("");
+      setCreating(false);
+      onToast(`已创建 Mission：${res.mission.name}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
+  const handleAction = async (id: string, action: "pause" | "resume" | "cancel" | "retry") => {
+    try {
+      await client.rpc("mission.action", {
+        id,
+        action,
+      });
+      await loadMissions();
+      onToast(`Mission 操作成功：${action}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
+
+  const visibleMissions = missions.filter((m) => {
+    if (filter === "active" && !["queued", "running", "blocked", "paused"].includes(m.status)) return false;
+    if (filter === "failed" && !["failed", "exhausted"].includes(m.status)) return false;
+    const q = searchQuery.trim().toLowerCase();
+    if (q && !m.name.toLowerCase().includes(q) && !m.id.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  return (
+    <div className="full-view" data-testid="mission-center">
+      <div className="view-header">
+        <div>
+          <h1 className="view-title">Mission 任务管理中心</h1>
+          <p className="view-subtitle">
+            基于真实 Qling MissionManager 持久化队列，支持暂停、恢复、取消、重试与审计事件查询。
+          </p>
+        </div>
+        <div style={{ display: "flex", gap: 8 }}>
+          <button type="button" className="btn" onClick={() => void loadMissions()}>
+            <IconRefresh size={13} /> 刷新
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            data-testid="mission-new-toggle"
+            onClick={() => setCreating((v) => !v)}
+          >
+            <IconPlus size={13} /> 新建 Mission
+          </button>
+        </div>
+      </div>
+
+      {creating ? (
+        <form
+          onSubmit={(e) => void handleCreate(e)}
+          style={{ padding: "12px 24px", borderBottom: "1px solid var(--border-subtle)", display: "flex", flexDirection: "column", gap: 8, background: "var(--bg-sidebar)" }}
+        >
+          <div style={{ display: "flex", gap: 8 }}>
+            <input
+              className="field-input"
+              style={{ width: 260 }}
+              placeholder="Mission 名称（如：夜间回归测试）"
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+            />
+            <input
+              className="field-input"
+              style={{ flex: 1 }}
+              placeholder="完整任务目标描述（必填）"
+              data-testid="mission-desc-input"
+              value={newDesc}
+              onChange={(e) => setNewDesc(e.target.value)}
+            />
+            <button type="submit" className="btn btn-primary" data-testid="mission-submit-btn">
+              创建入队
+            </button>
+          </div>
+        </form>
+      ) : null}
+
+      <div className="split-view">
+        <div className="split-left">
+          <input
+            type="search"
+            className="sidebar-search"
+            placeholder="搜索 Mission 名称或 ID…"
+            aria-label="搜索 Mission"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            style={{ marginBottom: 6 }}
+          />
+          <div style={{ display: "flex", gap: 4, marginBottom: 6 }}>
+            {(["all", "active", "failed"] as const).map((f) => (
+              <button
+                key={f}
+                type="button"
+                className={`btn ${filter === f ? "btn-primary" : ""}`}
+                style={{ flex: 1, height: 26, fontSize: 12, justifyContent: "center" }}
+                onClick={() => setFilter(f)}
+              >
+                {f === "all" ? `全部 (${missions.length})` : f === "active" ? "进行中" : "异常"}
+              </button>
+            ))}
+          </div>
+
+          {visibleMissions.length === 0 ? (
+            <div className="empty-state">暂无 Mission 记录</div>
+          ) : (
+            visibleMissions.map((m) => {
+              const st = statusMeta(m.status);
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  className={`session-row ${selectedId === m.id ? "active" : ""}`}
+                  onClick={() => setSelectedId(m.id)}
+                >
+                  <div className="session-row-top">
+                    <span className="session-row-title">{m.name}</span>
+                    <span className={`status-pill tone-${st.tone}`} style={{ height: 18, fontSize: 10.5 }}>
+                      <span className="status-dot" />
+                      {st.label}
+                    </span>
+                  </div>
+                  <div className="session-row-meta">
+                    <span>{m.id}</span>
+                    <span>·</span>
+                    <span>{formatRelativeTime(m.updatedAt)}</span>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+
+        <div className="split-right">
+          {!detail || detail.mission.id !== selectedId ? (
+            <div className="empty-state">选择左侧 Mission 查看任务详情与执行日志</div>
+          ) : (
+            <>
+              <div className="section-card">
+                <div className="row-between">
+                  <div>
+                    <h2 style={{ margin: 0, fontSize: 16 }}>{detail.mission.name}</h2>
+                    <div style={{ fontSize: 12, color: "var(--text-tertiary)", fontFamily: "var(--font-mono)" }}>
+                      {detail.mission.id} · 会话 {detail.mission.sessionId}
+                    </div>
+                  </div>
+                  <span className={`status-pill tone-${statusMeta(detail.mission.status).tone}`}>
+                    <span className="status-dot" />
+                    {statusMeta(detail.mission.status).label}
+                  </span>
+                </div>
+
+                <p style={{ margin: 0, fontSize: 13.5, color: "var(--text-secondary)" }}>
+                  {detail.mission.description}
+                </p>
+
+                {detail.mission.error ? (
+                  <div className="notice-banner err">
+                    <strong>[{detail.mission.error.code}]</strong>
+                    <span>{detail.mission.error.message}</span>
+                  </div>
+                ) : null}
+
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  {["queued", "running", "blocked"].includes(detail.mission.status) ? (
+                    <button type="button" className="btn" onClick={() => void handleAction(detail.mission.id, "pause")}>
+                      暂停任务
+                    </button>
+                  ) : null}
+                  {detail.mission.status === "paused" ? (
+                    <button type="button" className="btn btn-primary" onClick={() => void handleAction(detail.mission.id, "resume")}>
+                      恢复执行
+                    </button>
+                  ) : null}
+                  {!["succeeded", "exhausted", "failed", "canceled"].includes(detail.mission.status) ? (
+                    <button type="button" className="btn btn-danger" onClick={() => void handleAction(detail.mission.id, "cancel")}>
+                      取消任务
+                    </button>
+                  ) : (
+                    <button type="button" className="btn btn-primary" onClick={() => void handleAction(detail.mission.id, "retry")}>
+                      重新创建重试
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => onJumpToSession(detail.mission.sessionId)}
+                  >
+                    定位关联会话
+                  </button>
+                </div>
+              </div>
+
+              <div className="section-card">
+                <div className="field-label">执行日志与状态变迁（{detail.events.length} 条）</div>
+                {detail.events.length === 0 ? (
+                  <div className="empty-state">暂无事件日志</div>
+                ) : (
+                  <div className="timeline-list">
+                    {detail.events.map((ev, idx) => {
+                      const dataObj = (ev.data && typeof ev.data === "object" ? ev.data : {}) as Record<string, unknown>;
+                      const summary =
+                        typeof dataObj.message === "string"
+                          ? dataObj.message
+                          : typeof dataObj.reason === "string"
+                            ? dataObj.reason
+                            : typeof dataObj.status === "string"
+                              ? `状态变更 → ${dataObj.status}`
+                              : null;
+                      const isExpanded = expandedEventIdx === idx;
+                      return (
+                        <div key={idx} className="timeline-item">
+                          <div className="timeline-item-head">
+                            <span className="timeline-item-title">{ev.type}</span>
+                            <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                              <span style={{ fontSize: 11, color: "var(--text-tertiary)" }}>
+                                {formatRelativeTime(ev.timestamp)}
+                              </span>
+                              <button
+                                type="button"
+                                className="text-btn"
+                                onClick={() => setExpandedEventIdx(isExpanded ? null : idx)}
+                              >
+                                {isExpanded ? "收起 JSON" : "查看明细"}
+                              </button>
+                            </div>
+                          </div>
+                          {summary ? (
+                            <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{summary}</div>
+                          ) : null}
+                          {isExpanded ? (
+                            <pre className="code-pre" style={{ background: "var(--bg-code)", padding: 8, borderRadius: 6 }}>
+                              {JSON.stringify(ev.data, null, 2)}
+                            </pre>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

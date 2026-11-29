@@ -7,10 +7,13 @@ import { getRuntimeRootsFromEnv, resolveToolPath } from "./runtime-paths.js";
 const execFileAsync = promisify(execFile);
 
 const SCRIPT_EXTENSION = "(?:py|js|mjs|cjs|ts|ps1|sh)";
+// `_test*` 不能无条件判为诊断产物：SWE-bench 里 `_test_backend.py` 这类名字
+// 也可能是真实交付模块。所以它单独走内容判定（见 isRootDiagnosticArtifact）。
 const ALWAYS_DIAGNOSTIC = new RegExp(
-  `^(?:_(?:verify|probe|debug|tmp)[\\w.-]*|(?:probe|debug|verify|repro|reproduce|net_probe|np_ver)[\\w.-]*)\\.${SCRIPT_EXTENSION}$`,
+  `^(?:_(?:verify|probe|debug|tmp|rea|wb)[\\w.-]*|(?:probe|debug|verify|repro|reproduce|net_probe|np_ver)[\\w.-]*)\\.${SCRIPT_EXTENSION}$`,
   "i",
 );
+const UNDERSCORE_TEST_SCRIPT = new RegExp(`^_test[\\w.-]*\\.${SCRIPT_EXTENSION}$`, "i");
 const DIAGNOSTIC_OUTPUT = /^(?:env(?:ironment)?_check|check_(?:env|environment|deps|runtime)|runtime_check|dependency_check|probe|debug|verify|repro|reproduce|net_probe|np_ver)[\w.-]*\.(?:txt|log|out)$/i;
 const GENERATED_CACHE_PATH = /^(?:\.cache\/)?pip\/cache(?:\/|$)/i;
 const ENVIRONMENT_DIAGNOSTIC = new RegExp(
@@ -44,6 +47,9 @@ export function isRootDiagnosticArtifact(
   }
 
   if (ALWAYS_DIAGNOSTIC.test(name)) return true;
+  // `_test_*.py` 只有在"像探针"（读环境/版本且只打印、无实现）时才排除。
+  // 否则它就是真实源码，必须留在官方候选里。
+  if (UNDERSCORE_TEST_SCRIPT.test(name)) return looksLikeEnvironmentProbe(content);
   if (DIAGNOSTIC_OUTPUT.test(name)) return true;
   if (looksLikeEnvironmentProbe(content) && new RegExp(`\\.${SCRIPT_EXTENSION}$`, "i").test(name)) return true;
   if (ENVIRONMENT_DIAGNOSTIC.test(name)) {

@@ -14,8 +14,11 @@ export function isInternalUserNoise(text: string): boolean {
   if (/会话记忆摘要|压缩后/.test(t) && /关键任务|已完成|摘要/.test(t)) return true;
   if (/^【会话记忆摘要/.test(t)) return true;
   if (/^#{1,6}\s*已完成的关键任务/.test(t)) return true;
+  if (/^【(?:定向恢复|收尾自检未通过|定向验证失败)/.test(t)) return true;
+  if (INTERNAL_CONTEXT_BLOCK.test(t)) return true;
   return false;
 }
+
 
 /** 纯 tool_calls 占位助手消息（无正文）——回放时跳过 */
 export function isToolOnlyAssistantText(text: string): boolean {
@@ -26,8 +29,8 @@ export function isToolOnlyAssistantText(text: string): boolean {
 }
 
 /** 运行时注入块。即使旧会话丢掉了 synthetic_reason，也不当作用户原话回放。 */
-const INTERNAL_CONTEXT_BLOCK =
-  /^<(?:user_info|dynamic_context|project_preflight|mandatory_rules_ref|efficiency_recovery|run_side_effects|verification_audit|state_snapshot)\b/;
+export const INTERNAL_CONTEXT_BLOCK =
+  /^<(?:user_info|dynamic_context|project_preflight|mandatory_rules_ref|efficiency_recovery|run_side_effects|verification_audit|state_snapshot|plan_state|decision_ledger|runtime_environment|system_prompt|prompt_envelope|date_reminder)\b/;
 
 export type ReplayTranscriptItem =
   | { role: "user"; text: string }
@@ -66,8 +69,9 @@ export function classifyReplayMessage(message: {
   content?: unknown;
   tool_calls?: Array<{ function?: { name?: string } }>;
   synthetic_reason?: string;
+  synthetic_key?: string;
 } | null | undefined): ReplayTranscriptItem | null {
-  if (!message || message.synthetic_reason) return null;
+  if (!message || message.synthetic_reason || message.synthetic_key) return null;
   const role = String(message.role || "");
   if (role !== "user" && role !== "assistant") return null;
   const text = replayMessageText(message);
@@ -88,14 +92,16 @@ export function classifyReplayMessage(message: {
  * 找不到则返回空串（调用方回退到 sessionId/name）。
  */
 export function deriveSessionTitle(
-  messages: Array<{ role?: string; content?: unknown; synthetic_reason?: string }>,
+  messages: Array<{ role?: string; content?: unknown; display_text?: string; synthetic_reason?: string; synthetic_key?: string }>,
   maxLen = 40
 ): string {
   for (const message of messages) {
     if (message?.role !== "user") continue;
-    if (message.synthetic_reason) continue;
+    if (message.synthetic_reason || message.synthetic_key) continue;
     const raw =
-      typeof message.content === "string"
+      typeof message.display_text === "string"
+        ? message.display_text
+        : typeof message.content === "string"
         ? message.content
         : message.content == null
           ? ""

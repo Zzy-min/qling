@@ -1,6 +1,7 @@
-import { readdir, readFile, mkdir, appendFile, rm, stat, open } from "node:fs/promises";
+import { readdir, readFile, mkdir, rm, stat, open } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { enqueueFileOperation } from "../persistence/atomic-json.js";
 import type { ExecutionEvent, ProgressSnapshot } from "./types.js";
 
 const EVENT_KEYS = [
@@ -34,6 +35,8 @@ export class RunTraceStore {
     for (const key of EVENT_KEYS) {
       if (input[key] !== undefined) event[key] = input[key];
     }
+    if (input.tool === "computer_use" && input.type === "tool_completed" &&
+        typeof input.inputDispatchAttempted === "boolean") event.inputDispatchAttempted = input.inputDispatchAttempted;
     if (input.progress && typeof input.progress === "object") {
       const value = input.progress as ProgressSnapshot;
       event.progress = {
@@ -45,8 +48,21 @@ export class RunTraceStore {
     }
     event.timestamp ??= this.now();
     const file = this.getRunPath(sessionId, runId);
-    await mkdir(path.dirname(file), { recursive: true });
-    await appendFile(file, `${JSON.stringify(event)}\n`, "utf8");
+    const line = `${JSON.stringify(event)}\n`;
+    await enqueueFileOperation(file, async () => {
+      await mkdir(path.dirname(file), { recursive: true });
+      const handle = await open(file, "a+");
+      try {
+        const { size } = await handle.stat();
+        const lastByte = Buffer.alloc(1);
+        const needsSeparator = size > 0 &&
+          (await handle.read(lastByte, 0, 1, size - 1)).bytesRead === 1 &&
+          lastByte[0] !== 0x0a;
+        await handle.appendFile(needsSeparator ? "\n" + line : line, "utf8");
+      } finally {
+        await handle.close();
+      }
+    });
     this.appendCount++;
     if (this.appendCount % 100 === 0) await this.purge();
   }
@@ -54,7 +70,10 @@ export class RunTraceStore {
   async readRun(sessionId: string, runId: string): Promise<ExecutionEvent[]> {
     try {
       const raw = await readFile(this.getRunPath(sessionId, runId), "utf8");
-      return raw.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line) as ExecutionEvent);
+      return raw.split(/\r?\n/).flatMap((line) => {
+        const event = parseTraceEvent(line);
+        return event ? [event] : [];
+      });
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
@@ -89,11 +108,26 @@ export class RunTraceStore {
       const info = await handle.stat();
       const scannedBytes = Math.min(info.size, maxScanBytes);
       const buffer = Buffer.alloc(scannedBytes);
-      await handle.read(buffer, 0, scannedBytes, info.size - scannedBytes);
-      let text = buffer.toString("utf8");
-      if (scannedBytes < info.size) text = text.slice(text.indexOf("\n") + 1);
-      const events = text.split(/\r?\n/).filter(Boolean).slice(-limit).map((line) => JSON.parse(line) as ExecutionEvent);
-      return { events, scannedBytes, truncated: scannedBytes < info.size };
+      const { bytesRead } = await handle.read(buffer, 0, scannedBytes, info.size - scannedBytes);
+      let text = buffer.toString("utf8", 0, bytesRead);
+      let truncated = scannedBytes < info.size || bytesRead < scannedBytes;
+      if (scannedBytes < info.size) {
+        const newline = text.indexOf("\n");
+        text = newline < 0 ? "" : text.slice(newline + 1);
+      }
+      const lines = text.split(/\r?\n/);
+      const events: ExecutionEvent[] = [];
+      for (let index = lines.length - 1; index >= 0; index--) {
+        if (!lines[index].trim()) continue;
+        if (events.length >= limit) {
+          truncated = true;
+          break;
+        }
+        const event = parseTraceEvent(lines[index]);
+        if (event) events.push(event);
+        else truncated = true;
+      }
+      return { events: events.reverse(), scannedBytes: bytesRead, truncated };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return { events: [], scannedBytes: 0, truncated: false };
       throw error;
@@ -130,6 +164,18 @@ export class RunTraceStore {
     }
     return result;
   }
+}
+
+function parseTraceEvent(line: string): ExecutionEvent | undefined {
+  if (!line.trim()) return undefined;
+  try {
+    const event = JSON.parse(line) as ExecutionEvent | null;
+    if (typeof event?.type === "string" && typeof event.timestamp === "number" &&
+        Number.isFinite(new Date(event.timestamp).getTime())) return event;
+  } catch {
+    // An interrupted append can leave an incomplete JSON record.
+  }
+  return undefined;
 }
 
 function safeSegment(value: string): string {

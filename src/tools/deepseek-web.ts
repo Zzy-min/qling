@@ -89,6 +89,20 @@ export const deepseekFetchTool: ToolDefinition = {
   effortHint: "low",
 };
 
+export const webSearchTool: ToolDefinition = {
+  ...deepseekSearchTool,
+  name: "web_search",
+  description:
+    "Search the live public web for real-time information, news, and documents. Alias of deepseek_search.",
+};
+
+export const webFetchTool: ToolDefinition = {
+  ...deepseekFetchTool,
+  name: "web_fetch",
+  description:
+    "Fetch web page content by URL. Alias of deepseek_fetch.",
+};
+
 export async function runDeepseekSearch(
   args: {
     query?: string;

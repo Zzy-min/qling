@@ -51,6 +51,28 @@ import { runReasoningBenchmark } from "../../dist/eval/reasoning-benchmark.js";
 import { formatStatusLine } from "../../dist/statusline.js";
 
 describe("Stage 2: Structured Decision Loop & Dynamic Complexity Strategy Routing", () => {
+  it("keeps explicit constraints and technical identifiers intact in the decision ledger", () => {
+    const goal = [
+      "Fix the parser. Do not modify src/auth.ts or package-lock.json.",
+      "1. Only edit ./src/parser.ts.",
+      ".env.example must stay compatible with v2.1.0.",
+      "必须保留 https://example.org/api?v=1.2 的格式。解释现状。",
+      "A lonely function mentions mustard.",
+    ].join("\n");
+    const expected = [
+      "Do not modify src/auth.ts or package-lock.json",
+      "Only edit ./src/parser.ts",
+      ".env.example must stay compatible with v2.1.0",
+      "必须保留 https://example.org/api?v=1.2 的格式",
+    ];
+    const profile = assessTaskComplexity(goal);
+    assert.deepEqual(profile.detectedConstraints, expected);
+    const ledger = new DecisionLedger({ goal, strategyTier: profile.strategyTier });
+    const record = ledger.recordTurnObservations({ turn: 1, observations: [] });
+    assert.deepEqual(record.constraints, expected);
+    assert.ok(ledger.formatDecisionLedgerBlock().includes(`关键约束: ${expected.join(" | ")}`));
+  });
+
   it("routes simple read-only tasks to fast_path and skips unnecessary planning stages", () => {
     const profile = assessTaskComplexity("查看当前项目的 package.json 版本号");
     assert.equal(profile.strategyTier, "fast_path");

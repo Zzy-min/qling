@@ -9,6 +9,7 @@ import { guardConfigFromEnv, scanRuntimeDotEnvSecrets, type EnvSecretHit } from 
 import { buildLocalHooksReport } from "./hooks-report.js";
 import { getLocalizedText } from "./i18n/index.js";
 import { resolveOtelExportConfig } from "./metrics/otel-config.js";
+import { resolveDefaultCuaDriverPath } from "./computer-use/driver.js";
 
 const t = getLocalizedText();
 
@@ -207,6 +208,62 @@ function buildConfigCheck(env: DoctorOptions["env"]): DoctorCheck {
   };
 }
 
+export function buildEnvHarmonyCheck(env: DoctorOptions["env"] = process.env): DoctorCheck {
+  const issues: string[] = [];
+  const provider = envText(env, "QLING_LLM_PROVIDER").toLowerCase();
+  const model = envText(env, "QLING_LLM_MODEL").toLowerCase();
+  if (
+    (provider === "mistral" && model.startsWith("deepseek")) ||
+    (provider === "deepseek" && (model.startsWith("mistral") || model.startsWith("claude-") || model.startsWith("gpt-"))) ||
+    (provider === "openai" && (model.startsWith("deepseek-") || model.startsWith("claude-"))) ||
+    (provider === "anthropic" && (model.startsWith("deepseek-") || model.startsWith("gpt-")))
+  ) {
+    issues.push(`provider(${provider})/model(${model}) 可能跨厂商冲突`);
+  }
+
+  const hasProxy = Boolean(envText(env, "HTTP_PROXY") || envText(env, "HTTPS_PROXY") || envText(env, "ALL_PROXY"));
+  const nodeUseProxy = envText(env, "NODE_USE_ENV_PROXY");
+  if (hasProxy && nodeUseProxy === "0") {
+    issues.push("检测到 HTTP(S)_PROXY 与 NODE_USE_ENV_PROXY=0 同时存在（fetch 与 axios 代理行为可能不一致）");
+  }
+
+  return {
+    id: "env_harmony",
+    label: "env:harmony",
+    status: issues.length > 0 ? "warn" : "pass",
+    detail: issues.length > 0 ? issues.join("；") : "provider/model 与代理环境变量一致",
+  };
+}
+
+export function buildComputerUseDoctorCheck(env: DoctorOptions["env"] = process.env): DoctorCheck {
+  const driverPath = resolveDefaultCuaDriverPath(env as NodeJS.ProcessEnv);
+  const flagOn = envFlagOn(env, "QLING_FEATURES_COMPUTER_USE");
+  if (driverPath && flagOn) {
+    return {
+      id: "computer_use",
+      label: "computer_use",
+      status: "pass",
+      detail: `enabled=on driver=${driverPath}`,
+    };
+  }
+  if (driverPath) {
+    return {
+      id: "computer_use",
+      label: "computer_use",
+      status: "pass",
+      detail: `driver=${driverPath}（Desktop 自动启用；CLI 可设 QLING_FEATURES_COMPUTER_USE=true）`,
+    };
+  }
+  return {
+    id: "computer_use",
+    label: "computer_use",
+    status: flagOn ? "warn" : "pass",
+    detail: flagOn
+      ? "QLING_FEATURES_COMPUTER_USE=on 但未检测到本机 cua-driver 可执行文件"
+      : "未安装可选 cua-driver（桌面观察按需启用）",
+  };
+}
+
 async function buildSecretsCheck(): Promise<DoctorCheck> {
   const hits: EnvSecretHit[] = await scanRuntimeDotEnvSecrets();
   if (hits.length === 0) {
@@ -234,9 +291,15 @@ async function buildSecretsCheck(): Promise<DoctorCheck> {
   };
 }
 
-function buildRecommendations(checks: DoctorCheck[]): string[] {
+function buildRecommendations(checks: DoctorCheck[], env: DoctorOptions["env"] = process.env): string[] {
   const recommendations: string[] = [];
   const byId = new Map(checks.map((check) => [check.id, check]));
+
+  if (byId.get("env_harmony")?.status === "warn") {
+    recommendations.push(
+      "- 环境一致性提醒：请检查系统环境变量与 `~/.qling/.env` 中的 `QLING_LLM_PROVIDER` / `QLING_LLM_MODEL` 及 `HTTP(S)_PROXY` / `NODE_USE_ENV_PROXY` 是否冲突。"
+    );
+  }
 
   if (byId.get("phase5_verifier_stages")?.status === "warn") {
     recommendations.push(
@@ -284,16 +347,13 @@ function buildRecommendations(checks: DoctorCheck[]): string[] {
     recommendations.push("- OTEL 尚未安全启用：检查 metadata-only 双重确认和无凭据、无 query/hash 的 OTLP trace endpoint。");
   }
 
-  // P4: channel connectors (完善 Telegram/Slack，规划其他)
-  const hasTelegram = !!process.env.QLING_CHANNEL_TELEGRAM_TOKEN;
-  const hasSlack = !!process.env.QLING_CHANNEL_SLACK_BOT_TOKEN;
-  const hasFeishu = !!process.env.QLING_CHANNEL_FEISHU_APP_ID;
+  const hasTelegram = Boolean(envText(env, "QLING_CHANNEL_TELEGRAM_TOKEN"));
+  const hasSlack = Boolean(envText(env, "QLING_CHANNEL_SLACK_BOT_TOKEN"));
+  const hasFeishu = Boolean(envText(env, "QLING_CHANNEL_FEISHU_APP_ID"));
   if (hasTelegram) {
-    checks.push({ id: "channel_telegram", label: "channel:telegram", status: "pass", detail: "Telegram token 已设置" });
     recommendations.push("- Telegram 已配置。使用 /connect telegram test 或 doctor 验证。");
   }
   if (hasSlack) {
-    checks.push({ id: "channel_slack", label: "channel:slack", status: "pass", detail: "Slack bot token 已设置" });
     recommendations.push("- Slack 已配置。使用 /connect slack test 验证。");
   }
   if (hasTelegram || hasSlack || hasFeishu) {
@@ -303,7 +363,6 @@ function buildRecommendations(checks: DoctorCheck[]): string[] {
     recommendations.push("- 未配置国内 IM 连接器。使用 /connect telegram guide 等获取中文准备向导。");
     recommendations.push("  优先完善 Telegram/Slack，Feishu/DingTalk/WeChat 规划中。");
   }
-  // 敏感检查已在 secrets 中
   recommendations.push("- 敏感 token: 绝不写入 .env，复用 scanner + doctor 警告。");
 
   return recommendations;
@@ -470,6 +529,8 @@ export async function buildDoctorReport(
       detail: permissionMode ? `mode=${permissionMode}` : "未显式配置权限默认策略。",
     },
     buildConfigCheck(env),
+    buildEnvHarmonyCheck(env),
+    buildComputerUseDoctorCheck(env),
     secretsCheck,
     buildMcpCheck(env),
     buildHooksCheck(env),
@@ -513,7 +574,7 @@ export async function buildDoctorReport(
   return {
     checks,
     summary: summarize(checks),
-    recommendations: buildRecommendations(checks),
+    recommendations: buildRecommendations(checks, env),
   };
 }
 

@@ -1,0 +1,163 @@
+/* ============================================================
+ * Qling Desktop — Design Tokens (Codex / Claude Desktop Craft)
+ * Warm Obsidian (Dark default) & Warm Alabaster (Light)
+ * ============================================================ */
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Canvas & surfaces */
+  --bg-app: #141413;
+  --bg-sidebar: #1a1917;
+  --bg-surface: #1f1e1c;
+  --bg-surface-hover: #262421;
+  --bg-elevated: #2b2926;
+  --bg-code: #111110;
+  --bg-composer: #1c1b19;
+  --bg-user-bubble: #262420;
+
+  /* Hairlines & borders */
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-default: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(255, 255, 255, 0.22);
+
+  /* Ink hierarchy */
+  --text-primary: #eceae4;
+  --text-secondary: #a8a49c;
+  --text-tertiary: #78746c;
+
+  /* Brand & semantic accents (restrained warm terracotta) */
+  --accent: #d97757;
+  --accent-hover: #e58667;
+  --accent-soft: rgba(217, 119, 87, 0.14);
+  --accent-border: rgba(217, 119, 87, 0.36);
+
+  --status-ok: #4ade80;
+  --status-ok-soft: rgba(74, 222, 128, 0.12);
+  --status-warn: #f59e0b;
+  --status-warn-soft: rgba(245, 158, 11, 0.13);
+  --status-err: #f87171;
+  --status-err-soft: rgba(248, 113, 113, 0.13);
+  --status-info: #60a5fa;
+  --status-info-soft: rgba(96, 165, 250, 0.13);
+
+  /* Diff colors */
+  --diff-add-bg: rgba(74, 222, 128, 0.11);
+  --diff-add-ink: #86efac;
+  --diff-del-bg: rgba(248, 113, 113, 0.12);
+  --diff-del-ink: #fca5a5;
+  --diff-hunk-bg: rgba(96, 165, 250, 0.09);
+  --diff-hunk-ink: #93c5fd;
+
+  /* Elevation & shadows */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.58);
+
+  /* Typography */
+  --font-sans: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Courier New", monospace;
+  --font-scale: 1;
+
+  /* Geometry, spacing, z-index, density & motion */
+  --titlebar-h: 38px;
+  --statusbar-h: 24px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --z-resizer: 4;
+  --z-sticky: 20;
+  --z-modal: 60;
+  --z-toast: 80;
+  --density-pad-y: 8px;
+  --density-pad-x: 11px;
+  --density-gap: 10px;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --dur-fast: 120ms;
+  --dur-base: 180ms;
+
+  /* Scrollbars */
+  --scroll-thumb: rgba(255, 255, 255, 0.14);
+  --scroll-thumb-hover: rgba(255, 255, 255, 0.24);
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg-app: #faf9f5;
+  --bg-sidebar: #f2f0e8;
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #f5f3ec;
+  --bg-elevated: #ece9df;
+  --bg-code: #f5f4ee;
+  --bg-composer: #ffffff;
+  --bg-user-bubble: #efeae0;
+
+  --border-subtle: rgba(20, 20, 19, 0.08);
+  --border-default: rgba(20, 20, 19, 0.13);
+  --border-strong: rgba(20, 20, 19, 0.24);
+
+  --text-primary: #1a1917;
+  --text-secondary: #57534e;
+  --text-tertiary: #847f77;
+
+  --accent: #c45d3b;
+  --accent-hover: #ad4d2d;
+  --accent-soft: rgba(196, 93, 59, 0.11);
+  --accent-border: rgba(196, 93, 59, 0.34);
+
+  --status-ok: #15803d;
+  --status-ok-soft: rgba(21, 128, 61, 0.1);
+  --status-warn: #b45309;
+  --status-warn-soft: rgba(180, 83, 9, 0.1);
+  --status-err: #dc2626;
+  --status-err-soft: rgba(220, 38, 38, 0.1);
+  --status-info: #2563eb;
+  --status-info-soft: rgba(37, 99, 235, 0.1);
+
+  --diff-add-bg: rgba(22, 163, 74, 0.1);
+  --diff-add-ink: #166534;
+  --diff-del-bg: rgba(220, 38, 38, 0.1);
+  --diff-del-ink: #991b1b;
+  --diff-hunk-bg: rgba(37, 99, 235, 0.08);
+  --diff-hunk-ink: #1d4ed8;
+
+  --shadow-sm: 0 1px 2px rgba(20, 20, 19, 0.06);
+  --shadow-md: 0 8px 24px rgba(20, 20, 19, 0.1);
+  --shadow-lg: 0 20px 48px rgba(20, 20, 19, 0.16);
+
+  --scroll-thumb: rgba(20, 20, 19, 0.16);
+  --scroll-thumb-hover: rgba(20, 20, 19, 0.28);
+}
+
+:root[data-font-size="sm"] { --font-scale: 0.92; }
+:root[data-font-size="md"] { --font-scale: 1; }
+:root[data-font-size="lg"] { --font-scale: 1.08; }
+
+:root[data-density="compact"] {
+  --density-pad-y: 5px;
+  --density-pad-x: 9px;
+  --density-gap: 6px;
+}
+
+:root[data-density="comfortable"] {
+  --density-pad-y: 8px;
+  --density-pad-x: 11px;
+  --density-gap: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

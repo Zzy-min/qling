@@ -41,13 +41,13 @@ export class RuntimeServices {
       },
       signal: options.signal,
     });
-    this.dispatchTool = (toolCall) => runWithRuntimeRoots({
+    this.dispatchTool = (toolCall, signal) => runWithRuntimeRoots({
       workspaceDir: config.workspaceDir,
       fileCacheDir: config.fileCacheDir,
       fileStateDir: config.stateDir,
     }, () => {
       const scope = this.parentScope?.();
-      const exec = () => dispatch(toolCall);
+      const exec = () => dispatch(toolCall, signal);
       return scope ? runWithSubagentParentScope(scope, exec) : exec();
     });
     this.dispatchTool.close = dispatch.close;

@@ -72,6 +72,12 @@ import {
   validateModelName,
   type LlmFieldSources,
 } from "./providers/resolve-llm.js";
+import {
+  resolveSkillReviewEnabled,
+  resolveSkillReviewInterval,
+  runBackgroundSkillReview,
+  type SkillReviewOutcome,
+} from "./agent/skill-review.js";
 import { LlmHttpClient, type LlmChatResponse } from "./providers/llm-client.js";
 import {
   callModelWithRetry,
@@ -108,6 +114,7 @@ import {
   formatRecoveryInstruction,
   formatRecoveryPause,
 } from "./execution/recovery-messages.js";
+import { upsertSyntheticMessage } from "./agent/synthetic-messages.js";
 import {
   loadVerificationCommand as loadVerificationCommandFile,
   persistVerificationCommand as persistVerificationCommandFile,
@@ -238,6 +245,8 @@ export class AgentLoop extends AgentEventEmitter {
   private readonly executionEventBus = new ExecutionEventBus();
   private readonly recoveryController = new RecoveryController();
   private runTraceStore: RunTraceStore;
+  private readonly pendingRunTraceWrites = new Set<Promise<void>>();
+  private unsubscribeRunTrace?: () => void;
   private activeRun: { runId: string; sessionId: string; originalTask: string; startedAt: number } | null = null;
   private runAbortController: AbortController | null = null;
   private readonly backgroundTerminationPromises = new Set<Promise<void>>();
@@ -380,10 +389,17 @@ export class AgentLoop extends AgentEventEmitter {
     apiKey: "default",
   };
   private toolCallTotal = 0;
+  private itersSinceSkill = 0;
+  private skillReviewEnabled = resolveSkillReviewEnabled();
+  private skillReviewInterval = resolveSkillReviewInterval();
+  private skillReviewAbortController: AbortController | null = null;
   private toolFailureTotal = 0;
   private jsonHookRunner: JsonHookRunner | null = null;
 
-  constructor(config: Partial<AgentConfig> & { llmSources?: LlmFieldSources } = {}) {
+  constructor(
+    config: Partial<AgentConfig> & { llmSources?: LlmFieldSources } = {},
+    options: { allowUnconfiguredStartup?: boolean } = {}
+  ) {
     super();
     const resolved = resolveLlmSettings(
       {
@@ -405,7 +421,7 @@ export class AgentLoop extends AgentEventEmitter {
     const provider = resolved.provider;
     const endpoint = resolved.endpoint;
     const apiKey = resolveSessionApiKey(resolved.apiKey, endpoint, provider);
-    if (!apiKey) {
+    if (!apiKey && !options.allowUnconfiguredStartup) {
       const refusal = resolveProviderApiKey(provider, process.env, { startupProvider: provider });
       throw new MissingApiKeyError(refusal.message);
     }
@@ -424,8 +440,10 @@ export class AgentLoop extends AgentEventEmitter {
         DEFAULT_QLING_DIR
     );
     this.runTraceStore = new RunTraceStore({ rootDir: path.join(this.runtimeRootDir, "runs") });
-    this.executionEventBus.subscribe((event) => {
-      void this.runTraceStore.append(event).catch(() => undefined);
+    this.unsubscribeRunTrace = this.executionEventBus.subscribe((event) => {
+      const write = this.runTraceStore.append(event).catch(() => undefined);
+      this.pendingRunTraceWrites.add(write);
+      void write.then(() => this.pendingRunTraceWrites.delete(write));
       this.emit("execution", event);
     });
     this.memoryDir = path.join(this.runtimeRootDir, "memory");
@@ -447,6 +465,7 @@ export class AgentLoop extends AgentEventEmitter {
       iterationPolicy: config.iterationPolicy ?? "fixed",
       maxModelTurns: config.maxModelTurns ?? 0,
       enforceResultEvaluation: config.enforceResultEvaluation,
+      allowReasoningFallback: config.allowReasoningFallback,
       tools: (config.tools ?? buildToolRegistry()).map((tool) => ({ ...tool })),
       runtime: {
         workspaceDir: config.runtime?.workspaceDir ?? process.env.QLING_WORKSPACE_DIR ?? process.cwd(),
@@ -852,8 +871,8 @@ export class AgentLoop extends AgentEventEmitter {
 
   // --- Public API ---
 
-  addUserMessage(content: string): void {
-    this.messages.push({ role: "user", content });
+  addUserMessage(content: string, displayText?: string): void {
+    this.messages.push({ role: "user", content, ...(displayText === undefined ? {} : { display_text: displayText }) });
     this.knowledgeAdapter.onUserMessage(content);
     // 用户纠错 → 高优先级持久记忆（异步落盘，不阻塞本轮）
     void this.captureUserCorrectionIfAny(content);
@@ -967,7 +986,11 @@ export class AgentLoop extends AgentEventEmitter {
 
   async runDetailed(): Promise<RunOutcome> {
     await this.initPromise;
+    if (!this.config.apiKey) {
+      throw new MissingApiKeyError();
+    }
     this.ensureSessionLease();
+    this.cancelBackgroundSkillReview();
     if (this.runAbortController) throw new Error("agent run already in progress");
     const controller = new AbortController();
     this.runAbortController = controller;
@@ -977,7 +1000,7 @@ export class AgentLoop extends AgentEventEmitter {
     this.modelRetryBudget = { remaining: retryPolicy.runRetryBudget };
     this.stickyModel = null;
     try {
-      return await runOuterAgentLoop({
+      const outcome = await runOuterAgentLoop({
         sessionId: this.sessionId,
         activeRun: this.activeRun,
         messages: this.messages,
@@ -998,12 +1021,17 @@ export class AgentLoop extends AgentEventEmitter {
           this.retryCountTotal++;
         },
       });
+      if (outcome.status === "succeeded" && !controller.signal.aborted) {
+        this.maybeTriggerBackgroundSkillReview(iterationBudget);
+      }
+      return outcome;
     } finally {
       if (this.runAbortController === controller) this.runAbortController = null;
     }
   }
 
   cancelActiveRun(): boolean {
+    this.cancelBackgroundSkillReview();
     const controller = this.runAbortController;
     if (!controller || controller.signal.aborted) return false;
     const runId = this.activeRun?.runId;
@@ -1163,6 +1191,7 @@ export class AgentLoop extends AgentEventEmitter {
       maxModelTurns: this.config.maxModelTurns,
       iterationBudget,
       isCanceled: () => this.runCanceledByUser,
+      signal: this.runAbortController?.signal,
       toolRepeatLimit: Math.max(1, this.config.runtime?.toolRepeatLimit ?? 6),
       parseRetries: this.config.runtime?.parseRetries ?? 0,
       verificationCommand: this.verificationCommand,
@@ -1178,6 +1207,7 @@ export class AgentLoop extends AgentEventEmitter {
       tools: this.config.tools,
       guardConfig: this.guardConfig,
       enforceResultEvaluation: this.config.enforceResultEvaluation,
+      allowReasoningFallback: this.config.allowReasoningFallback,
       channel: this.channel,
       approvalGate: this.approvalGate,
       knowledgeAdapter: this.knowledgeAdapter,
@@ -1266,19 +1296,21 @@ export class AgentLoop extends AgentEventEmitter {
   ): Promise<void> {
     if (strategy === "compact_context_once") {
       const result = await this.compactSessionNow();
-      this.messages.push({
-        role: "user",
-        content:
-          formatRecoveryInstruction(failure, strategy) +
-          `\n上下文压缩结果: before=${result.beforeCount} after=${result.afterCount} changed=${result.changed}`,
-      });
+      upsertSyntheticMessage(
+        this.messages,
+        "recovery_instruction",
+        formatRecoveryInstruction(failure, strategy) +
+          `\n上下文压缩结果: before=${result.beforeCount} after=${result.afterCount} changed=${result.changed}`
+      );
       return;
     }
-    this.messages.push({
-      role: "user",
-      content: formatRecoveryInstruction(failure, strategy),
-    });
+    upsertSyntheticMessage(
+      this.messages,
+      "recovery_instruction",
+      formatRecoveryInstruction(failure, strategy)
+    );
   }
+
 
   getModel(): string {
     return this.config.model;
@@ -1325,8 +1357,10 @@ export class AgentLoop extends AgentEventEmitter {
    * 默认不写盘；同步更新 QLING_LLM_* 环境变量以便后续子组件读取。
    * provider 变化且未显式给出 apiKey 时清空旧 key，避免把上一供应商的密钥发给新主机。
    */
-  applyLlmSession(patch: LlmSessionPatch): { provider: string; endpoint: string; model: string } {
-    captureGenericCredentialOrigin(process.env, this.config.provider, this.config.endpoint);
+  validateLlmSessionPatch(patch: LlmSessionPatch): {
+    providerChanged: boolean;
+    endpointChanged: boolean;
+  } {
     const previousProvider = this.config.provider ?? "";
     if (typeof patch.model === "string" && patch.model.trim()) {
       const invalid = validateModelName(patch.model);
@@ -1350,7 +1384,12 @@ export class AgentLoop extends AgentEventEmitter {
       !(["chatgpt", "grok-account"].includes(patch.provider ?? previousProvider) && patch.apiKey.startsWith("qling-auth:"))) {
       throw new Error("Endpoint change requires a usable destination credential");
     }
+    return { providerChanged, endpointChanged };
+  }
 
+  applyLlmSession(patch: LlmSessionPatch): { provider: string; endpoint: string; model: string } {
+    const { providerChanged, endpointChanged } = this.validateLlmSessionPatch(patch);
+    captureGenericCredentialOrigin(process.env, this.config.provider, this.config.endpoint);
     if (typeof patch.provider === "string" && patch.provider.trim()) {
       this.config.provider = patch.provider.trim();
       process.env.QLING_LLM_PROVIDER = this.config.provider;
@@ -1417,11 +1456,14 @@ export class AgentLoop extends AgentEventEmitter {
 
   private refreshCompactor(): void {
     const autoCfg = resolveAutoCompactConfig(process.env, this.config.model);
+    // 模型切换后旧模型的摘要失败计数不再有参考意义：新模型可能完全可用。
+    // 保留熔断状态会让"换个模型继续"这个最常用的自救动作失效。
     this.compactor = new ContextCompactor(autoCfg.maxTokens, this.config.model, {
       minSummaryChars: Number(process.env.QLING_COMPACTION_MIN_SUMMARY_CHARS) || 500,
       maxSummaryAttempts: Number(process.env.QLING_COMPACTION_MAX_ATTEMPTS) || 3,
       breakerThreshold: Number(process.env.QLING_COMPACTION_BREAKER) || 3,
     });
+    this.compactor.resetBreaker();
   }
 
   getToolCount(): number {
@@ -1485,6 +1527,14 @@ export class AgentLoop extends AgentEventEmitter {
     process.env.QLING_PLAN_MODE = enabled ? "1" : "0";
   }
 
+  isTurboMode(): boolean {
+    return this.hookManager.isTurboMode();
+  }
+
+  setTurboMode(enabled: boolean): void {
+    this.hookManager.setTurboMode(enabled);
+  }
+
   getSessionMode(): "agent" | "plan" {
     return this.isPlanMode() ? "plan" : "agent";
   }
@@ -1499,12 +1549,30 @@ export class AgentLoop extends AgentEventEmitter {
     recentKeep: number;
     theme?: string;
     failureReason?: string;
+    /** 压缩前后本地 token 估计，便于用户判断压缩是否真的把上下文压下来了。 */
+    beforeTokens?: number;
+    afterTokens?: number;
   }> {
-    const recentKeep = Math.max(1, Math.min(40, Math.floor(options.recentKeep ?? 6)));
     const theme = options.theme?.trim() || undefined;
     const beforeCount = this.messages.length;
-    const outcome = await this.compactor.compactDetailed(this.messages, recentKeep, { theme });
-    const changed = outcome.status === "compacted";
+    const beforeTokens = this.compactor.estimateTokens(this.messages);
+    // 未显式指定 --keep 时按 token 预算反推保留窗口，避免"压完还是超阈值"。
+    const explicitKeep =
+      options.recentKeep !== undefined && Number.isFinite(options.recentKeep)
+        ? Math.max(1, Math.min(40, Math.floor(options.recentKeep)))
+        : undefined;
+    const budgeted = explicitKeep === undefined
+      ? await this.compactor.compactToBudget(this.messages, { theme })
+      : undefined;
+    const outcome = budgeted ?? await this.compactor.compactDetailed(this.messages, explicitKeep ?? 6, { theme });
+    const recentKeep = explicitKeep ?? budgeted?.recentKeep ?? 6;
+    // 净收益门禁：历史很短时摘要的固定开销可能比被替换的内容还长，
+    // 压缩反而涨 token（实测 5 条消息 8610 → 8654.25）。负收益结果不应用。
+    const negativeGain =
+      outcome.status === "compacted" &&
+      budgeted !== undefined &&
+      !this.compactor.shouldApplyCompaction(beforeTokens, budgeted.afterTokens ?? beforeTokens);
+    const changed = outcome.status === "compacted" && !negativeGain;
     if (changed) this.messages = outcome.messages;
     if (changed) {
       this.compactionCount++;
@@ -1516,7 +1584,13 @@ export class AgentLoop extends AgentEventEmitter {
       changed,
       recentKeep,
       theme,
-      failureReason: outcome.status === "failed" ? outcome.reason : undefined,
+      failureReason: outcome.status === "failed"
+        ? outcome.reason
+        : negativeGain
+          ? "压缩净收益为负，已跳过（避免无意义损耗）"
+          : undefined,
+      beforeTokens: Math.round(beforeTokens),
+      afterTokens: Math.round(this.compactor.estimateTokens(this.messages)),
     };
   }
 
@@ -1619,7 +1693,10 @@ export class AgentLoop extends AgentEventEmitter {
   }
 
   async shutdown(): Promise<void> {
-    this.shutdownPromise ??= this.performShutdown();
+    this.shutdownPromise ??= this.performShutdown().finally(async () => {
+      this.unsubscribeRunTrace?.();
+      await Promise.all(this.pendingRunTraceWrites);
+    });
     return this.shutdownPromise;
   }
 
@@ -1662,6 +1739,7 @@ export class AgentLoop extends AgentEventEmitter {
       this.telemetry.recordSessionEnd();
       await this.telemetry.flush();
     }
+    this.cancelBackgroundSkillReview();
     this.unsubscribeOtelEvents?.();
     this.unsubscribeOtelEvents = null;
     if (this.otelTraceBridge) {
@@ -1809,7 +1887,7 @@ export class AgentLoop extends AgentEventEmitter {
   // --- Private Methods ---
 
   private captureSessionSnapshot(name: string): Omit<SavedSessionSnapshot, "version"> {
-    return buildSessionSnapshot(name, {
+    const snapshot = buildSessionSnapshot(name, {
       sessionId: this.sessionId,
       sessionCreatedAt: this.sessionCreatedAt,
       messages: this.getMessagesSnapshot(),
@@ -1820,6 +1898,7 @@ export class AgentLoop extends AgentEventEmitter {
       activeRun: this.getActiveRun(),
       recoveryState: this.getRecoveryState(),
     });
+    return this.config.subagent ? { ...snapshot, kind: "subagent" } : snapshot;
   }
 
   private async hydrateSessionSnapshot(snapshot: SavedSessionSnapshot): Promise<SavedSessionSummary> {
@@ -2300,6 +2379,58 @@ export class AgentLoop extends AgentEventEmitter {
       return envValue;
     }
     return this.config.runtime?.timeoutMs ?? 120_000;
+  }
+
+  private cancelBackgroundSkillReview(): void {
+    if (this.skillReviewAbortController) {
+      this.skillReviewAbortController.abort();
+      this.skillReviewAbortController = null;
+    }
+  }
+
+  private maybeTriggerBackgroundSkillReview(iterationBudget: {
+    modelTurns: number;
+    initialToolCalls: number;
+  }): void {
+    if (!this.skillReviewEnabled || this.skillReviewInterval <= 0) return;
+    if (!this.config.apiKey || ["chatgpt", "grok-account"].includes(this.config.provider ?? "")) return;
+    const toolCallsInTurn = this.toolCallTotal - iterationBudget.initialToolCalls;
+    if (toolCallsInTurn <= 0) return;
+    this.itersSinceSkill += Math.max(1, iterationBudget.modelTurns);
+    if (this.itersSinceSkill < this.skillReviewInterval) return;
+    this.itersSinceSkill = 0;
+    void this.scheduleBackgroundSkillReview();
+  }
+
+  private async scheduleBackgroundSkillReview(focus?: string): Promise<SkillReviewOutcome> {
+    this.cancelBackgroundSkillReview();
+    const controller = new AbortController();
+    this.skillReviewAbortController = controller;
+    const snapshot = this.messages.map((m) => ({ ...m }));
+    try {
+      const outcome = await runBackgroundSkillReview({
+        messages: snapshot,
+        model: process.env.QLING_SKILL_REVIEW_MODEL?.trim() || this.stickyModel || this.config.model,
+        focus,
+        signal: controller.signal,
+        chatCompletions: (input) => this.llmClient.chatCompletions(input),
+      });
+      if (outcome.actions.length > 0 && !outcome.aborted) {
+        this.emit("skill_review", { actions: outcome.actions });
+      }
+      return outcome;
+    } catch {
+      return { actions: [], aborted: controller.signal.aborted, iterations: 0, finalText: "" };
+    } finally {
+      if (this.skillReviewAbortController === controller) {
+        this.skillReviewAbortController = null;
+      }
+    }
+  }
+
+  async runSkillReviewNow(focus?: string): Promise<SkillReviewOutcome> {
+    await this.initPromise;
+    return this.scheduleBackgroundSkillReview(focus);
   }
 
 }

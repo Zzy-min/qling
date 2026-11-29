@@ -1,0 +1,545 @@
+/* ============================================================
+ * Qling Desktop — Codex-Style Right Sidebar (InspectorPane)
+ * Diff review accordion, vertical rail timeline, context meter
+ * Uses Warm Obsidian / Warm Alabaster tokens from tokens.css
+ * ============================================================ */
+
+.codex-inspector {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-sidebar);
+  border-left: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ─── Top Chrome Bar ─── */
+.codex-inspector-header {
+  height: 40px;
+  min-height: 40px;
+  padding: 0 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.codex-inspector-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.codex-inspector-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.codex-inspector-tab {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--text-tertiary);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+
+.codex-inspector-tab:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-secondary);
+}
+
+.codex-inspector-tab.active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.codex-tab-count {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+  padding: 0 5px;
+  height: 16px;
+  line-height: 16px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
+.codex-tab-count.warn {
+  background: var(--status-warn-soft);
+  color: var(--status-warn);
+}
+
+.codex-tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.codex-inspector-chrome {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.codex-chrome-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+
+.codex-chrome-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.codex-chrome-btn.active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+/* ─── Codex Diff Review Tab ─── */
+.codex-review-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.codex-review-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.codex-review-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.codex-review-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  padding: 1px 6px;
+  border-radius: 5px;
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codex-stat-add {
+  color: var(--status-ok);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.codex-stat-del {
+  color: var(--status-err);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.codex-review-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.codex-review-filter {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.codex-review-filter-icon {
+  position: absolute;
+  left: 8px;
+  color: var(--text-tertiary);
+  pointer-events: none;
+  display: inline-flex;
+}
+
+.codex-review-filter-input {
+  width: 100%;
+  height: 27px;
+  padding: 0 24px 0 26px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.codex-review-filter-input::placeholder {
+  color: var(--text-tertiary);
+}
+
+.codex-diff-accordion {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.codex-diff-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+
+.codex-diff-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid transparent;
+  transition: background var(--dur-fast);
+}
+
+.codex-diff-card.expanded .codex-diff-card-head {
+  border-bottom-color: var(--border-subtle);
+}
+
+.codex-diff-card-head:hover {
+  background: var(--bg-surface-hover);
+}
+
+.codex-diff-card-toggle {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+}
+
+.codex-file-badge {
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.codex-file-badge.added,
+.codex-file-badge.untracked {
+  background: var(--diff-add-bg);
+  color: var(--diff-add-ink);
+}
+
+.codex-file-badge.deleted {
+  background: var(--diff-del-bg);
+  color: var(--diff-del-ink);
+}
+
+.codex-file-badge.modified {
+  background: var(--status-info-soft);
+  color: var(--status-info);
+}
+
+.codex-diff-path {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+
+.codex-diff-filename {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.codex-diff-dir {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.codex-diff-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.codex-diff-table {
+  display: flex;
+  flex-direction: column;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  background: var(--bg-code);
+  overflow-x: auto;
+}
+
+.codex-diff-row {
+  display: flex;
+  align-items: stretch;
+  min-width: max-content;
+  width: 100%;
+}
+
+.codex-diff-row.add {
+  background: var(--diff-add-bg);
+  color: var(--diff-add-ink);
+}
+
+.codex-diff-row.del {
+  background: var(--diff-del-bg);
+  color: var(--diff-del-ink);
+}
+
+.codex-diff-row.hunk {
+  background: var(--diff-hunk-bg);
+  color: var(--diff-hunk-ink);
+}
+
+.codex-diff-gutter {
+  display: inline-flex;
+  flex-shrink: 0;
+  user-select: none;
+  color: var(--text-tertiary);
+  border-right: 1px solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-code) 85%, transparent);
+}
+
+.codex-diff-ln {
+  width: 34px;
+  padding: 0 5px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+}
+
+.codex-diff-code {
+  padding: 0 10px;
+  white-space: pre;
+  flex: 1;
+}
+
+.codex-diff-more {
+  padding: 6px 10px;
+  border-top: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.codex-diff-more:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+/* ─── Timeline Segmented Control & Vertical Rail ─── */
+.codex-seg-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.codex-seg-group {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 7px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  gap: 2px;
+}
+
+.codex-seg-btn {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+
+.codex-seg-btn:hover {
+  color: var(--text-secondary);
+}
+
+.codex-seg-btn.active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.codex-rail-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-left: 14px;
+}
+
+.codex-rail-list::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: var(--border-subtle);
+}
+
+.codex-rail-item {
+  position: relative;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  padding: 7px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.codex-rail-marker {
+  position: absolute;
+  left: -13px;
+  top: 11px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--bg-sidebar);
+  border: 2px solid var(--text-tertiary);
+}
+
+.codex-rail-marker.tone-ok { border-color: var(--status-ok); }
+.codex-rail-marker.tone-info { border-color: var(--status-info); }
+.codex-rail-marker.tone-warn { border-color: var(--status-warn); }
+.codex-rail-marker.tone-err { border-color: var(--status-err); background: var(--status-err); }
+
+/* ─── Context Visual Usage Meter & Runtime Table ─── */
+.codex-ctx-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.codex-ctx-meter-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.codex-ctx-bar {
+  height: 6px;
+  width: 100%;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  overflow: hidden;
+}
+
+.codex-ctx-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 240ms var(--ease-out);
+}
+
+.codex-ctx-fill.warn { background: var(--status-warn); }
+.codex-ctx-fill.err { background: var(--status-err); }
+
+.codex-ctx-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.codex-kv-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.codex-kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+}
+
+.codex-kv-row:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.codex-kv-key {
+  color: var(--text-tertiary);
+}
+
+.codex-kv-val {
+  color: var(--text-primary);
+  font-weight: 500;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .codex-ctx-fill {
+    transition: none !important;
+  }
+}

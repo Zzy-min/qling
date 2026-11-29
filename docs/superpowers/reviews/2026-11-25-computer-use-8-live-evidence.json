@@ -1,0 +1,177 @@
+{
+  "suite": "computer-use-8-live-windows",
+  "timestamp": "2026-11-25T12:25:33.694Z",
+  "environment": {
+    "platform": "win32",
+    "arch": "x64",
+    "nodeVersion": "v22.23.3",
+    "driverPath": "C:\\Users\\Lenovo\\AppData\\Local\\Programs\\Cua\\cua-driver\\bin\\cua-driver.exe",
+    "testWindowDpi": 96,
+    "initialBounds": {
+      "y": 140,
+      "width": 520,
+      "height": 320,
+      "x": 160
+    },
+    "isolatedSyntheticWindow": true
+  },
+  "ok": true,
+  "passed": 6,
+  "total": 6,
+  "metrics": {
+    "successRate": 1,
+    "misclickCount": 0,
+    "falseCompletionCount": 0
+  },
+  "cases": [
+    {
+      "id": "C1",
+      "name": "list_windows_and_capture_preflight",
+      "passed": true,
+      "durationMs": 301,
+      "details": {
+        "pid": 37500,
+        "window_id": 1771848,
+        "foundWindow": true,
+        "snapshotId": "3d03eefe-6edb-4667-a77b-2151869b43f2",
+        "screenshotHash": "898c3f7bc7e4ec084e86b83d90372b3f3f240154f03e0fda8dfce77549f06d43",
+        "screenshotBytes": 20712,
+        "screenshotVerified": true,
+        "elementCount": 8,
+        "elementsComplete": false,
+        "elementInputAvailable": true,
+        "coordinateInputAvailable": true,
+        "elementLabels": [
+          {
+            "id": 0,
+            "label": "Increment Button",
+            "role": "Button",
+            "hasValue": false
+          },
+          {
+            "id": 1,
+            "label": "Input Box",
+            "role": "Edit",
+            "hasValue": false
+          },
+          {
+            "id": 2,
+            "label": "Commit Button",
+            "role": "Button",
+            "hasValue": false
+          },
+          {
+            "id": 3,
+            "label": "Status Readout",
+            "role": "Edit",
+            "hasValue": true
+          },
+          {
+            "id": 4,
+            "label": "Qling Computer Use 8.0 Test Harness",
+            "role": "TitleBar",
+            "hasValue": true
+          },
+          {
+            "id": 5,
+            "label": "系统",
+            "role": "MenuItem",
+            "hasValue": false
+          },
+          {
+            "id": 6,
+            "label": "最小化",
+            "role": "Button",
+            "hasValue": false
+          },
+          {
+            "id": 7,
+            "label": "关闭",
+            "role": "Button",
+            "hasValue": false
+          }
+        ],
+        "foundControls": {
+          "increment": 0,
+          "input": 1,
+          "commit": 2
+        }
+      }
+    },
+    {
+      "id": "C2",
+      "name": "background_click_and_independent_postcondition",
+      "passed": true,
+      "durationMs": 205,
+      "details": {
+        "dispatched": true,
+        "clickOk": true,
+        "clickVerdict": "unverifiable",
+        "oracleClickCount": 1,
+        "oracleStatusText": "Clicks: 1 | Text: ",
+        "uiaStatusReadback": "Clicks: 1 | Text: ",
+        "elementsComplete": false,
+        "verifyValueVerdict": "unknown",
+        "verifyValueCode": "VERIFICATION_EVIDENCE_INSUFFICIENT"
+      }
+    },
+    {
+      "id": "C3",
+      "name": "text_input_commit_and_independent_postcondition",
+      "passed": true,
+      "durationMs": 3427,
+      "details": {
+        "setValueOk": true,
+        "setValueDispatched": true,
+        "commitClickOk": true,
+        "commitClickDispatched": true,
+        "oracleCommitted": true,
+        "oracleCommittedText": "qling-8.0-verified",
+        "oracleStatusText": "Committed: qling-8.0-verified (1)",
+        "uiaStatusReadback": "Committed: qling-8.0-verified (1)",
+        "elementsComplete": false,
+        "verifyValueVerdict": "unknown",
+        "verifyValueCode": "VERIFICATION_EVIDENCE_INSUFFICIENT"
+      }
+    },
+    {
+      "id": "C4",
+      "name": "verify_value_completeness_honesty_gate",
+      "passed": true,
+      "durationMs": 0,
+      "details": {
+        "elementsComplete": false,
+        "verifyValueVerdict": "unknown",
+        "verifyValueCode": "VERIFICATION_EVIDENCE_INSUFFICIENT",
+        "note": "cua-driver 0.21.0 reports elements_complete=false on WinForms; verify_value honestly returns unknown rather than claiming satisfied on an incomplete tree."
+      }
+    },
+    {
+      "id": "C5",
+      "name": "stale_snapshot_rejected_without_dispatch",
+      "passed": true,
+      "durationMs": 265,
+      "details": {
+        "rejectedOk": true,
+        "errorCode": "STALE_SNAPSHOT",
+        "inputDispatchAttempted": false,
+        "oracleClickCountUnchanged": true
+      }
+    },
+    {
+      "id": "C6",
+      "name": "window_moved_drift_rejected_without_dispatch",
+      "passed": true,
+      "durationMs": 493,
+      "details": {
+        "beforeX": 160,
+        "afterX": 240,
+        "rejectedOk": true,
+        "errorCode": "STALE_OBSERVATION",
+        "inputDispatchAttempted": false,
+        "oracleClickCountUnchanged": true
+      }
+    }
+  ],
+  "oracleEventsCount": 5
+}

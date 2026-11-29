@@ -11,6 +11,7 @@ function normalizedFiles(files: string[] | undefined): string[] {
 export function hasExecutionProgress(before: ProgressSnapshot | undefined, after: ProgressSnapshot): boolean {
   if (!before) return true;
   if (before.diffHash !== after.diffHash) return true;
+  if (after.externalStateHash && before.externalStateHash !== after.externalStateHash) return true;
   if ((after.completedTodos ?? 0) > (before.completedTodos ?? 0)) return true;
   const previousTests = normalizedTests(before.failingTests);
   const currentTests = normalizedTests(after.failingTests);

@@ -515,6 +515,7 @@ export class LlmHttpClient {
   }
 
   private buildClient(options: LlmClientOptions): AxiosInstance {
+    const hasBearerAuth = Boolean(options.apiKey && options.apiKey !== "local") || isManagedProvider(options.provider);
     const client = axios.create({
       baseURL: options.endpoint,
       headers: {
@@ -522,7 +523,7 @@ export class LlmHttpClient {
         "Content-Type": "application/json",
       },
       timeout: options.timeoutMs,
-      ...(isManagedProvider(options.provider) ? {maxRedirects:0} : {}),
+      ...(hasBearerAuth ? {maxRedirects: 0} : {}),
     });
     client.interceptors.request.use(async config => {
       try {

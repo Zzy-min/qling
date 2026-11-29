@@ -458,7 +458,8 @@ test("an active goal replaces a premature give-up with another attempt and emits
       stats: { turnCount: 2, tokens: 20 },
     });
     assert.equal(missed.status, "continue");
-    assert.match(missed.continuePrompt, /请继续推进/);
+    // 第 2 轮同一缺口 → 提示升级为"换一条具体路径"，不再是常规的"请继续推进"。
+    assert.match(missed.continuePrompt, /同一处缺口已连续 2 轮未解决/);
     assert.doesNotMatch(missed.continuePrompt, /不要交还给用户/);
     assert.equal(events.length, 1);
   });

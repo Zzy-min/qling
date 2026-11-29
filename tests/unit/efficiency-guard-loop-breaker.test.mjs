@@ -176,3 +176,46 @@ test("prepareToolCalls detects loop when command outputs to sequential temp file
   assert.equal(prepared[3].immediateResult?.error?.code, "TOOL_REPEAT_LIMIT_EXCEEDED");
   assert.match(prepared[3].immediateResult?.output ?? "", /exceeded repeat limit/);
 });
+
+test("distinct successful bash probes with novel outputs downgrade NO_PROGRESS_HALT to soft redirect instead of pausing", () => {
+  const guard = new RunEfficiencyGuard({
+    noProgressReplanLimit: 4,
+    noProgressNarrowLimit: 8,
+    noProgressHaltLimit: 12,
+  });
+
+  // 14 distinct successful research probes each yielding genuinely new non-empty output
+  for (let i = 0; i < 14; i++) {
+    const signal = guard.recordObservationProgress([
+      {
+        tool: "bash",
+        failed: false,
+        actionFingerprint: `bash:probe-${i}`,
+        output: `Probe #${i} discovered unique contract schema field_${i} at line ${100 + i}`,
+      },
+    ]);
+    if (signal) {
+      assert.notEqual(signal.disposition, "pause", `step ${i + 1} with novel output must not hard-pause`);
+      assert.equal(signal.tool, "bash");
+    }
+  }
+
+  // Once outputs repeat (true stagnation), hard pause MUST still engage
+  let halted = null;
+  for (let i = 0; i < 6; i++) {
+    const signal = guard.recordObservationProgress([
+      {
+        tool: "bash",
+        failed: false,
+        actionFingerprint: `bash:stagnant-${i}`,
+        output: "identical repeated output with zero new information",
+      },
+    ]);
+    if (signal?.code === "NO_PROGRESS_HALT") {
+      halted = signal;
+      break;
+    }
+  }
+  assert.ok(halted, "genuinely stagnant repeated outputs must still trigger NO_PROGRESS_HALT");
+  assert.equal(halted.disposition, "pause");
+});

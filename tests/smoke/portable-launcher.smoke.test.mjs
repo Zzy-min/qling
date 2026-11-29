@@ -6,13 +6,35 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readdirSync,
   readFileSync,
   rmSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+
+function cleanupTempRoot(root) {
+  if (!existsSync(root)) return;
+  const rmOpts = { recursive: true, force: true, maxRetries: 20, retryDelay: 150 };
+  try {
+    for (const entry of readdirSync(root)) {
+      const target = join(root, entry);
+      try {
+        unlinkSync(target);
+      } catch {
+        rmSync(target, rmOpts);
+      }
+    }
+    rmSync(root, rmOpts);
+  } catch (error) {
+    if (error?.code !== "EBUSY" && error?.code !== "EPERM") {
+      throw error;
+    }
+  }
+}
 
 const windowsTest = process.platform === "win32" ? test : test.skip;
 const packageVersion = JSON.parse(
@@ -86,7 +108,7 @@ windowsTest(
       assert.equal(payload.marker, "portable-link-ok");
       assert.deepEqual(payload.args, ["probe"]);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      cleanupTempRoot(root);
     }
   },
 );
@@ -126,30 +148,43 @@ windowsTest(
         throw error;
       }
 
+      const workDir = join(root, "work");
+      mkdirSync(workDir, { recursive: true });
+
       const versionResult = spawnSync(link, ["--version"], {
-        cwd: root,
+        cwd: workDir,
         encoding: "utf8",
         timeout: 10_000,
       });
       assert.equal(versionResult.status, 0, versionResult.stdout + versionResult.stderr);
       assert.match(versionResult.stdout, new RegExp(`qling/${packageVersion.replace(/\./g, "\\.")}`));
 
+      const cleanHostEnv = Object.fromEntries(
+        Object.entries(process.env).filter(
+          ([key]) =>
+            !key.endsWith("_API_KEY") &&
+            !key.startsWith("QLING_LLM_") &&
+            key !== "API_KEY",
+        ),
+      );
+
       const missingKeyResult = spawnSync(link, [], {
-        cwd: root,
+        cwd: workDir,
         encoding: "utf8",
         timeout: 10_000,
         env: {
-          ...process.env,
-          USERPROFILE: root,
-          HOME: root,
+          ...cleanHostEnv,
+          USERPROFILE: workDir,
+          HOME: workDir,
+          QLING_LLM_PROVIDER: "deepseek",
           QLING_LLM_ENDPOINT: "https://api.deepseek.com",
           QLING_LLM_API_KEY: "",
           DEEPSEEK_API_KEY: "",
           OPENAI_API_KEY: "",
           API_KEY: "",
-          QLING_FILE_STATE_DIR: join(root, ".qling"),
-          QLING_FILE_CACHE_DIR: join(root, ".qling", "cache"),
-          QLING_WORKSPACE_DIR: root,
+          QLING_FILE_STATE_DIR: join(workDir, ".qling"),
+          QLING_FILE_CACHE_DIR: join(workDir, ".qling", "cache"),
+          QLING_WORKSPACE_DIR: workDir,
           QLING_BOOT_QUIET: "true",
         },
       });
@@ -158,14 +193,17 @@ windowsTest(
         1,
         missingKeyResult.stdout + missingKeyResult.stderr,
       );
-      assert.match(missingKeyResult.stderr, /QLING_API_KEY_MISSING/);
+      assert.match(
+        missingKeyResult.stderr,
+        /QLING_API_KEY_MISSING|LLM_CONNECTION_REQUIRED/,
+      );
       assert.match(missingKeyResult.stderr, /qling setup/);
       assert.doesNotMatch(
         missingKeyResult.stderr,
         /at new AgentLoop|file:\/\/\/|Node\.js v\d+/,
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      cleanupTempRoot(root);
     }
   },
 );

@@ -41,10 +41,12 @@ export function DetailPane({
   const confirmBackRef = useRef<HTMLButtonElement>(null);
   const actionTriggers = useRef<Partial<Record<DashboardTaskAction, HTMLButtonElement | null>>>({});
   const [confirmAction, setConfirmAction] = useState<DashboardTaskAction | null>(null);
+  const [expandedLogIdx, setExpandedLogIdx] = useState<number | null>(null);
   const confirmation = confirmAction ? taskActionSpec(confirmAction).confirm : undefined;
 
   useEffect(() => {
     setConfirmAction(null);
+    setExpandedLogIdx(null);
   }, [stateKey]);
 
   useEffect(() => {
@@ -262,7 +264,7 @@ export function DetailPane({
 
           <section className="detail-log" aria-labelledby="log-heading">
             <div className="log-heading">
-              <p className="kicker" id="log-heading">RECENT LOG</p>
+              <p className="kicker" id="log-heading">EXECUTION TIMELINE</p>
               <span>{Math.min(detail?.events.length ?? 0, 30)} 条</span>
             </div>
             {detail?.events.length ? (
@@ -271,10 +273,59 @@ export function DetailPane({
                   const data = event.data && typeof event.data === "object"
                     ? event.data as Record<string, unknown>
                     : {};
+                  const eventType = String(event.type ?? "event");
+                  const toolName = typeof event.tool === "string"
+                    ? event.tool
+                    : typeof data.tool === "string"
+                      ? data.tool
+                      : "";
+                  const durationMs = typeof event.durationMs === "number"
+                    ? event.durationMs
+                    : typeof data.durationMs === "number"
+                      ? data.durationMs
+                      : undefined;
+                  const roleTag =
+                    /error|fail/i.test(eventType) || data.error
+                      ? { key: "error", label: "ERROR" }
+                      : /plan/i.test(eventType) || event.decisionStage === "plan"
+                        ? { key: "plan", label: "PLAN" }
+                        : toolName || /tool/i.test(eventType)
+                          ? { key: durationMs !== undefined ? "result" : "tool", label: durationMs !== undefined ? "RESULT" : "TOOL" }
+                          : /verdict|complete|succeed/i.test(eventType) || event.completionStatus
+                            ? { key: "verdict", label: "VERDICT" }
+                            : { key: "plan", label: "EVENT" };
+                  const summaryText = String(
+                    data.message ??
+                      data.reason ??
+                      data.action ??
+                      (toolName ? `${eventType} · ${toolName}` : eventType) ??
+                      "本地事件"
+                  );
                   return (
                     <li key={index}>
                       <time dateTime={dateTime(Number(event.timestamp))}>{formatTime(Number(event.timestamp))}</time>
-                      <span>{String(data.message ?? data.reason ?? data.action ?? event.type ?? "本地事件")}</span>
+                      <div className="timeline-main">
+                        <div className="timeline-meta">
+                          <span className={`timeline-badge timeline-badge-${roleTag.key}`}>{roleTag.label}</span>
+                          {toolName && <code>{toolName}</code>}
+                          {durationMs !== undefined && <small>{durationMs}ms</small>}
+                        </div>
+                        <span>{summaryText}</span>
+                        {Object.keys(data).length > 0 && (
+                          <div className="timeline-detail">
+                            <button
+                              type="button"
+                              className="control-pill"
+                              onClick={() => setExpandedLogIdx((cur) => (cur === index ? null : index))}
+                            >
+                              {expandedLogIdx === index ? "收起负载摘要" : "查看负载摘要"}
+                            </button>
+                            {expandedLogIdx === index && (
+                              <pre>{JSON.stringify(data, null, 2)}</pre>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </li>
                   );
                 })}

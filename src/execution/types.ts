@@ -1,3 +1,5 @@
+import type { TaskExecutionDomain } from "../types.js";
+
 export type ExecutionRunStatus =
   | "queued"
   | "running"
@@ -32,6 +34,10 @@ export interface ProgressSnapshot {
   changed?: boolean;
   /** Basename-only list of modified paths (no full workspace leak). */
   changedFiles?: string[];
+  /** Objective external state hash (GUI frame+UIA hash, browser DOM+URL hash, etc.). */
+  externalStateHash?: string;
+  /** Execution domain associated with this snapshot. */
+  domain?: TaskExecutionDomain;
   /** Recovery strategies already attempted when this snapshot was recorded. */
   attemptedStrategies?: string[];
   currentStrategy?: string;
@@ -110,6 +116,7 @@ export interface ExecutionEvent {
   recoveryAction?: string;
   /** The tool call was not executed because a runtime policy redirected it. */
   policyRedirect?: boolean;
+  inputDispatchAttempted?: boolean;
   /** Model retry telemetry. Never includes keys, Authorization, or request bodies. */
   modelRetry?: {
     attempt?: number;
@@ -126,6 +133,12 @@ export interface ExecutionEvent {
     from?: string;
     to?: string;
   };
+}
+
+export interface RecoverySideEffectContext {
+  sideEffect?: "none" | "workspace" | "process" | "network" | "external";
+  idempotent?: boolean;
+  outcomeUnknown?: boolean;
 }
 
 export interface RecoveryDecision {

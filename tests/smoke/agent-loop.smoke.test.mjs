@@ -1,9 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { AgentLoop } from "../../dist/agent-loop.js";
 
-test("agent-loop smoke: preserves user -> assistant(tool_calls) -> tool -> assistant chain", async () => {
+test("agent-loop smoke: preserves user -> assistant(tool_calls) -> tool -> assistant chain", async (t) => {
+  const stateDir = await mkdtemp(join(tmpdir(), "qling-agent-loop-smoke-"));
+  t.after(() => rm(stateDir, { recursive: true, force: true }));
   const prevWal = process.env.QLING_MEMORY_WAL_ENABLED;
   const prevMetrics = process.env.QLING_METRICS_ENABLED;
   const prevMcp = process.env.QLING_MCP_SERVERS;
@@ -14,6 +19,7 @@ test("agent-loop smoke: preserves user -> assistant(tool_calls) -> tool -> assis
   const agent = new AgentLoop({
     apiKey: "test-key",
     maxIterations: 3,
+    runtime: { fileStateDir: stateDir },
   });
 
   try {

@@ -87,6 +87,38 @@ export const plannerTool: ToolDefinition = {
 function generateDefaultStepsForGoal(goal: string): TaskPlanStepInput[] {
   const lower = goal.toLowerCase();
 
+  if (/(?:新闻|news|资讯|头条|搜索|查询|search|find|weather|天气|实时)/i.test(goal)) {
+    return [
+      {
+        id: "step-1",
+        title: "检索实时资讯与事实：调用搜索工具获取最新信息",
+        dependsOn: [],
+        requiredTools: ["deepseek_search", "web_search", "url_fetch", "search"],
+        expectedOutput: "获取完整、权威的最新资讯列表与核心摘要",
+        acceptanceCriteria: "成功检索到相关资讯并确认时效性与真实性",
+        recoveryStrategy: "若特定关键字无结果，调整搜索词或时间范围再次检索",
+      },
+      {
+        id: "step-2",
+        title: "提炼与核实要点：阅读抓取详细内容并交叉比对核心事实",
+        dependsOn: ["step-1"],
+        requiredTools: ["deepseek_fetch", "web_fetch", "url_fetch", "read"],
+        expectedOutput: "多方核实后的核心事实与关键要点",
+        acceptanceCriteria: "关键结论具备明确证据来源，排除未证实传闻",
+        recoveryStrategy: "若页面抓取失败，改用其他权威来源或摘要信息",
+      },
+      {
+        id: "step-3",
+        title: "整理输出结构化回答：综合多方来源生成清晰完整的新闻综述",
+        dependsOn: ["step-2"],
+        requiredTools: [],
+        expectedOutput: "条理分明、重点突出的新闻或资讯报告",
+        acceptanceCriteria: "覆盖主要热点事实，包含来源与时间戳信息",
+        recoveryStrategy: "根据用户关注偏好补充遗漏维度",
+      },
+    ];
+  }
+
   if (lower.includes("重构") || lower.includes("refactor") || lower.includes("修复") || lower.includes("fix")) {
     return [
       {
@@ -211,11 +243,28 @@ export async function runPlanner(args: {
           return {
             tool_call_id: "",
             output: "📋 当前工作区尚无激活的结构化任务计划。",
+            meta: {
+              progress: {
+                actionKind: "observe",
+                stateChanged: false,
+                entityKey: "plan:none",
+              },
+            },
           };
         }
+        const summary = summarizeTaskPlan(existing);
         return {
           tool_call_id: "",
           output: formatTaskPlanMarkdown(existing),
+          meta: {
+            progress: {
+              actionKind: "observe",
+              stateFingerprint: `plan:${existing.planId}:r${existing.replanCount}:c${summary.completedSteps}`,
+              stateChanged: false,
+              completedMilestones: summary.completedSteps,
+              entityKey: `plan:${existing.planId}`,
+            },
+          },
         };
       }
 
@@ -235,6 +284,7 @@ export async function runPlanner(args: {
             { category: "validation" }
           );
         }
+        const prevStepStatus = existing.steps.find((s) => s.id === args.stepId)?.status;
         const updated = updatePlanStepStatus(existing, args.stepId, {
           status: args.status,
           verificationEvidence: args.verificationEvidence,
@@ -249,6 +299,15 @@ export async function runPlanner(args: {
             `当前计划进度: ${summary.completedSteps}/${summary.totalSteps} 报告完成或跳过 (状态: ${summary.status}；运行时步骤验证: unverified)`,
             `下一步可执行步骤: ${summary.readyStepIds.join(", ") || "无"}`,
           ].join("\n"),
+          meta: {
+            progress: {
+              actionKind: "plan",
+              stateFingerprint: `plan:${updated.planId}:r${updated.replanCount}:c${summary.completedSteps}:${args.stepId}:${args.status}`,
+              stateChanged: prevStepStatus !== args.status || Boolean(args.verificationEvidence || args.failureReason),
+              completedMilestones: summary.completedSteps,
+              entityKey: `plan:${updated.planId}`,
+            },
+          },
         };
       }
 
@@ -291,6 +350,15 @@ export async function runPlanner(args: {
               `当前计划进度: ${summary.completedSteps}/${summary.totalSteps} 报告完成或跳过 (运行时验证 ${summary.verifiedSteps} 步, 状态: ${summary.status})`,
               `下一步可执行步骤: ${summary.readyStepIds.join(", ") || "无"}`,
             ].join("\n"),
+            meta: {
+              progress: {
+                actionKind: "plan",
+                stateFingerprint: `plan:${updated.planId}:r${updated.replanCount}:c${summary.completedSteps}:${args.stepId}:${targetStatus}`,
+                stateChanged: true,
+                completedMilestones: summary.completedSteps,
+                entityKey: `plan:${updated.planId}`,
+              },
+            },
           };
         }
         const summary = summarizeTaskPlan(existing);
@@ -302,6 +370,15 @@ export async function runPlanner(args: {
               ? `未完成步骤: ${summary.unmetStepIds.join(", ")}`
               : "所有计划步骤已报告完成或跳过；当前未关联可信的步骤验证器。",
           ].join("\n"),
+          meta: {
+            progress: {
+              actionKind: "observe",
+              stateFingerprint: `plan:${existing.planId}:r${existing.replanCount}:c${summary.completedSteps}`,
+              stateChanged: false,
+              completedMilestones: summary.completedSteps,
+              entityKey: `plan:${existing.planId}`,
+            },
+          },
         };
       }
 
@@ -325,6 +402,7 @@ export async function runPlanner(args: {
           ...(goalText ? { objective: goalText } : {}),
         });
         saveWorkspaceTaskPlan(workspaceDir, replanned);
+        const summary = summarizeTaskPlan(replanned);
         return {
           tool_call_id: "",
           output: [
@@ -332,6 +410,15 @@ export async function runPlanner(args: {
             "",
             formatTaskPlanMarkdown(replanned),
           ].join("\n"),
+          meta: {
+            progress: {
+              actionKind: "plan",
+              stateFingerprint: `plan:${replanned.planId}:r${replanned.replanCount}:c${summary.completedSteps}`,
+              stateChanged: true,
+              completedMilestones: summary.completedSteps,
+              entityKey: `plan:${replanned.planId}`,
+            },
+          },
         };
       }
 
@@ -361,6 +448,7 @@ export async function runPlanner(args: {
         steps: stepInputs,
       });
       saveWorkspaceTaskPlan(workspaceDir, plan);
+      const summary = summarizeTaskPlan(plan);
 
       return {
         tool_call_id: "",
@@ -372,6 +460,15 @@ export async function runPlanner(args: {
         ]
           .filter(Boolean)
           .join("\n"),
+        meta: {
+          progress: {
+            actionKind: "plan",
+            stateFingerprint: `plan:${plan.planId}:r0:c${summary.completedSteps}`,
+            stateChanged: true,
+            completedMilestones: summary.completedSteps,
+            entityKey: `plan:${plan.planId}`,
+          },
+        },
       };
     });
   } catch (error) {

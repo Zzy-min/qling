@@ -152,6 +152,7 @@ test("05 isolation: explorer subagent keeps the role allowlist and does not reco
   const previousEnv = snapshotEnv();
   const originalWait = AgentLoop.prototype.waitForInit;
   const originalRun = AgentLoop.prototype.run;
+  const originalRunDetailed = AgentLoop.prototype.runDetailed;
   const originalConnectAll = MCPRegistry.prototype.connectAll;
   const seen = [];
   const noted = new WeakSet();
@@ -169,8 +170,18 @@ test("05 isolation: explorer subagent keeps the role allowlist and does not reco
   };
   // SubtaskRunner.run() 在 waitForInit 之后会进入 LLM。复现只关心 init
   // 完成后的工具表，不能打到真实模型。
+  // 注意：SubtaskRunner 走的是 runDetailed()（它需要拿到结果判定，
+  // 否则空响应会被误记为成功），所以两个入口都要 stub。
   AgentLoop.prototype.run = async function stubRunAfterInit() {
     return "05-repro-no-llm";
+  };
+  AgentLoop.prototype.runDetailed = async function stubRunDetailedAfterInit() {
+    return {
+      status: "succeeded",
+      runId: "05-repro",
+      text: "05-repro-no-llm",
+      completionStatus: "completed_unverified",
+    };
   };
   MCPRegistry.prototype.connectAll = async function countConnectAll(...args) {
     mcpConnectAllCount += 1;
@@ -384,6 +395,7 @@ test("05 isolation: explorer subagent keeps the role allowlist and does not reco
   } finally {
     AgentLoop.prototype.waitForInit = originalWait;
     AgentLoop.prototype.run = originalRun;
+    AgentLoop.prototype.runDetailed = originalRunDetailed;
     MCPRegistry.prototype.connectAll = originalConnectAll;
     delete process.env.QLING_TEST_HOOK_LOG;
     if (parent) {

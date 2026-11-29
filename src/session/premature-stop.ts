@@ -86,7 +86,11 @@ const PREMATURE_STOP_PATTERNS: readonly PrematureStopPattern[] = [
   {
     pattern: "stopping_here",
     category: "stopping_here",
-    expression: /(?:(?<!not\s)stopping here|I(?:'ll| will)\s+stop\s+here|pausing\s+here\s+for\s+now)/i,
+    // 结尾集合对齐 Grok Build 的 STOPPING_HERE：`.` `,` `;` `$` ` for ` ` —` ` -`
+    // ` until` ` pending` ` since` ` because`。放宽后 "Stopping here for now."、
+    // "Stopping here, will come back later."、"Paused here; review needed." 都能命中；
+    // 用"非字母边界"兜住词内误匹配（"Stopping hereafter" 不算）。
+    expression: /(?:(?<!not\s)stopping here|I(?:'ll| will)\s+stop\s+here|pausing\s+here\s+for\s+now|paused\s+here)(?:\.|,|;|$| for | —| -| until| pending| since| because|(?![A-Za-z]))/i,
   },
   {
     pattern: "agents_in_flight",
@@ -99,7 +103,12 @@ const PREMATURE_STOP_PATTERNS: readonly PrematureStopPattern[] = [
     category: "check_back_later",
     lineAnchored: true,
     rejectUserSubject: true,
-    expression: /^(?:(?:I(?:'ll| will)|we(?:'ll| will)|let's|you\s+can)\s+)?check\s+back\s+(?:in\s+\d+|later|once|when|after)\b/i,
+    // 两段式（对齐 Grok Build 的 CHECK_BACK_LATER）：先宽匹配，再用捕获组做
+    // you/your 后置过滤。单正则需要负向前瞻 `(?!your?\b)`，JS 支持但语义更脆；
+    // 两段式把"推迟给用户"与"模型自己放弃"分开：
+    //   "I will check back when your build finishes" → 等用户，不是放弃
+    //   "I will check back when the build finishes"  → 模型自己溜号，是放弃
+    expression: /^(?:(?:I(?:'ll| will)|we(?:'ll| will)|let's|you\s+can)\s+)?(?:check\s+back|re-?check|poll|look\s+again|retry|re-?run|try\s+again)\s+(?:in\b|again\b|(?:when|once|after|until)\s+(\S+))/i,
   },
   {
     pattern: "verdict_line",
@@ -134,6 +143,24 @@ export function lastNonEmptyParagraph(text: string): string {
   return parts.at(-1) ?? "";
 }
 
+/**
+ * `token` 是否就是 `you` / `your` 本身（后面必须是非单词字符或结尾）。
+ *
+ * 对齐 Grok Build 的 `is_user_pronoun`：`yours` / `youthful` 不算。
+ * 用于 check_back_later 的两段式过滤，避免把"等用户"误判成"模型放弃"。
+ */
+export function isUserPronoun(token: string | undefined): boolean {
+  if (!token) return false;
+  const lower = token.toLowerCase();
+  for (const stem of ["your", "you"]) {
+    if (lower.startsWith(stem)) {
+      const rest = lower.charAt(stem.length);
+      if (rest === "" || !/[a-z0-9_]/i.test(rest)) return true;
+    }
+  }
+  return false;
+}
+
 export function detectPrematureStopDetailed(text: string): PrematureStopDetailedMatch | null {
   const paragraph = lastNonEmptyParagraph(text);
   if (!paragraph) return null;
@@ -146,8 +173,14 @@ export function detectPrematureStopDetailed(text: string): PrematureStopDetailed
   for (const candidate of PREMATURE_STOP_PATTERNS) {
     if (candidate.lineAnchored) {
       for (const line of lines) {
-        if (!candidate.expression.test(line)) continue;
+        const match = line.match(candidate.expression);
+        if (!match) continue;
         if (candidate.rejectUserSubject && /^you\s+can\s+check\s+back\b/i.test(line)) {
+          continue;
+        }
+        // 第二段过滤：推迟对象是用户（you/your）时不算模型放弃。
+        // 只对 check_back_later 生效——它靠捕获组 1 拿到 when/once/after/until 后的词。
+        if (candidate.pattern === "check_back_later" && isUserPronoun(match[1])) {
           continue;
         }
         return {

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
 import { dirname, basename, join, resolve } from "path";
 import { enqueueFileOperation } from "../persistence/atomic-json.js";
@@ -219,6 +219,23 @@ function formatTodoList(todos: TodoItem[]): string {
   return `📋 任务列表（共 ${todos.length} 项）：\n${lines.join("\n")}`;
 }
 
+function completedTodoCount(items: readonly TodoItem[]): number {
+  let count = 0;
+  for (const item of items) {
+    if (item.status === "completed" || item.status === "cancelled") {
+      count++;
+    }
+  }
+  return count;
+}
+
+function todoStateFingerprint(items: readonly TodoItem[]): string {
+  const canonical = items
+    .map((t) => `${t.id}:${t.status}:${t.title}:${t.priority ?? ""}`)
+    .join("\n");
+  return `todo:${createHash("sha256").update(canonical).digest("hex").slice(0, 24)}`;
+}
+
 export async function runTodo(args: {
   action?: string;
   title?: string;
@@ -237,6 +254,7 @@ export async function runTodo(args: {
   const workspaceDir = args.workspaceDir ?? args.__qling_workspace_dir;
   return withTodoLock(workspaceDir, () => {
     const todos = loadTodos(workspaceDir);
+    const beforeFp = todoStateFingerprint(todos);
     const nowIso = new Date().toISOString();
 
     // Support Grok Build style batch `todos` array even when `action` is omitted or `"batch"`
@@ -308,9 +326,19 @@ export async function runTodo(args: {
       }
 
       saveTodos(nextTodos, workspaceDir);
+      const afterFp = todoStateFingerprint(nextTodos);
       return {
         tool_call_id: "",
         output: formatTodoList(nextTodos),
+        meta: {
+          progress: {
+            actionKind: "plan",
+            stateFingerprint: afterFp,
+            stateChanged: beforeFp !== afterFp,
+            completedMilestones: completedTodoCount(nextTodos),
+            entityKey: "todo:state",
+          },
+        },
       };
     }
 
@@ -347,9 +375,19 @@ export async function runTodo(args: {
         };
         todos.push(newItem);
         saveTodos(todos, workspaceDir);
+        const afterFp = todoStateFingerprint(todos);
         return {
           tool_call_id: "",
           output: `✅ 已添加任务 #${newItem.id}: ${newItem.title}`,
+          meta: {
+            progress: {
+              actionKind: "plan",
+              stateFingerprint: afterFp,
+              stateChanged: beforeFp !== afterFp,
+              completedMilestones: completedTodoCount(todos),
+              entityKey: "todo:state",
+            },
+          },
         };
       }
 
@@ -357,6 +395,15 @@ export async function runTodo(args: {
         return {
           tool_call_id: "",
           output: formatTodoList(todos),
+          meta: {
+            progress: {
+              actionKind: "observe",
+              stateFingerprint: beforeFp,
+              stateChanged: false,
+              completedMilestones: completedTodoCount(todos),
+              entityKey: "todo:list",
+            },
+          },
         };
       }
 
@@ -399,9 +446,19 @@ export async function runTodo(args: {
         if (args.acceptanceCriteria) item.acceptanceCriteria = args.acceptanceCriteria;
         item.updatedAt = nowIso;
         saveTodos(todos, workspaceDir);
+        const afterFp = todoStateFingerprint(todos);
         return {
           tool_call_id: "",
           output: `✅ 任务 #${item.id} 状态已更新为: ${item.status}`,
+          meta: {
+            progress: {
+              actionKind: "plan",
+              stateFingerprint: afterFp,
+              stateChanged: beforeFp !== afterFp,
+              completedMilestones: completedTodoCount(todos),
+              entityKey: "todo:state",
+            },
+          },
         };
       }
 
@@ -421,15 +478,38 @@ export async function runTodo(args: {
         }
         const removed = todos.splice(idx, 1)[0]!;
         saveTodos(todos, workspaceDir);
+        const afterFp = todoStateFingerprint(todos);
         return {
           tool_call_id: "",
           output: `🗑️ 已删除任务 #${removed.id}: ${removed.title}`,
+          meta: {
+            progress: {
+              actionKind: "plan",
+              stateFingerprint: afterFp,
+              stateChanged: beforeFp !== afterFp,
+              completedMilestones: completedTodoCount(todos),
+              entityKey: "todo:state",
+            },
+          },
         };
       }
 
       case "clear": {
         saveTodos([], workspaceDir);
-        return { tool_call_id: "", output: "🗑️ 已清空所有任务" };
+        const afterFp = todoStateFingerprint([]);
+        return {
+          tool_call_id: "",
+          output: "🗑️ 已清空所有任务",
+          meta: {
+            progress: {
+              actionKind: "plan",
+              stateFingerprint: afterFp,
+              stateChanged: beforeFp !== afterFp,
+              completedMilestones: 0,
+              entityKey: "todo:state",
+            },
+          },
+        };
       }
 
       default:

@@ -1,6 +1,7 @@
-import type { ToolDefinition } from "../types.js";
+import type { ToolDefinition, ToolProgressActionKind } from "../types.js";
 import type { ToolSideEffect } from "../runtime/types.js";
 import { isComputerObservation } from "../computer-use/schema.js";
+import { commandVerificationKind } from "../session/outcome-evidence.js";
 
 export type ToolRisk = "low" | "medium" | "high" | "critical";
 export type ToolPermission = "allow" | "ask" | "deny";
@@ -17,6 +18,10 @@ export interface ToolCapability extends ToolDefinition {
   outputKind: "text" | "structured" | "artifact" | "stream";
   artifactPolicy: "inline" | "offload_large" | "always_offload";
   permission: ToolPermission;
+  /** High-level progress classification for efficiency guard and repeat accounting. */
+  progressRole?: ToolProgressActionKind;
+  /** True for observation-refresh primitives legitimately repeated with identical args after state mutations. */
+  refreshPrimitive?: boolean;
 }
 
 export interface ToolInvocation {
@@ -53,30 +58,120 @@ function defaultsFor(definition: ToolDefinition): ToolCapability {
     risk: readOnly ? "low" : "high",
     reversible: readOnly,
     idempotent: readOnly,
-    cancellable: false,
+    cancellable: readOnly,
+    timeoutPolicy: readOnly
+      ? { defaultMs: 30_000, maxMs: 120_000 }
+      : { defaultMs: 120_000, maxMs: 600_000 },
     concurrencyPolicy: definition.concurrencySafe ? "parallel" : "serial",
     requiredCapabilities: [],
     outputKind: "text",
     artifactPolicy: "offload_large",
     permission: readOnly ? "allow" : "ask",
+    progressRole: readOnly ? "observe" : "mutate",
+    refreshPrimitive: false,
   };
 }
+
+const BROWSER_ACT_OBSERVE_ACTIONS = new Set([
+  "snapshot",
+  "status",
+  "console",
+  "extract",
+  "screenshot",
+  "tabs",
+  "wait_for",
+]);
+const BROWSER_ACT_REFRESH_ACTIONS = new Set(["snapshot", "status", "console"]);
 
 export function classifyToolInvocation(invocation: ToolInvocation): ToolCapability {
   const base = invocation.definition
     ? defaultsFor(invocation.definition)
     : defaultsFor({ name: invocation.name, description: invocation.name, parameters: {} });
   if (invocation.name === "computer_use") {
+    const action = String(invocation.arguments.action ?? "").trim().toLowerCase();
     const readOnly = isComputerObservation(invocation.arguments);
-    return { ...base, readOnly, sideEffect: readOnly ? "none" : "external", risk: readOnly ? "medium" : "critical", idempotent: readOnly, reversible: readOnly, permission: readOnly ? "allow" : "ask" };
+    const progressRole: ToolProgressActionKind =
+      action === "verify_value" ? "verify" : readOnly ? "observe" : "mutate";
+    const refreshPrimitive =
+      action === "capture" || action === "list_windows" || action === "wait";
+    return {
+      ...base,
+      readOnly,
+      sideEffect: readOnly ? "none" : "external",
+      risk: readOnly ? "medium" : "critical",
+      idempotent: readOnly,
+      reversible: readOnly,
+      permission: readOnly ? "allow" : "ask",
+      progressRole,
+      refreshPrimitive,
+    };
+  }
+  if (invocation.name === "browser_act") {
+    const action = String(invocation.arguments.action ?? "").trim().toLowerCase();
+    return {
+      ...base,
+      progressRole: BROWSER_ACT_OBSERVE_ACTIONS.has(action) ? "observe" : "mutate",
+      refreshPrimitive: BROWSER_ACT_REFRESH_ACTIONS.has(action),
+    };
   }
   if (invocation.name === "url_fetch") {
     const readOnly = ["GET", "HEAD"].includes(String(invocation.arguments.method ?? "GET").trim().toUpperCase());
-    return { ...base, readOnly, sideEffect: readOnly ? "network" : "external", risk: readOnly ? "low" : "high", idempotent: readOnly, reversible: readOnly, permission: readOnly ? "allow" : "ask" };
+    return {
+      ...base,
+      readOnly,
+      sideEffect: readOnly ? "network" : "external",
+      risk: readOnly ? "low" : "high",
+      idempotent: readOnly,
+      reversible: readOnly,
+      permission: readOnly ? "allow" : "ask",
+      progressRole: readOnly ? "observe" : "mutate",
+      refreshPrimitive: false,
+    };
+  }
+  if (invocation.name === "bg_list") {
+    return {
+      ...base,
+      progressRole: "observe",
+      refreshPrimitive: true,
+    };
+  }
+  if (invocation.name === "bg_wait") {
+    return {
+      ...base,
+      timeoutPolicy: { defaultMs: 60_000, maxMs: 600_000 },
+      progressRole: "observe",
+      refreshPrimitive: true,
+    };
+  }
+  if (invocation.name === "planner" || invocation.name === "todo") {
+    const action = String(invocation.arguments.action ?? "").trim().toLowerCase();
+    const isReadOnlyPlan = action === "get" || action === "status" || action === "list";
+    return {
+      ...base,
+      progressRole: isReadOnlyPlan ? "observe" : "plan",
+      refreshPrimitive: isReadOnlyPlan,
+    };
+  }
+  if (invocation.name === "verify") {
+    return {
+      ...base,
+      timeoutPolicy: { defaultMs: 600_000, maxMs: 600_000 },
+      progressRole: "verify",
+      refreshPrimitive: false,
+    };
+  }
+  if (invocation.name === "vision_analyze") {
+    return {
+      ...base,
+      timeoutPolicy: { defaultMs: 120_000, maxMs: 180_000 },
+      progressRole: "observe",
+      refreshPrimitive: false,
+    };
   }
   if (invocation.name !== "bash") return base;
 
   const command = String(invocation.arguments.command ?? invocation.arguments.cmd ?? "").trim();
+  const isVerificationCommand = Boolean(commandVerificationKind(command));
   const injectedEnv = invocation.arguments.env_inject;
   const allowedEnv = invocation.arguments.env_allowlist;
   const hasInjectedEnv = Boolean(
@@ -86,24 +181,34 @@ export function classifyToolInvocation(invocation: ToolInvocation): ToolCapabili
   );
   const commandForCapability = normalizeLeadingExecutable(command);
   if (DESTRUCTIVE_BASH.test(commandForCapability)) {
-    return { ...base, sideEffect: "workspace", risk: "critical", reversible: false, idempotent: false, cancellable: true, concurrencyPolicy: "exclusive", permission: "ask" };
+    return { ...base, sideEffect: "workspace", risk: "critical", reversible: false, idempotent: false, cancellable: true, concurrencyPolicy: "exclusive", permission: "ask", progressRole: "mutate" };
   }
   if (EXTERNAL_BASH.test(commandForCapability)) {
-    return { ...base, sideEffect: "external", risk: "critical", reversible: false, idempotent: false, cancellable: true, concurrencyPolicy: "exclusive", permission: "ask" };
+    return { ...base, sideEffect: "external", risk: "critical", reversible: false, idempotent: false, cancellable: true, concurrencyPolicy: "exclusive", permission: "ask", progressRole: "mutate" };
   }
   if (PACKAGE_INSTALL_BASH.test(commandForCapability)) {
-    return { ...base, sideEffect: "network", risk: "high", reversible: false, idempotent: false, cancellable: true, concurrencyPolicy: "exclusive", permission: "ask" };
+    return { ...base, sideEffect: "network", risk: "high", reversible: false, idempotent: false, cancellable: true, concurrencyPolicy: "exclusive", permission: "ask", progressRole: "mutate" };
   }
   if (READ_ONLY_BASH.test(commandForCapability) && !hasInjectedEnv && !SHELL_COMPOSITION.test(commandForCapability) && !WORKSPACE_MUTATION_BASH.test(commandForCapability)) {
-    return { ...base, sideEffect: "none", risk: "low", reversible: true, idempotent: true, cancellable: true, concurrencyPolicy: "parallel", permission: "allow" };
+    return { ...base, sideEffect: "none", risk: "low", reversible: true, idempotent: true, cancellable: true, concurrencyPolicy: "parallel", permission: "allow", progressRole: "observe" };
   }
   if (WORKSPACE_MUTATION_BASH.test(commandForCapability)) {
-    return { ...base, sideEffect: "workspace", risk: "medium", reversible: true, idempotent: false, cancellable: true, concurrencyPolicy: "exclusive", permission: "ask" };
+    return { ...base, sideEffect: "workspace", risk: "medium", reversible: true, idempotent: false, cancellable: true, concurrencyPolicy: "exclusive", permission: "ask", progressRole: "mutate" };
   }
   if (NETWORK_BASH.test(commandForCapability)) {
-    return { ...base, sideEffect: "network", risk: "medium", reversible: true, idempotent: true, cancellable: true, concurrencyPolicy: "serial", permission: "ask" };
+    return { ...base, sideEffect: "network", risk: "medium", reversible: true, idempotent: true, cancellable: true, concurrencyPolicy: "serial", permission: "ask", progressRole: "observe" };
   }
-  return { ...base, sideEffect: "process", risk: "high", reversible: false, idempotent: false, cancellable: true, concurrencyPolicy: "exclusive", permission: "ask" };
+  return {
+    ...base,
+    sideEffect: "process",
+    risk: "high",
+    reversible: false,
+    idempotent: false,
+    cancellable: true,
+    concurrencyPolicy: "exclusive",
+    permission: "ask",
+    progressRole: isVerificationCommand ? "verify" : "mutate",
+  };
 }
 
 export class ToolCapabilityRegistry {
@@ -166,6 +271,7 @@ export class ToolCapabilityRegistry {
 }
 
 const CORE_TOOL_NAMES = new Set([
+  "computer_use",
   "bash",
   "read",
   "write",

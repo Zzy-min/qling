@@ -9,7 +9,7 @@ import type { ToolPipeline } from "../pipeline/hooks.js";
 import { checkToolConsistency } from "../pipeline/consistency-checker.js";
 import { ApprovalGate, ApprovalRequiredError } from "../guard/approval.js";
 import { fingerprintToolArguments } from "../guard/approval-fingerprint.js";
-import { applyContentFilter } from "../guard/content-filter.js";
+import { applyContentFilter, inspectUntrustedToolOutput } from "../guard/content-filter.js";
 import { appendGuardAudit } from "../guard.js";
 import type { GuardConfig } from "../config.js";
 import type { Channel } from "../channels/types.js";
@@ -19,6 +19,7 @@ import type { WorkflowRuntime } from "../workflow-runtime.js";
 import type { ExecutionEventBus } from "../execution/event-bus.js";
 import {
   prepareToolResultContent,
+  resolveToolResultBudgetForPath,
   resolveToolResultMaxChars,
 } from "../context-tool-hygiene.js";
 import { maybeAutoCommitAfterWrite } from "../git/auto-commit.js";
@@ -316,6 +317,8 @@ export function prepareToolCalls(
     parseRetries?: number;
     toolRepeatLimit?: number;
     signatureCounts?: Map<string, number>;
+    stateEpoch?: number;
+    tools?: ToolDefinition[];
   } = {}
 ): PreparedToolCall[] {
   const parseRetries = options.parseRetries ?? 0;
@@ -352,8 +355,18 @@ export function prepareToolCalls(
       arguments: parseResult.value,
     };
     const signature = buildToolSignature(call.name, call.arguments);
-    const repeatCount = (signatureCounts.get(signature) ?? 0) + 1;
-    signatureCounts.set(signature, repeatCount);
+    const definition = options.tools?.find((tool) => tool.name === call.name);
+    const capability = classifyToolInvocation({
+      name: call.name,
+      arguments: call.arguments,
+      ...(definition ? { definition } : {}),
+    });
+    const repeatKey =
+      capability.refreshPrimitive === true && options.stateEpoch !== undefined
+        ? `${signature}@epoch:${options.stateEpoch}`
+        : signature;
+    const repeatCount = (signatureCounts.get(repeatKey) ?? 0) + 1;
+    signatureCounts.set(repeatKey, repeatCount);
     if (repeatCount > toolRepeatLimit) {
       prepared.push({
         call,
@@ -399,6 +412,8 @@ export interface ToolOrchestratorDeps {
   usageLedger?: UsageLedger;
   dispatchTool?: ToolDispatcher;
   recordRuntimeTool?: (record: RuntimeToolCallRecord) => Promise<void>;
+  /** Optional override for per-tool execution timeout in ms (0 disables timeout wrapper). */
+  defaultToolTimeoutMs?: number;
 }
 
 export interface ExecuteToolsContext {
@@ -408,12 +423,221 @@ export interface ExecuteToolsContext {
   attemptId: string;
   sessionId?: string;
   sessionLeaseToken?: string;
+  /** Optional AbortSignal to cancel in-flight or queued tool executions. */
+  signal?: AbortSignal;
+}
+
+export class ToolExecutionTimeoutError extends Error {
+  readonly code = "TOOL_TIMEOUT";
+  constructor(toolName: string, timeoutMs: number) {
+    super(`Tool '${toolName}' timed out after ${timeoutMs}ms`);
+    this.name = "ToolExecutionTimeoutError";
+  }
+}
+
+export class ToolExecutionAbortError extends Error {
+  readonly code = "TOOL_CANCELED";
+  constructor(toolName: string, reason?: unknown) {
+    const detail = reason instanceof Error ? reason.message : typeof reason === "string" ? reason : "aborted";
+    super(`Tool '${toolName}' was canceled: ${detail}`);
+    this.name = "ToolExecutionAbortError";
+  }
+}
+
+/**
+ * Core 5.0: Enforce explicit wall-clock timeout and AbortSignal cancellation
+ * around tool execution, with deterministic timer/listener cleanup.
+ */
+export async function executeWithTimeoutAndAbort<T>(
+  run: (callSignal: AbortSignal) => Promise<T>,
+  options: { timeoutMs?: number; signal?: AbortSignal; toolName: string }
+): Promise<T> {
+  const { timeoutMs, signal, toolName } = options;
+  if (signal?.aborted) {
+    throw new ToolExecutionAbortError(toolName, signal.reason);
+  }
+  const callController = new AbortController();
+  const hasTimeout = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0;
+  if (!hasTimeout && !signal) {
+    return run(callController.signal);
+  }
+
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
+    };
+
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const abortErr = new ToolExecutionAbortError(toolName, signal?.reason);
+      if (!callController.signal.aborted) {
+        callController.abort(abortErr);
+      }
+      reject(abortErr);
+    };
+
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+    if (hasTimeout) {
+      timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        const timeoutErr = new ToolExecutionTimeoutError(toolName, timeoutMs);
+        if (!callController.signal.aborted) {
+          callController.abort(timeoutErr);
+        }
+        reject(timeoutErr);
+      }, timeoutMs);
+    }
+
+    Promise.resolve()
+      .then(() => run(callController.signal))
+      .then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(value);
+        },
+        (err) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        }
+      );
+  });
+}
+
+export function resolveEffectiveToolTimeoutMs(
+  tc: { name: string; arguments?: Record<string, unknown> },
+  capability: { timeoutPolicy?: { defaultMs: number; maxMs: number } },
+  defaultOverride?: number
+): number | undefined {
+  if (defaultOverride !== undefined) {
+    return defaultOverride;
+  }
+  const policy = capability.timeoutPolicy;
+  if (!policy) return undefined;
+  const args = tc.arguments as Record<string, unknown> | undefined;
+  let requestedMs: number | undefined;
+  if (args && typeof args === "object") {
+    const rawMs =
+      typeof args.timeoutMs === "number" && Number.isFinite(args.timeoutMs) && args.timeoutMs > 0
+        ? args.timeoutMs
+        : typeof args.timeout_ms === "number" && Number.isFinite(args.timeout_ms) && args.timeout_ms > 0
+          ? args.timeout_ms
+          : undefined;
+    if (rawMs !== undefined) {
+      requestedMs = rawMs;
+    } else if (typeof args.timeout === "number" && Number.isFinite(args.timeout) && args.timeout > 0) {
+      // Tools like bash specify timeout in seconds (<= 3600); larger values are treated as ms.
+      requestedMs = args.timeout <= 3_600 ? args.timeout * 1_000 : args.timeout;
+    }
+  }
+  if (requestedMs !== undefined) {
+    // Allow a small grace buffer (+5s) when clamped within maxMs so tool-internal
+    // graceful kill/stdout capture (e.g. bash) completes before hard orchestrator timeout.
+    const withGrace = requestedMs + 5_000;
+    return Math.min(policy.maxMs, Math.max(policy.defaultMs, withGrace));
+  }
+  return policy.defaultMs;
+}
+
+function summarizeToolOutput(output: string, maxLen = 160): string {
+  const firstLine = String(output ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find(Boolean) ?? "";
+  return firstLine.length > maxLen ? `${firstLine.slice(0, maxLen - 3)}...` : firstLine;
 }
 
 export interface ExecuteToolsResult {
   turnToolCalls: number;
   turnToolFailures: number;
   observations: ToolExecutionObservation[];
+}
+
+const PREFLIGHT_NO_SIDE_EFFECT_CODES = new Set([
+  "TOOL_INVALID_ARGUMENTS",
+  "TOOL_SPEC_VIOLATION",
+  "TOOL_REPEAT_LIMIT_EXCEEDED",
+  "ACTION_INTENT_DENIED",
+  "APPROVAL_DENIED",
+  "APPROVAL_CHANNEL_MISSING",
+  "APPROVAL_REENTRY_BLOCKED",
+  "REFLECTION_BLOCKED",
+  "SUBTASK_OWNERSHIP_DENIED",
+  "TOOL_NOT_ALLOWED",
+  "TOOL_NOT_FOUND",
+]);
+
+const UNKNOWN_OUTCOME_ERROR_RE = /timeout|timed?\s*out|abort|cancel|econnreset|socket hang up|terminated|killed/i;
+
+export interface ToolResultEnvelopeClassification {
+  sideEffectStatus: "none" | "committed" | "unknown";
+  retryable: boolean;
+}
+
+/**
+ * Core 5.0: Standardize tool result side-effect status and retry safety
+ * so recovery never blindly replays non-idempotent mutations with unknown outcome.
+ */
+export function classifyToolResultEnvelope(
+  result: Pick<ToolResult, "is_error" | "error" | "output">,
+  capability: { sideEffect: string; idempotent: boolean }
+): ToolResultEnvelopeClassification {
+  if (capability.sideEffect === "none") {
+    return {
+      sideEffectStatus: "none",
+      retryable: Boolean(result.is_error && result.error?.retriable !== false),
+    };
+  }
+
+  if (!result.is_error) {
+    return { sideEffectStatus: "committed", retryable: false };
+  }
+
+  const code = result.error?.code ?? "";
+  if (PREFLIGHT_NO_SIDE_EFFECT_CODES.has(code)) {
+    return {
+      sideEffectStatus: "none",
+      retryable: code === "TOOL_INVALID_ARGUMENTS" || code === "TOOL_SPEC_VIOLATION",
+    };
+  }
+
+  if (!capability.idempotent) {
+    const combinedMessage = `${result.error?.message ?? ""} ${result.output ?? ""}`;
+    const uncertainFailure =
+      code === "TOOL_TIMEOUT" ||
+      code === "TOOL_CANCELED" ||
+      code === "TOOL_DISPATCH_FAILED" ||
+      code === "TOOL_ERROR" ||
+      capability.sideEffect === "external" ||
+      UNKNOWN_OUTCOME_ERROR_RE.test(combinedMessage);
+    return {
+      sideEffectStatus: uncertainFailure ? "unknown" : "none",
+      retryable: false,
+    };
+  }
+
+  return {
+    sideEffectStatus: "none",
+    retryable: result.error?.retriable !== false,
+  };
 }
 
 /**
@@ -596,26 +820,30 @@ async function executePreparedToolsScoped(
       }
     }
 
-    if (!preflightResult && process.env.QLING_FEATURES_TOOL_SPEC_BOOST === "true") {
+    const schemaValidationEnabled = process.env.QLING_FEATURES_TOOL_SCHEMA_VALIDATION !== "false";
+    if (!preflightResult && (schemaValidationEnabled || process.env.QLING_FEATURES_TOOL_SPEC_BOOST === "true")) {
       const def = deps.tools.find((t) => t.name === tc.name);
       if (def) {
         const check = checkToolConsistency(tc, def);
         if (!check.ok) {
           const checkError = check.error ?? "tool arguments do not match the specification";
-          console.error(`⚠️ [SpecBoost] 检查到幻觉风险: ${tc.name} - ${checkError}`);
+          console.error(`⚠️ [SchemaGuard] 参数校验拦截: ${tc.name} - ${checkError}`);
           preflightResult = {
             tool_call_id: tc.id,
             output: `Error: [TOOL_SPEC_VIOLATION] ${checkError}. Please correct your arguments based on the schema and examples.`,
             is_error: true,
+            sideEffectStatus: "none",
+            retryable: true,
             error: {
               code: "TOOL_SPEC_VIOLATION",
               message: checkError,
+              retriable: true,
               category: "validation",
             },
           };
         }
         if (check.warnings.length > 0) {
-          console.warn(`[SpecBoost] 潜在警告: ${check.warnings.join("; ")}`);
+          console.warn(`[SchemaGuard] 潜在警告: ${check.warnings.join("; ")}`);
         }
       }
     }
@@ -626,6 +854,7 @@ async function executePreparedToolsScoped(
       is_error: false,
     };
 
+    const toolStartedAt = Date.now();
     if (!preflightResult) {
       if (
         tc.name === "write" ||
@@ -635,10 +864,46 @@ async function executePreparedToolsScoped(
       ) {
         tc.arguments = { ...tc.arguments, __qling_workspace_dir: deps.workspaceDir };
       }
+      const effectiveTimeoutMs = resolveEffectiveToolTimeoutMs(
+        tc,
+        capability,
+        deps.defaultToolTimeoutMs
+      );
+      const runPipelineWithGuards = (
+        executeOpts?: { approvedToolCallId: string; approvedArgsHash: string }
+      ) =>
+        executeWithTimeoutAndAbort(
+          (callSignal) =>
+            runWithRuntimeExecutionIdentity(
+              { sessionId: context.sessionId, runId, leaseToken: context.sessionLeaseToken },
+              () =>
+                deps.pipeline.execute(
+                  tc,
+                  (t, sig) => dispatchTool(t, sig ?? callSignal),
+                  { ...executeOpts, signal: callSignal }
+                )
+            ),
+          {
+            timeoutMs: effectiveTimeoutMs,
+            signal: context.signal,
+            toolName: tc.name,
+          }
+        );
       try {
-        result = await runWithRuntimeExecutionIdentity({ sessionId: context.sessionId, runId, leaseToken: context.sessionLeaseToken }, () => deps.pipeline.execute(tc, (t) => dispatchTool(t)));
+        result = await runPipelineWithGuards();
       } catch (err) {
-        if (err instanceof ApprovalRequiredError) {
+        if (err instanceof ToolExecutionTimeoutError || err instanceof ToolExecutionAbortError) {
+          result = {
+            tool_call_id: tc.id,
+            output: `Error: [${err.code}] ${err.message}`,
+            is_error: true,
+            error: {
+              code: err.code,
+              message: err.message,
+              category: "runtime",
+            },
+          };
+        } else if (err instanceof ApprovalRequiredError) {
           if (!deps.channel) {
             result = {
               tool_call_id: tc.id,
@@ -672,14 +937,17 @@ async function executePreparedToolsScoped(
               try {
                 // 批准后重入完整 pipeline：继续 rate limit / classifier / custom pre hooks，
                 // 并正常执行 post/failure hooks，而不是直接 dispatch 绕过收口。
-                result = await runWithRuntimeExecutionIdentity(
-                  { sessionId: context.sessionId, runId, leaseToken: context.sessionLeaseToken },
-                  () => deps.pipeline.execute(tc, (t) => dispatchTool(t), {
-                    approvedToolCallId: tc.id,
-                    approvedArgsHash: fingerprintToolArguments(tc.arguments as Record<string, unknown>),
-                  })
-                );
+                result = await runPipelineWithGuards({
+                  approvedToolCallId: tc.id,
+                  approvedArgsHash: fingerprintToolArguments(tc.arguments as Record<string, unknown>),
+                });
               } catch (reentryError) {
+                const reentryCode =
+                  reentryError instanceof ToolExecutionTimeoutError || reentryError instanceof ToolExecutionAbortError
+                    ? reentryError.code
+                    : reentryError instanceof ApprovalRequiredError
+                      ? "APPROVAL_REENTRY_BLOCKED"
+                      : "TOOL_ERROR";
                 result = {
                   tool_call_id: tc.id,
                   output:
@@ -688,7 +956,7 @@ async function executePreparedToolsScoped(
                       : (reentryError as Error).message,
                   is_error: true,
                   error: {
-                    code: reentryError instanceof ApprovalRequiredError ? "APPROVAL_REENTRY_BLOCKED" : "TOOL_ERROR",
+                    code: reentryCode,
                     message: (reentryError as Error).message,
                     category: reentryError instanceof ApprovalRequiredError ? "permission" : "runtime",
                   },
@@ -816,6 +1084,7 @@ async function executePreparedToolsScoped(
     }
     const efficiencyRedirect = result.error?.code === "EFFICIENCY_RECOVERY_SCOPE"
       || result.error?.code === "EFFICIENCY_ACTION_BLOCKED";
+    const desktopMeta = result.meta?.computerUse as { inputDispatchAttempted?: unknown } | undefined;
     deps.executionEventBus.completeTool({
       runId,
       attemptId,
@@ -823,6 +1092,7 @@ async function executePreparedToolsScoped(
       tool: tc.name,
       failed: result.is_error,
       policyRedirect: efficiencyRedirect,
+      inputDispatchAttempted: typeof desktopMeta?.inputDispatchAttempted === "boolean" ? desktopMeta.inputDispatchAttempted : undefined,
     });
     deps.emit("tool_result", tc.name, result.output, result.is_error ?? false);
 
@@ -908,6 +1178,37 @@ async function executePreparedToolsScoped(
       }
     }
 
+    if (!result.is_error || result.error?.code !== "CONTENT_FILTERED") {
+      const untrustedInspection = inspectUntrustedToolOutput(tc.name, result.output);
+      if (untrustedInspection.untrusted) {
+        result = {
+          ...result,
+          untrusted: true,
+          output: untrustedInspection.wrappedOutput,
+          meta: {
+            ...(result.meta ?? {}),
+            untrusted: true,
+            ...(untrustedInspection.injectionDetected
+              ? {
+                  injectionDetected: true,
+                  injectionMatches: untrustedInspection.matches,
+                }
+              : {}),
+          },
+        };
+      }
+    }
+
+    const envelope = classifyToolResultEnvelope(result, capability);
+    const toolDurationMs = Math.max(0, Date.now() - toolStartedAt);
+    result = {
+      ...result,
+      sideEffectStatus: result.sideEffectStatus ?? envelope.sideEffectStatus,
+      retryable: result.retryable ?? envelope.retryable,
+      durationMs: result.durationMs ?? toolDurationMs,
+      summary: result.summary ?? summarizeToolOutput(result.output),
+    };
+
     if (result.is_error && !efficiencyRedirect) turnToolFailures++;
     await deps.recordRuntimeTool?.({
       toolCallId: tc.id,
@@ -915,7 +1216,12 @@ async function executePreparedToolsScoped(
       argumentsHash,
       sideEffect: capability.sideEffect,
       idempotent: capability.idempotent,
-      status: result.is_error ? "failed" : "succeeded",
+      status:
+        result.sideEffectStatus === "unknown"
+          ? "unknown_outcome"
+          : result.is_error
+            ? "failed"
+            : "succeeded",
       completedAt: Date.now(),
     });
     const progressKind = classifyToolProgressKind(tc.name, tc.arguments);
@@ -946,6 +1252,14 @@ async function executePreparedToolsScoped(
         observationWorkspaceFingerprint = `${identity.revision}:${identity.dirtyFingerprint}`;
       }
     }
+    const normalizedResultOutput = normalizeEvidenceOutput(result.output ?? "");
+    const outputLength = normalizedResultOutput.length;
+    const outputHash =
+      outputLength > 0
+        ? createHash("sha256").update(normalizedResultOutput).digest("hex")
+        : undefined;
+    const progressMeta = result.meta?.progress;
+    const resolvedActionKind = progressMeta?.actionKind ?? capability.progressRole;
     observations.push({
       tool: tc.name,
       ...(tc.name === "bash" || tc.name === "verify" ? {
@@ -957,7 +1271,19 @@ async function executePreparedToolsScoped(
         ...(bashVerificationVerdict ? { verificationResultVerdict: bashVerificationVerdict } : {}),
         ...(bashVerificationKind ? { verificationKind: bashVerificationKind } : {}),
         ...(bashVerificationCwd ? { verificationCwd: bashVerificationCwd } : {}),
-      } : {}),
+      } : {
+        ...(progressMeta?.verificationVerdict ? { verificationResultVerdict: progressMeta.verificationVerdict } : {}),
+      }),
+      outputLength,
+      ...(outputHash ? { outputHash } : {}),
+      ...(progressMeta?.domain ? { domain: progressMeta.domain } : {}),
+      ...(resolvedActionKind ? { actionKind: resolvedActionKind } : {}),
+      ...(capability.refreshPrimitive ? { refreshPrimitive: true } : {}),
+      ...(typeof progressMeta?.stateFingerprint === "string" ? { stateFingerprint: progressMeta.stateFingerprint } : {}),
+      ...(typeof progressMeta?.stateChanged === "boolean" ? { stateChanged: progressMeta.stateChanged } : {}),
+      ...(typeof progressMeta?.entityKey === "string" ? { entityKey: progressMeta.entityKey } : {}),
+      ...(typeof progressMeta?.completedMilestones === "number" ? { completedMilestones: progressMeta.completedMilestones } : {}),
+      ...(typeof desktopMeta?.inputDispatchAttempted === "boolean" ? { inputDispatchAttempted: desktopMeta.inputDispatchAttempted } : {}),
       failed: Boolean(result.is_error) && !efficiencyRedirect,
       ...(result.error?.category === "permission" || String(result.output ?? "").startsWith("[Approval Denied]") ? { blocked: true } : {}),
       ...(efficiencyRedirect ? { redirected: true } : {}),
@@ -1014,13 +1340,24 @@ async function executePreparedToolsScoped(
     const icon = result.is_error ? "❌" : "✅";
     console.error(icon + " " + tc.name + ": " + preview + (result.output.length > 80 ? "..." : ""));
 
-    if (process.env.QLING_FEATURES_WORKFLOW_RUNTIME === "true") {
-      await deps.workflowRuntime.addToolResult(result);
-    }
-
-    const rawToolContent = JSON.stringify(result);
+    let rawToolContent = JSON.stringify(result);
     let artifactNote = "";
-    const maxToolChars = resolveToolResultMaxChars();
+    // 路径感知预算：源码需要更多上下文才能改对，日志/构建产物只需头尾与错误行。
+    const baseMaxChars = resolveToolResultMaxChars();
+    const toolPathArg = (() => {
+      const args = tc.arguments as Record<string, unknown> | undefined;
+      if (!args || typeof args !== "object") return undefined;
+      for (const key of ["path", "file_path", "filePath", "target", "filename"]) {
+        const value = args[key];
+        if (typeof value === "string" && value.trim()) return value.trim();
+      }
+      return undefined;
+    })();
+    const resolvedBudget = resolveToolResultBudgetForPath(toolPathArg, baseMaxChars).maxChars;
+    const maxToolChars =
+      tc.name === "computer_use" && resolvedBudget > 0
+        ? Math.max(resolvedBudget, 24_000)
+        : resolvedBudget;
     if (
       (process.env.QLING_FEATURES_ARTIFACT_STORE === "true" ||
         process.env.QLING_FEATURES_RELIABILITY_V2 === "true") &&
@@ -1033,13 +1370,30 @@ async function executePreparedToolsScoped(
           rawToolContent,
           "application/json"
         );
-        artifactNote = `\n[artifact ref=artifact://sha256/${artifact.hash} bytes=${artifact.bytes}]`;
+        const artifactUri = `artifact://sha256/${artifact.hash}`;
+        result = {
+          ...result,
+          artifactRefs: [...(result.artifactRefs ?? []), artifactUri],
+        };
+        rawToolContent = JSON.stringify(result);
+        artifactNote = `\n[artifact ref=${artifactUri} bytes=${artifact.bytes}]`;
       } catch {
         artifactNote = "\n[artifact unavailable: local offload failed]";
       }
     }
+
+    if (process.env.QLING_FEATURES_WORKFLOW_RUNTIME === "true") {
+      await deps.workflowRuntime.addToolResult(result);
+    }
+    // 失败输出保留尾部（错误栈/断言/退出码在末尾），并给出可执行的续读提示。
+    const continuationHint =
+      toolPathArg && !result.is_error
+        ? `续读请调用 read(path="${toolPathArg}", offset=<行号>)`
+        : undefined;
     const hygienicContent = prepareToolResultContent(rawToolContent, {
       maxChars: maxToolChars,
+      preferTail: result.is_error === true,
+      ...(continuationHint ? { continuationHint } : {}),
     });
     messages.push({
       role: "tool",

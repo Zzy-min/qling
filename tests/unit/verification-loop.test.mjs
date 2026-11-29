@@ -104,7 +104,9 @@ test("getWorkspaceChangedFiles parses porcelain basenames", async () => {
 });
 
 test("runWriteToolVerification pauses when staged command fails without progress budget", async () => {
-  const recovery = new RecoveryController({ sameFingerprintLimit: 2, strategyAttemptLimit: 4 });
+  // 行为变更（2026-11）：同一失败指纹还有未试过的恢复策略时会先换策略继续；
+  // 这里把策略预算设为 1，验证"预算用尽 → 暂停"这条路径仍然成立。
+  const recovery = new RecoveryController({ sameFingerprintLimit: 2, strategyAttemptLimit: 1 });
   recovery.startRun({ runId: "r1", sessionId: "s1", originalTask: "fix" });
   const bus = new ExecutionEventBus();
   const events = [];
@@ -399,4 +401,48 @@ test("an explicit verifier takes precedence over a markdown deliverable extensio
   assert.equal(ran, true);
   assert.notEqual(outcome.kind, "deliverable");
   assert.notEqual(outcome.kind, "pass");
+});
+
+test("artifacts/ helper scripts and HTML/PPT deliverables do not trigger full project npm test when no explicit verifier is set", async () => {
+  const recovery = new RecoveryController();
+  recovery.startRun({ runId: "r-artifacts", sessionId: "s-artifacts", originalTask: "make ppt" });
+  const bus = new ExecutionEventBus();
+  const executed = [];
+
+  const outcome = await runWriteToolVerification(
+    [{ call: { id: "1", name: "write", arguments: { path: "artifacts/ppt-bp/extract.py" } } }],
+    {
+      verificationCommand: null,
+      workspaceDir: process.cwd(),
+      projectProfile: {
+        revision: "rev1",
+        dirtyFingerprint: "dirty1",
+        parserVersion: "project-profile-v3",
+        ecosystems: ["node"],
+        manifests: ["package.json"],
+        lockfiles: [],
+        testCommands: [{ id: "project:node:test", label: "npm test", stage: "targeted", command: "npm test", source: "package.json" }],
+        runtime: "native",
+        environmentStatus: "ready",
+        blockers: [],
+      },
+      runCommand: async (command) => {
+        executed.push(command);
+        return { code: 0, stdout: "", stderr: "" };
+      },
+      observations: [
+        { tool: "write", failed: false, mutation: "created", changedPaths: ["artifacts/ppt-bp/extract.py"] },
+        { tool: "write", failed: false, mutation: "created", changedPaths: ["artifacts/ppt-bp/deck.html"] },
+      ],
+      recoveryController: recovery,
+      executionEventBus: bus,
+      emit: () => {},
+      getRecoveryState: () => null,
+      verifier: { verify: async () => ({ verdict: "PASS", details: "ok", steps: [] }) },
+      messages: [],
+      runId: "r-artifacts",
+    }
+  );
+  assert.equal(outcome.kind, "deliverable");
+  assert.equal(executed.length, 0);
 });

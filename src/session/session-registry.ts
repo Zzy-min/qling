@@ -16,6 +16,7 @@ export interface SavedActiveRun {
 
 export interface SavedSessionSnapshot {
   version: number;
+  kind?: "subagent" | "test";
   name: string;
   sessionId: string;
   workspaceDir: string | null;
@@ -85,7 +86,7 @@ export class SessionRegistry {
     return filePath;
   }
 
-  async list(): Promise<SavedSessionSummary[]> {
+  async list(include?: (snapshot: SavedSessionSnapshot) => boolean): Promise<SavedSessionSummary[]> {
     await fs.mkdir(this.sessionsDir, { recursive: true });
     const files = await fs.readdir(this.sessionsDir);
     const snapshots: SavedSessionSummary[] = [];
@@ -93,7 +94,7 @@ export class SessionRegistry {
     for (const file of files) {
       if (!file.endsWith(".json")) continue;
       const snapshot = await this.readSnapshot(path.join(this.sessionsDir, file));
-      if (!snapshot) continue;
+      if (!snapshot || (include && !include(snapshot))) continue;
       snapshots.push(toSummary(snapshot));
     }
 
@@ -142,6 +143,7 @@ export class SessionRegistry {
   private normalizeSnapshot(snapshot: Omit<SavedSessionSnapshot, "version">): SavedSessionSnapshot {
     return {
       version: 1,
+      kind: snapshot.kind,
       name: this.normalizeName(snapshot.name),
       sessionId: snapshot.sessionId.trim(),
       workspaceDir: snapshot.workspaceDir ?? null,
@@ -181,6 +183,7 @@ export class SessionRegistry {
         typeof raw.updatedAt === "string" ? raw.updatedAt : savedAt;
       return {
         version: typeof raw.version === "number" ? raw.version : 1,
+        kind: raw.kind === "subagent" || raw.kind === "test" ? raw.kind : undefined,
         name: typeof raw.name === "string" && raw.name.trim() ? this.normalizeName(raw.name) : name,
         sessionId:
           typeof raw.sessionId === "string" && raw.sessionId.trim()

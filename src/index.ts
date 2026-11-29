@@ -1083,6 +1083,42 @@ async function main() {
     }
   }
 
+  if (decision.mode === "desktop") {
+    const repoRoot = path.resolve(DIST_DIR, "..");
+    const desktopDir = path.join(repoRoot, "desktop");
+    const electronExe = process.platform === "win32"
+      ? path.join(desktopDir, "node_modules", "electron", "dist", "electron.exe")
+      : path.join(desktopDir, "node_modules", ".bin", "electron");
+    const rendererIndex = path.join(desktopDir, "dist", "renderer", "index.html");
+    if (!fs.existsSync(electronExe)) {
+      console.error(`❌ 未找到 Electron 桌面运行时：${electronExe}`);
+      console.error("请先在仓库目录运行：npm --prefix desktop install && node desktop/node_modules/electron/install.js");
+      process.exit(1);
+    }
+    if (!fs.existsSync(rendererIndex)) {
+      console.error(`❌ 未找到桌面前端编译产物：${rendererIndex}，请先运行 npm run desktop:build`);
+      process.exit(1);
+    }
+    const { spawn } = await import("node:child_process");
+    const workspaceArg = loaded.config.runtime.workspace_dir || process.cwd();
+    const args = [desktopDir, "--workspace", workspaceArg, ...decision.subArgs];
+    const child = spawn(electronExe, args, {
+      cwd: desktopDir,
+      detached: !decision.subArgs.includes("--smoke"),
+      stdio: decision.subArgs.includes("--smoke") ? "inherit" : "ignore",
+      env: { ...process.env, QLING_NODE_BIN: process.execPath },
+    });
+    if (decision.subArgs.includes("--smoke")) {
+      const code = await new Promise<number>((resolve) => {
+        child.once("exit", (c) => resolve(c ?? 1));
+      });
+      process.exit(code);
+    }
+    child.unref();
+    console.error(`🖥️ 已启动 Qling Desktop 原生桌面端（工作区：${workspaceArg}）`);
+    return;
+  }
+
   const staticEnabled: Record<string, boolean> = {};
   for (const [name, cfg] of Object.entries(loaded.config.tools)) {
     staticEnabled[name] = cfg.enabled;

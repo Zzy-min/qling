@@ -111,6 +111,15 @@ function detectConsistentLineEnding(content: string): "\r\n" | "\n" | null {
   return null;
 }
 
+function detectDominantMixedLineEnding(content: string): "\r\n" | "\n" | null {
+  const withoutCrLf = content.replace(/\r\n/g, "");
+  if (withoutCrLf.includes("\r")) return null;
+  if (!content.includes("\r\n") || !withoutCrLf.includes("\n")) return null;
+  const crlfCount = (content.match(/\r\n/g) ?? []).length;
+  const lfOnlyCount = (withoutCrLf.match(/\n/g) ?? []).length;
+  return crlfCount >= lfOnlyCount ? "\r\n" : "\n";
+}
+
 function normalizeLineEndings(content: string): string {
   return content.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
 }
@@ -217,8 +226,9 @@ export async function runPatch(args: {
   // styled target file. Tool reads and JSON arguments commonly normalize line
   // endings, so byte-exact EOL matching makes otherwise exact edits fail on
   // Windows checkouts.
-  const lineEnding = detectConsistentLineEnding(originalContent);
-  const logicalOriginal = lineEnding ? normalizeLineEndings(originalContent) : originalContent;
+  let lineEnding = detectConsistentLineEnding(originalContent);
+  const mixedLineEnding = lineEnding ? null : detectDominantMixedLineEnding(originalContent);
+  let logicalOriginal = lineEnding ? normalizeLineEndings(originalContent) : originalContent;
   let currentContent = logicalOriginal;
 
   for (let idx = 0; idx < chunks.length; idx++) {
@@ -229,8 +239,8 @@ export async function runPatch(args: {
     if (rawSearch === undefined || rawReplace === undefined) {
       return toolError("PATCH_INVALID_CHUNK", `chunk at index ${idx} is missing search or replace field`);
     }
-    const searchStr = lineEnding ? normalizeLineEndings(rawSearch) : rawSearch;
-    const replaceStr = lineEnding ? normalizeLineEndings(rawReplace) : rawReplace;
+    let searchStr = lineEnding ? normalizeLineEndings(rawSearch) : rawSearch;
+    let replaceStr = lineEnding ? normalizeLineEndings(rawReplace) : rawReplace;
     if (searchStr === "") {
       return toolError(
         "PATCH_EMPTY_SEARCH",
@@ -238,8 +248,21 @@ export async function runPatch(args: {
       );
     }
 
-    // Split content to search for occurrences
-    const occurrences = countOccurrences(currentContent, searchStr);
+    // Split content to search for occurrences; if mixed CRLF/LF on Windows caused 0 exact hits,
+    // fall back to normalized logical LF while preserving the file's dominant line ending.
+    let occurrences = countOccurrences(currentContent, searchStr);
+    if (occurrences === 0 && !lineEnding && mixedLineEnding) {
+      const normalizedCur = normalizeLineEndings(currentContent);
+      const normalizedSearch = normalizeLineEndings(rawSearch);
+      if (countOccurrences(normalizedCur, normalizedSearch) === 1) {
+        lineEnding = mixedLineEnding;
+        logicalOriginal = normalizeLineEndings(originalContent);
+        currentContent = normalizedCur;
+        searchStr = normalizedSearch;
+        replaceStr = normalizeLineEndings(rawReplace);
+        occurrences = 1;
+      }
+    }
     if (occurrences === 0) {
       const ctx = getDiagnosticContext(currentContent, searchStr);
       const suggestion = getSuggestedSearchBlock(currentContent, searchStr);

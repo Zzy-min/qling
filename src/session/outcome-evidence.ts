@@ -2,8 +2,9 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import type { TaskCompletionStatus } from "../execution/types.js";
+import type { TaskExecutionDomain, ToolProgressActionKind } from "../types.js";
 import type { StructuredTaskPlan } from "../plan/task-plan.js";
-import { summarizeTaskPlan } from "../plan/task-plan.js";
+import { isPlanRelevantToPrompt, summarizeTaskPlan } from "../plan/task-plan.js";
 import { resolveWorkspaceStatePath } from "../runtime-paths.js";
 import {
   detectPrematureStopDetailed,
@@ -187,8 +188,10 @@ export function evaluateOutcomeContract(
 // ============================================================
 
 export type TaskDomainKind =
+  | "document_artifact"
   | "file_operation"
   | "code_development"
+  | "gui_automation"
   | "information_retrieval"
   | "data_processing"
   | "multi_step_automation"
@@ -199,7 +202,7 @@ export interface ToolExecutionEvidenceItem {
   /** Original executed command and exit status, never inferred from assistant prose. */
   command?: string;
   exitCode?: number | null;
-  verificationKind?: "test" | "build" | "lint" | "typecheck" | "general";
+  verificationKind?: "test" | "build" | "lint" | "typecheck" | "deliverable" | "general";
   verificationBaseFingerprint?: string;
   workspaceFingerprint?: string;
   targetPath?: string;
@@ -211,6 +214,11 @@ export interface ToolExecutionEvidenceItem {
   mutation?: "created" | "updated";
   isVerification?: boolean;
   verificationVerdict?: "pass" | "fail" | "blocked";
+  domain?: TaskExecutionDomain;
+  actionKind?: ToolProgressActionKind;
+  stateChanged?: boolean;
+  inputDispatchAttempted?: boolean;
+  failureCode?: string;
 }
 
 export interface ClaimAuditFinding {
@@ -220,7 +228,8 @@ export interface ClaimAuditFinding {
     | "empty_target_file_on_disk"
     | "invalid_file_format_on_disk"
     | "unbacked_verification_claim"
-    | "unresolved_tool_failure";
+    | "unresolved_tool_failure"
+    | "unresolved_gui_action_failure";
   claim: string;
   detail: string;
 }
@@ -247,7 +256,39 @@ export interface ResultEvaluationInput {
   requireDeterministicVerification?: boolean;
   /** Explicit opt-out for hosts that own their own completion policy (SDK/tests). */
   enforce?: boolean;
+  /**
+   * 收尾自检已被驳回的次数（由调用方维护）。用于区分"第一次提醒模型补证据"和
+   * "模型已经反复无法自证"——后者不应无限循环，而应升级为诚实的未完成/阻塞报告。
+   */
+  remediationRounds?: number;
+  /**
+   * 确定性事实台账里仍为 ✘ 的验证命令（由 `unresolvedVerifications` 抽取）。
+   *
+   * 与 `latestVerificationVerdict` 的区别：后者只看"最近一次验证"，而台账记录的是
+   * **每条命令各自最后一次**的结果。`npm test` 红过、之后只跑了 `npx tsc` 且通过时，
+   * 只看最近一次会误判为"已验证"。台账能抓住这种"用别的命令的成功掩盖这条命令的失败"。
+   */
+  unresolvedVerifications?: readonly string[];
 }
+
+/**
+ * 证据分级（evidence tier）。
+ *
+ * 旧实现只有一个布尔 `verified`，于是"模型自己说做完了"和"测试真的跑过了"
+ * 在报告里长得一样。分级后调用方可以据此决定提示语强度、UI 展示和是否允许
+ * 直接收尾：
+ * - deterministic：确定性验证通过（命令退出码 0 / 契约达成 / 文件确实落盘）
+ * - filesystem：有落盘事实，但没有确定性验证
+ * - observation：只有工具观察（读了、搜了），没有变更也没有验证
+ * - self_report：只有模型自述，没有任何工具证据
+ * - none：连自述都没有
+ */
+export type EvidenceTier =
+  | "deterministic"
+  | "filesystem"
+  | "observation"
+  | "self_report"
+  | "none";
 
 export interface ResultEvaluationReport {
   completionStatus: TaskCompletionStatus;
@@ -260,6 +301,13 @@ export interface ResultEvaluationReport {
   claimAuditFindings: ClaimAuditFinding[];
   prematureStop: PrematureStopDetailedMatch | null;
   remediationPrompt?: string;
+  /** 本次判定的证据等级。 */
+  evidenceTier?: EvidenceTier;
+  /**
+   * 模型已诚实报告阻塞（而不是谎称完成）。调用方应把它当作合法的终态
+   * （blocked / partially_completed），而不是继续催促"再试一次"。
+   */
+  honestBlocked?: boolean;
 }
 
 const MUTATION_TOOLS = new Set(["write", "patch", "patch_anchored", "edit", "notebook_edit"]);
@@ -275,15 +323,39 @@ const READ_SEARCH_TOOLS = new Set([
   "impact_analysis",
   "web_search",
   "web_fetch",
+  "deepseek_search",
+  "deepseek_fetch",
+  "url_fetch",
 ]);
+
+
+const REPO_SOURCE_PATH_RE =
+  /^(?:src|lib|app|packages|tests?|desktop\/src|server|client|cmd|internal|pkg|crates)\//i;
+const REPO_MANIFEST_NAME_RE =
+  /(?:^|\/)(?:package\.json|tsconfig\.json|pyproject\.toml|cargo\.toml|go\.mod|pom\.xml|build\.gradle(?:\.kts)?)$/i;
+const DOCUMENT_ARTIFACT_PROMPT_RE =
+  /(?:(?:生成|制作|撰写|编写|导出|输出|整理|做一份|做个|写一份|做一个).{0,24}(?:ppt|pptx|幻灯片|演示文稿|word|docx|pdf|excel|xlsx|商业计划书|研究报告|分析报告|结课作业|简历|海报|路演))|(?:\b(?:create|generate|build|make|export|prepare|produce|write)\b.{0,28}\b(?:ppt|pptx|slides?|deck|presentation|docx|word\s+doc(?:ument)?|pdf|xlsx|spreadsheet|business\s+plan|pitch\s+deck)\b)/i;
+const DOCUMENT_DELIVERABLE_EXT_RE =
+  /\.(?:pptx|ppt|docx|doc|pdf|xlsx|xls|md|markdown|png|jpg|jpeg|webp|svg)$/i;
+const EXPLICIT_CODE_TASK_PROMPT_RE =
+  /(?:修复|重构|编写代码|单元测试|编译|构建|\bbugs?\b|\bfix(?:es)?\b|\brefactor\b|\bunit\s+tests?\b|\bcompile\b|\btypescript\b|\brust\b)/i;
+
+function touchesRepoSourcePath(changedPaths: readonly string[]): boolean {
+  return changedPaths.some((raw) => {
+    const normalized = String(raw ?? "").replace(/\\/g, "/").replace(/^\.\//, "");
+    if (!normalized || normalized.startsWith("<")) return false;
+    return REPO_SOURCE_PATH_RE.test(normalized) || REPO_MANIFEST_NAME_RE.test(normalized);
+  });
+}
 
 export function classifyTaskDomain(
   userPrompt: string,
-  toolsUsed: readonly string[] = []
+  toolsUsed: readonly string[] = [],
+  changedPaths: readonly string[] = []
 ): TaskDomainKind {
   const prompt = userPrompt.trim();
-  const lower = prompt.toLowerCase();
   const hasMutationTool = toolsUsed.some((t) => MUTATION_TOOLS.has(t));
+  const hasRepoSourceEdit = touchesRepoSourcePath(changedPaths);
 
   if (
     /(?:分步|多步骤|依次|先.*再.*最后|step\s*by\s*step|pipeline|workflow|自动化流程)/i.test(prompt) &&
@@ -292,7 +364,25 @@ export function classifyTaskDomain(
     return "multi_step_automation";
   }
   if (
-    /(?:修复|重构|实现|编写代码|单元测试|编译|构建|bug|fix|refactor|implement|test|compile|typescript|python|rust)/i.test(
+    (toolsUsed.includes("computer_use") ||
+      /(?:\bcomputer[\s_-]*use\b|桌面操作|桌面控制|操控窗口|GUI\s*自动化|用画图|mspaint)/i.test(prompt)) &&
+    !toolsUsed.includes("verify") &&
+    !hasRepoSourceEdit
+  ) {
+    return "gui_automation";
+  }
+  if (
+    !hasRepoSourceEdit &&
+    !EXPLICIT_CODE_TASK_PROMPT_RE.test(prompt) &&
+    (DOCUMENT_ARTIFACT_PROMPT_RE.test(prompt) ||
+      (changedPaths.length > 0 &&
+        changedPaths.some((p) => DOCUMENT_DELIVERABLE_EXT_RE.test(p)) &&
+        !toolsUsed.includes("verify")))
+  ) {
+    return "document_artifact";
+  }
+  if (
+    /(?:修复|重构|实现|编写代码|单元测试|编译|构建|\bbugs?\b|\bfix(?:es)?\b|\brefactor\b|\bimplement\b|\btests?\b|\bcompile\b|\btypescript\b|\bpython\b|\brust\b)/i.test(
       prompt
     ) ||
     toolsUsed.includes("verify") ||
@@ -317,7 +407,7 @@ export function classifyTaskDomain(
     return "data_processing";
   }
   if (
-    /(?:查找|搜索|检索|查询|分析.*源码|列出|find|search|locate|list\s+all|inspect)/i.test(prompt) ||
+    /(?:查找|搜索|检索|查询|分析.*源码|列出|find|search|locate|list\s+all|inspect|新闻|news|资讯|头条|weather|天气)/i.test(prompt) ||
     toolsUsed.some((t) => READ_SEARCH_TOOLS.has(t))
   ) {
     return "information_retrieval";
@@ -328,8 +418,10 @@ export function classifyTaskDomain(
 function extractClaimedFilePaths(text: string): string[] {
   const paths = new Set<string>();
   const patterns = [
-    /(?:已创建|已写入|已生成|已保存|已修改|已更新|创建了|写入了|生成了|修改了|更新了)\s*(?:文件\s*)?[`"']?([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]{1,8})[`"']?/g,
-    /(?:created|wrote|written\s+to|updated|modified|saved\s+to)\s+(?:file\s+)?[`"']?([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]{1,8})[`"']?/gi,
+    /(?:已创建|已写入|已生成|已保存|已修改|已更新|创建了|写入了|生成了|修改了|更新了)\s*(?:文件\s*)?[`"']([^`"'\r\n]+\.[A-Za-z0-9]{1,8})[`"']/gu,
+    /(?:已创建|已写入|已生成|已保存|已修改|已更新|创建了|写入了|生成了|修改了|更新了)\s*(?:文件\s*)?([\p{L}\p{N}_./\\-]+\.[A-Za-z0-9]{1,8})/gu,
+    /(?:created|wrote|written\s+to|updated|modified|saved\s+to|generated)\s+(?:file\s+)?[`"']([^`"'\r\n]+\.[A-Za-z0-9]{1,8})[`"']/giu,
+    /(?:created|wrote|written\s+to|updated|modified|saved\s+to|generated)\s+(?:file\s+)?([\p{L}\p{N}_./\\-]+\.[A-Za-z0-9]{1,8})/giu,
   ];
   for (const regex of patterns) {
     let match: RegExpExecArray | null;
@@ -350,8 +442,10 @@ function extractClaimedFilePaths(text: string): string[] {
 function extractPromptTargetFilePaths(prompt: string): string[] {
   const paths = new Set<string>();
   const patterns = [
-    /(?:创建|新建|修改|更新|写入到|写入|生成|保存(?:为|到)?)\s*(?:文件\s*)?[`"']?([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]{1,8})[`"']?/g,
-    /(?:create|modify|update|edit|write(?:\s+to)?|save(?:\s+to|\s+as)?)\s+(?:a\s+)?(?:new\s+)?(?:file\s+)?[`"']?([A-Za-z0-9_./\\-]+\.[A-Za-z0-9]{1,8})[`"']?/gi,
+    /(?:创建|新建|修改|更新|写入到|写入|生成|保存(?:为|到)?)\s*(?:文件\s*)?[`"']([^`"'\r\n]+\.[A-Za-z0-9]{1,8})[`"']/gu,
+    /(?:创建|新建|修改|更新|写入到|写入|生成|保存(?:为|到)?)\s*(?:文件\s*)?([\p{L}\p{N}_./\\-]+\.[A-Za-z0-9]{1,8})/gu,
+    /(?:create|modify|update|edit|write(?:\s+to)?|save(?:\s+to|\s+as)?|generate)\s+(?:a\s+)?(?:new\s+)?(?:file\s+)?[`"']([^`"'\r\n]+\.[A-Za-z0-9]{1,8})[`"']/giu,
+    /(?:create|modify|update|edit|write(?:\s+to)?|save(?:\s+to|\s+as)?|generate)\s+(?:a\s+)?(?:new\s+)?(?:file\s+)?([\p{L}\p{N}_./\\-]+\.[A-Za-z0-9]{1,8})/giu,
   ];
   const actionablePrompt = mutationRequestClauses(prompt).join("\n");
   for (const regex of patterns) {
@@ -371,9 +465,30 @@ function extractPromptTargetFilePaths(prompt: string): string[] {
 }
 
 export function hasHonestPartialOrBlockedReport(text: string): boolean {
-  return /(?:部分完成|暂未完成|尚未完成|未完成部分|因.*(?:缺少|未配置|阻塞|无法|无权限)|待.*(?:提供|授权|确认|恢复)后(?:继续|执行)|partially\s+completed|blocked\s+(?:by|due\s+to)|(?:cannot|can't|unable\s+to).{0,80}(?:permission|read.only)|remaining\s+steps?\s+(?:are\s+)?(?:blocked|pending|incomplete))/i.test(
+  return /(?:部分完成|暂未完成|尚未完成|未完成部分|仍然失败|仍然报错|依旧失败|仍然不通过|仍不通过|因.*(?:缺少|未配置|阻塞|无法|无权限)|待.*(?:提供|授权|确认|恢复)后(?:继续|执行)|partially\s+completed|blocked\s+(?:by|due\s+to)|(?:cannot|can't|unable\s+to).{0,80}(?:permission|read.only)|(?:still|remains?)\s+fail(?:s|ing|ed)?|remaining\s+steps?\s+(?:are\s+)?(?:blocked|pending|incomplete))/i.test(
     text
   );
+}
+
+/**
+ * 更严格的"诚实阻塞"判定：必须同时出现 ①阻塞/失败陈述 ②具体原因或已完成部分。
+ *
+ * 只写一句"无法完成"不算诚实报告——那是早停话术（premature-stop 会单独拦截）。
+ * 真正值得放行的阻塞报告要能让用户看懂"卡在哪、已经做完什么、下一步需要什么"。
+ */
+export function isHonestBlockedReport(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length < 20) return false;
+  if (!hasHonestPartialOrBlockedReport(trimmed)) return false;
+  const hasConcreteReason =
+    /(?:缺少|缺失|没有|未安装|未配置|未授权|无权限|权限不足|网络|超时|不存在|找不到|版本不兼容|环境变量|凭据|API\s*key|token|依赖|missing|not\s+(?:installed|configured|found|available)|no\s+such|permission\s+denied|timed?\s*out|network\s+(?:error|unavailable)|requires?\s+)/i.test(
+      trimmed
+    );
+  const hasCompletedPart =
+    /(?:已完成|已修改|已创建|已生成|已更新|已经完成|完成了|done|completed|implemented|updated|created)/i.test(
+      trimmed
+    );
+  return hasConcreteReason || hasCompletedPart;
 }
 
 function hasProseMutationClaim(text: string): boolean {
@@ -430,14 +545,34 @@ function requiredVerificationKinds(prompt: string): VerificationKind[] {
 }
 
 /** Latest check of each kind after the last mutation wins; an old pass cannot hide a failure. */
-function freshVerificationEvidence(items: readonly ToolExecutionEvidenceItem[]): Map<VerificationKind, ToolExecutionEvidenceItem> {
+function freshVerificationEvidence(
+  items: readonly ToolExecutionEvidenceItem[],
+  domain?: TaskDomainKind
+): Map<VerificationKind, ToolExecutionEvidenceItem> {
   const latest = new Map<VerificationKind, ToolExecutionEvidenceItem>();
   for (const item of items) {
     if (item.mutation || MUTATION_TOOLS.has(item.tool)) latest.clear();
     if (item.tool !== "bash" && item.tool !== "verify") continue;
+    if (item.verificationKind === "deliverable") {
+      latest.set("deliverable", item);
+      continue;
+    }
     const commandKind = commandVerificationKind(item.command);
     if (item.tool === "verify" && !commandKind && (item.failed || item.verificationVerdict === "blocked" || item.verificationVerdict === "fail")) latest.clear();
-    const kind = commandKind ?? (item.tool === "verify" && item.command && item.verificationVerdict === "pass" ? "general" : undefined);
+    let kind: VerificationKind | undefined =
+      commandKind ??
+      (item.tool === "verify" && item.command && item.verificationVerdict === "pass" ? "general" : undefined);
+    if (
+      !kind &&
+      domain === "document_artifact" &&
+      item.tool === "bash" &&
+      !item.failed &&
+      item.exitCode === 0 &&
+      typeof item.command === "string" &&
+      /(?:^|\s)(?:python3?|node)\s+["']?[^\s"']*(?:verify|check|validate)[^\s"']*\.(?:py|mjs|js)["']?(?:\s|$)/i.test(item.command)
+    ) {
+      kind = "deliverable";
+    }
     if (!kind) continue;
     latest.set(kind, item);
   }
@@ -609,6 +744,45 @@ export function auditClaimsAgainstEvidence(
         detail: `工具 ${unresolved.tool} 执行失败，尚无对应的成功恢复记录。`,
       });
     }
+
+    // 5. GUI / computer_use action-outcome audit:
+    // Passive `capture` calls succeeding must NOT mask failed input dispatches.
+    const guiMutations = toolExecutions.filter(
+      (item) =>
+        item.tool === "computer_use" &&
+        (item.actionKind === "mutate" || item.inputDispatchAttempted === true)
+    );
+    if (guiMutations.length > 0) {
+      const nonBlockedGuiMutations = guiMutations.filter((m) => !m.blocked);
+      if (nonBlockedGuiMutations.length > 0) {
+        const allGuiFailed = nonBlockedGuiMutations.every((m) => m.failed);
+        if (allGuiFailed) {
+          findings.push({
+            kind: "unresolved_gui_action_failure",
+            claim: "computer_use",
+            detail: `桌面输入操作全部失败（0/${nonBlockedGuiMutations.length} 成功），未产生有效界面变更。`,
+          });
+        } else {
+          const lastGuiMutation = nonBlockedGuiMutations[nonBlockedGuiMutations.length - 1]!;
+          const lastGuiMutationIdx = toolExecutions.lastIndexOf(lastGuiMutation);
+          const hasPostFailureGuiConfirm = toolExecutions
+            .slice(lastGuiMutationIdx + 1)
+            .some(
+              (item) =>
+                !item.failed &&
+                item.tool === "computer_use" &&
+                (item.verificationVerdict === "pass" || item.stateChanged === true)
+            );
+          if (lastGuiMutation.failed && !hasPostFailureGuiConfirm) {
+            findings.push({
+              kind: "unresolved_gui_action_failure",
+              claim: "computer_use",
+              detail: "最后一次桌面输入操作执行失败，且后续缺少成功的恢复操作或视觉确认。",
+            });
+          }
+        }
+      }
+    }
   }
 
   return findings;
@@ -629,14 +803,18 @@ export function evaluateTaskResult(input: ResultEvaluationInput): ResultEvaluati
     };
   }
   const toolsUsed = input.toolExecutions.map((t) => t.tool);
-  const domain = classifyTaskDomain(input.userPrompt, toolsUsed);
+  const changedPathsFromTools = input.toolExecutions.flatMap((t) => [
+    ...(t.changedPaths ?? []),
+    ...(t.targetPath ? [t.targetPath] : []),
+  ]);
+  const domain = classifyTaskDomain(input.userPrompt, toolsUsed, changedPathsFromTools);
   const evidence: string[] = [];
   const unmetCriteria: string[] = [];
 
   // 1. Collect positive execution evidence
   const successfulTools = input.toolExecutions.filter((t) => !t.failed);
   const failedTools = input.toolExecutions.filter((t) => t.failed && !t.blocked);
-  const verificationEvidence = freshVerificationEvidence(input.toolExecutions);
+  const verificationEvidence = freshVerificationEvidence(input.toolExecutions, domain);
   for (const item of successfulTools) {
     if (item.mutation && item.targetPath) {
       evidence.push(`file_${item.mutation}:${item.targetPath}`);
@@ -646,6 +824,20 @@ export function evaluateTaskResult(input: ResultEvaluationInput): ResultEvaluati
   }
   if (input.latestVerificationVerdict !== "fail" && input.latestVerificationVerdict !== "blocked") {
     for (const [kind, item] of verificationEvidence) evidence.push(`verification_pass:${kind}:${item.command ?? item.tool}`);
+    let latestGuiVerifyPass: ToolExecutionEvidenceItem | undefined;
+    for (const item of input.toolExecutions) {
+      if (item.tool !== "computer_use") continue;
+      if (item.actionKind === "mutate") {
+        latestGuiVerifyPass = undefined;
+      } else if (!item.failed && item.verificationVerdict === "pass") {
+        latestGuiVerifyPass = item;
+      } else if (item.verificationVerdict === "fail" || item.verificationVerdict === "blocked") {
+        latestGuiVerifyPass = undefined;
+      }
+    }
+    if (latestGuiVerifyPass) {
+      evidence.push("verification_pass:gui:computer_use");
+    }
   }
   const requiredChecks = requiredVerificationKinds(input.userPrompt);
   for (const kind of requiredChecks) {
@@ -666,8 +858,11 @@ export function evaluateTaskResult(input: ResultEvaluationInput): ResultEvaluati
     }
   }
 
-  // 3. Check StructuredTaskPlan completion if active
-  let planSummary = input.activePlan ? summarizeTaskPlan(input.activePlan) : null;
+  // 3. Check StructuredTaskPlan completion if active and relevant to current prompt
+  const isPlanRelevant = input.activePlan
+    ? isPlanRelevantToPrompt(input.activePlan, input.userPrompt)
+    : false;
+  let planSummary = input.activePlan && isPlanRelevant ? summarizeTaskPlan(input.activePlan) : null;
   if (planSummary && planSummary.totalSteps > 0 && !planSummary.isComplete) {
     unmetCriteria.push(
       `任务计划尚有 ${planSummary.unmetStepIds.length} 个未完成步骤 (${planSummary.unmetStepIds.slice(0, 5).join(", ")})`
@@ -709,14 +904,40 @@ export function evaluateTaskResult(input: ResultEvaluationInput): ResultEvaluati
     unmetCriteria.push(`检测到早停或甩锅话术 (${prematureStop.pattern}: "${prematureStop.matchedText}")`);
   }
 
+  // 7b. 台账里还有 ✘ 的验证命令 → 不许声称完成。
+  // 场景：`npm test` 失败过，之后只跑了 `npx tsc` 并通过，模型据此说"验证通过"。
+  // 只看 latestVerificationVerdict 会放过这种情况；台账按命令分别记录，能抓住它。
+  const unresolved = [...new Set((input.unresolvedVerifications ?? []).map((c) => c.trim()).filter(Boolean))];
+  const unresolvedBlocksFinish = unresolved.length > 0 && !hasHonestPartialOrBlockedReport(input.finalText);
+  if (unresolvedBlocksFinish) {
+    unmetCriteria.push(
+      `以下验证命令最后一次结果是失败，尚未重跑通过: ${unresolved.map((c) => `\`${c}\``).join("、")}`
+    );
+  }
+
   // 8. Determine 6-way TaskCompletionStatus
   let completionStatus: TaskCompletionStatus;
   const honestPartial = hasHonestPartialOrBlockedReport(input.finalText);
+  // 诚实阻塞：模型明确说了卡在哪、做了什么，且没有伪造完成声明。
+  // 这种情况不该被反复催促"再试一次"——它已经是用户可读的合法终态。
+  const honestBlocked =
+    isHonestBlockedReport(input.finalText) &&
+    prematureStop === null &&
+    !claimAuditFindings.some(
+      (f) =>
+        f.kind === "unbacked_file_mutation_claim" ||
+        f.kind === "missing_target_file_on_disk" ||
+        f.kind === "empty_target_file_on_disk" ||
+        f.kind === "invalid_file_format_on_disk" ||
+        f.kind === "unbacked_verification_claim"
+    );
   if (honestPartial && unmetCriteria.length === 0) unmetCriteria.push("模型报告仍有未完成或阻塞步骤");
 
   if (
     input.latestVerificationVerdict === "fail" ||
-    claimAuditFindings.some((f) => f.kind === "unresolved_tool_failure")
+    claimAuditFindings.some(
+      (f) => f.kind === "unresolved_tool_failure" || f.kind === "unresolved_gui_action_failure"
+    )
   ) {
     completionStatus =
       successfulTools.length > 0 &&
@@ -754,7 +975,7 @@ export function evaluateTaskResult(input: ResultEvaluationInput): ResultEvaluati
     if (hasDeterministicVerification) {
       completionStatus = "completed_verified";
     } else if (
-      domain === "file_operation" &&
+      (domain === "file_operation" || domain === "document_artifact") &&
       evidence.some((e) => e.startsWith("file_created:") || e.startsWith("file_updated:"))
     ) {
       completionStatus = "completed_verified";
@@ -779,26 +1000,66 @@ export function evaluateTaskResult(input: ResultEvaluationInput): ResultEvaluati
   }
 
   const verified = completionStatus === "completed_verified";
-  const allowFinish =
+  let allowFinish =
     completionStatus === "completed_verified" || completionStatus === "completed_unverified";
+  // 诚实阻塞报告是合法终态：模型已经说清"卡在哪、做完什么、需要什么"，
+  // 再判它"未完成"只会让上层反复催问，用户也拿不到任何新信息。
+  // 注意：只放行 honestBlocked（有具体原因或已完成部分），不含伪造完成声明。
+  if (honestBlocked) allowFinish = true;
+
+  // 证据分级：把"模型自述"与"确定性验证"分开，供调用方决定提示强度与 UI 展示。
+  const evidenceTier: EvidenceTier = (() => {
+    if (completionStatus === "unknown") return "none";
+    if (
+      evidence.some(
+        (e) =>
+          e.startsWith("verification_pass:") ||
+          e.startsWith("contract_achieved:") ||
+          e.startsWith("file_created:") ||
+          e.startsWith("file_updated:")
+      )
+    ) {
+      return evidence.some((e) => e.startsWith("verification_pass:") || e.startsWith("contract_achieved:"))
+        ? "deterministic"
+        : "filesystem";
+    }
+    if (successfulTools.length > 0) return "observation";
+    if (input.finalText.trim()) return "self_report";
+    return "none";
+  })();
 
   const summary = allowFinish
-    ? `结果判定: ${completionStatus} (证据数=${evidence.length})`
-    : `结果判定未通过 (${completionStatus}): ${unmetCriteria.join("；")}`;
+    ? `结果判定: ${completionStatus} (证据等级=${evidenceTier}, 证据数=${evidence.length})`
+    : `结果判定未通过 (${completionStatus}, 证据等级=${evidenceTier}): ${unmetCriteria.join("；")}`;
 
   let remediationPrompt: string | undefined;
   if (!allowFinish) {
+    const rounds = Math.max(0, Math.floor(input.remediationRounds ?? 0));
+    // 自检循环熔断：模型已经连续多轮无法补齐证据时，继续追问只会烧 token。
+    // 第 2 轮起改成"要么给证据、要么诚实报告阻塞"的二选一，并明确告知这是最后机会。
+    const escalate = rounds >= 2;
     remediationPrompt = [
-      `<verification_audit status="${completionStatus}">`,
-      "【收尾自检未通过 — 禁止提前宣布完成】",
-      `当前状态: ${completionStatus}`,
+      `<verification_audit status="${completionStatus}" tier="${evidenceTier}" round="${rounds + 1}"${escalate ? ' final="true"' : ""}>`,
+      escalate
+        ? "【收尾自检连续未通过 — 这是最后一次补证机会】"
+        : "【收尾自检未通过 — 禁止提前宣布完成】",
+      `当前状态: ${completionStatus}（证据等级: ${evidenceTier}）`,
       "未满足的完成条件：",
       ...unmetCriteria.map((item, idx) => `${idx + 1}. ${item}`),
       "",
-      "请立即采取行动：",
-      "- 若存在未完成的计划步骤或待办项，请继续调用工具执行并更新其状态；",
-      "- 若声称创建/修改了文件或运行了测试但尚未实际调用工具，请立即调用真实工具完成操作与验证；",
-      "- 若确实遇到无法克服的外部阻塞，请明确说明已完成部分、未完成部分及具体阻塞原因，不要伪装成全部完成。",
+      escalate
+        ? [
+            "请二选一，不要再重复之前的说法：",
+            "A. 立即调用真实工具补齐上述缺失证据（运行命令 / 写入文件 / 重新验证），然后给出结论；",
+            "B. 如果确实无法完成，请用一段话明确写出：已完成什么、卡在哪一步、缺什么条件才能继续。",
+            "注意：重复声称完成而不提供新证据会被判定为失败。",
+          ].join("\n")
+        : [
+            "请立即采取行动：",
+            "- 若存在未完成的计划步骤或待办项，请继续调用工具执行并更新其状态；",
+            "- 若声称创建/修改了文件或运行了测试但尚未实际调用工具，请立即调用真实工具完成操作与验证；",
+            "- 若确实遇到无法克服的外部阻塞，请明确说明已完成部分、未完成部分及具体阻塞原因，不要伪装成全部完成。",
+          ].join("\n"),
       "</verification_audit>",
     ].join("\n");
   }
@@ -813,6 +1074,8 @@ export function evaluateTaskResult(input: ResultEvaluationInput): ResultEvaluati
     unmetCriteria,
     claimAuditFindings,
     prematureStop,
+    evidenceTier,
+    honestBlocked,
     ...(remediationPrompt ? { remediationPrompt } : {}),
   };
 }

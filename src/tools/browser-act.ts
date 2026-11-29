@@ -1,16 +1,21 @@
 // ============================================================
-// Phase 3.3+ — browser_act：有限交互 + 跨步会话
+// Phase 3.3+ — browser_act：语义快照(ref) + 跨步会话 + 多标签 + 失败自诊断
 // 启用：QLING_BROWSER_ACT=1
 // 会话：session 参数（默认 default）；open/close/status
 // ============================================================
 
-import type { ToolDefinition, ToolResult } from "../types.js";
+import { createHash, randomUUID } from "node:crypto";
+import type { ToolDefinition, ToolProgressMeta, ToolResult } from "../types.js";
 import { appendGuardAudit, checkUrlFetchPolicy } from "../guard.js";
 import { guardConfigFromEnv } from "../config.js";
+import { getRuntimeRootsFromEnv } from "../runtime-paths.js";
+import { ContentAddressedArtifactStore } from "../harness/artifact-store.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 import {
   getBrowserSessionPool,
   normalizeSessionId,
+  type BrowserSessionHandle,
+  type BrowserSnapshotRef,
 } from "./browser-act-session.js";
 
 export type BrowserActAction =
@@ -18,13 +23,59 @@ export type BrowserActAction =
   | "close"
   | "status"
   | "goto"
+  | "snapshot"
   | "click"
   | "type"
+  | "select"
+  | "hover"
+  | "scroll"
   | "wait_for"
   | "extract"
-  | "press";
+  | "press"
+  | "back"
+  | "forward"
+  | "reload"
+  | "screenshot"
+  | "tabs"
+  | "new_tab"
+  | "switch_tab"
+  | "close_tab"
+  | "resize"
+  | "console";
+
+const ALLOWED_ACTIONS: BrowserActAction[] = [
+  "open",
+  "close",
+  "status",
+  "goto",
+  "snapshot",
+  "click",
+  "type",
+  "select",
+  "hover",
+  "scroll",
+  "wait_for",
+  "extract",
+  "press",
+  "back",
+  "forward",
+  "reload",
+  "screenshot",
+  "tabs",
+  "new_tab",
+  "switch_tab",
+  "close_tab",
+  "resize",
+  "console",
+];
 
 const ENABLED_VALUES = new Set(["1", "true", "on", "yes"]);
+
+const VIEWPORT_PRESETS: Record<string, { width: number; height: number }> = {
+  desktop: { width: 1280, height: 800 },
+  mobile: { width: 390, height: 844 },
+  tablet: { width: 768, height: 1024 },
+};
 
 export function isBrowserActEnabled(
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env
@@ -36,40 +87,70 @@ export function isBrowserActEnabled(
 export const browserActTool: ToolDefinition = {
   name: "browser_act",
   description:
-    "Interactive browser with cross-step sessions (open→goto→click→extract→close). DISABLED by default — QLING_BROWSER_ACT=1. This is the browser-control path; do not switch to opencli unless the user asked for opencli.",
-  longDescription: `有限交互浏览器（Playwright）+ **跨步会话**。默认关闭。
+    "Interactive browser with cross-step sessions, semantic accessibility snapshot + ref targeting (open/goto -> snapshot -> click/type/select by ref -> verify), multi-tab, viewport resize, console diagnostics, and artifact screenshots. DISABLED by default — QLING_BROWSER_ACT=1. Do not switch to opencli unless the user asked for opencli.",
+  longDescription: `交互式浏览器（Playwright）+ **语义快照 (ref 寻址)** + **跨步会话** + **多标签页** + **失败自诊断**。默认关闭。
 
 **启用**: \`QLING_BROWSER_ACT=1\`
 
-**会话**:
-- \`session\` 名（默认 \`default\`）在进程内保活页面
-- \`open\` — 打开会话（可选 url）
-- \`close\` — 关闭会话
-- \`status\` — 列出会话
+**推荐闭环（Playwright MCP / browser-use / grok-build 规范）**:
+1. \`goto\` 打开页面 -> \`snapshot\` 获取带 \`[ref=e1]\` 编号的交互元素树、视口滚动位置与控制台错误摘要
+2. 优先用 \`ref\`（如 \`ref="e5"\`）执行 \`click\` / \`type\` / \`select\` / \`hover\` / \`press\`（也兼容 \`selector\` CSS 选择器）
+3. 每次交互后重新 \`snapshot\` 或 \`extract\` / \`console\` 验证行为与状态，不要仅凭单张截图宣称完成
 
-**动作**:
-- goto / click / type / wait_for / extract / press（在已有会话上操作）
-- 无会话时：goto 会自动 open；click/type 等需先 open 或 goto
+**支持动作**:
+- 会话：\`open\` / \`close\` / \`status\`
+- 导航：\`goto\` / \`back\` / \`forward\` / \`reload\`
+- 观察：\`snapshot\` / \`extract\` / \`screenshot\`（本地内容寻址 artifact，不塞 base64）/ \`console\`
+- 交互：\`click\` / \`type\` / \`select\` / \`hover\` / \`scroll\` / \`press\` / \`wait_for\`
+- 标签与视口：\`tabs\` / \`new_tab\` / \`switch_tab\` / \`close_tab\` / \`resize\`（desktop/mobile/tablet 或 width+height）
 
-**分工**: 网页搜索用 deepseek_search，单页正文用 deepseek_fetch。只读兜底用 browser_fetch 或 url_fetch。浏览器点击和填表用本工具。不要把控制改到 opencli，除非用户明确要求。
-
-**安全**: 网络 Guard；Plan Mode 禁止；空闲默认 10min 回收（QLING_BROWSER_ACT_IDLE_TTL_MS）`,
+**安全**: 网络 Guard（含子资源与重定向）；Plan Mode 禁止；空闲默认 10min 回收（QLING_BROWSER_ACT_IDLE_TTL_MS）`,
   parameters: {
     type: "object",
     properties: {
       action: {
         type: "string",
+        enum: ALLOWED_ACTIONS,
         description:
-          "open | close | status | goto | click | type | wait_for | extract | press",
+          "open | close | status | goto | snapshot | click | type | select | hover | scroll | wait_for | extract | press | back | forward | reload | screenshot | tabs | new_tab | switch_tab | close_tab | resize | console",
       },
       session: {
         type: "string",
         description: "Session id (default: default). Keeps page across tool calls.",
       },
-      url: { type: "string", description: "URL for open/goto (http/https)" },
-      selector: { type: "string", description: "CSS selector" },
-      text: { type: "string", description: "Text for type" },
-      key: { type: "string", description: "Key for press, e.g. Enter" },
+      url: { type: "string", description: "URL for open/goto/new_tab (http/https)" },
+      ref: {
+        type: "string",
+        description: "Semantic element ref from the latest snapshot (e.g. 'e5'). Preferred over raw CSS selector.",
+      },
+      snapshot_id: {
+        type: "string",
+        description: "Optional snapshot_id from action=snapshot to guard against acting on stale DOM state.",
+      },
+      selector: { type: "string", description: "CSS selector (fallback when ref is not used)" },
+      text: { type: "string", description: "Text for type, or option label for select" },
+      value: { type: "string", description: "Option value for select" },
+      key: { type: "string", description: "Key for press, e.g. Enter, Escape, Tab" },
+      direction: {
+        type: "string",
+        enum: ["up", "down", "top", "bottom"],
+        description: "Scroll direction for action=scroll (default: down)",
+      },
+      amount: { type: "number", description: "Scroll pixels for action=scroll (default: 600)" },
+      max_elements: {
+        type: "number",
+        description: "Max interactive elements for action=snapshot (default: 120, max: 300)",
+      },
+      tab_index: { type: "number", description: "0-based tab index for switch_tab / close_tab" },
+      viewport: {
+        type: "string",
+        enum: ["desktop", "mobile", "tablet"],
+        description: "Preset viewport for action=resize",
+      },
+      width: { type: "number", description: "Explicit viewport width for action=resize" },
+      height: { type: "number", description: "Explicit viewport height for action=resize" },
+      full_page: { type: "boolean", description: "Full-page screenshot for action=screenshot" },
+      clear_console: { type: "boolean", description: "Clear captured console errors after reading (action=console)" },
       timeout_ms: { type: "number", description: "Step timeout ms (default 15000)" },
     },
     required: ["action"],
@@ -86,6 +167,12 @@ function parseTimeout(raw: unknown): number {
   const n = Number(raw ?? 15_000);
   if (!Number.isFinite(n) || n <= 0) return 15_000;
   return Math.min(120_000, Math.floor(n));
+}
+
+function parseMaxElements(raw: unknown): number {
+  const n = Number(raw ?? 120);
+  if (!Number.isFinite(n) || n < 1) return 120;
+  return Math.min(300, Math.floor(n));
 }
 
 async function guardUrl(rawUrl: string): Promise<ToolResult | null> {
@@ -136,13 +223,313 @@ async function allowBrowserRequest(rawUrl: string): Promise<boolean> {
   return false;
 }
 
+function resolveTargetSelector(
+  handle: BrowserSessionHandle,
+  args: { ref?: string; snapshot_id?: string; selector?: string }
+): { selector: string; label: string } | { error: ToolResult } {
+  const ref = String(args.ref ?? "").trim();
+  const selector = String(args.selector ?? "").trim();
+
+  if (ref) {
+    const snap = handle.snapshot;
+    if (!snap) {
+      return {
+        error: toolError(
+          "BROWSER_ACT_STALE_REF",
+          `No active snapshot for ref "${ref}". Call browser_act action=snapshot first.`
+        ),
+      };
+    }
+    const requestedSnapId = String(args.snapshot_id ?? "").trim();
+    if (requestedSnapId && requestedSnapId !== snap.id) {
+      return {
+        error: toolError(
+          "BROWSER_ACT_STALE_REF",
+          `snapshot_id "${requestedSnapId}" is stale (current: "${snap.id}"). Call browser_act action=snapshot to refresh.`
+        ),
+      };
+    }
+    const entry = snap.refs.get(ref);
+    if (!entry) {
+      return {
+        error: toolError(
+          "BROWSER_ACT_STALE_REF",
+          `Ref "${ref}" not found in current snapshot (${snap.id}). Call browser_act action=snapshot to refresh.`
+        ),
+      };
+    }
+    return {
+      selector: `[data-qling-ref="${ref}"]`,
+      label: `ref=${ref} (${entry.role} "${entry.name}")`,
+    };
+  }
+
+  if (selector) {
+    return { selector, label: `selector=${selector}` };
+  }
+
+  return {
+    error: toolError(
+      "BROWSER_ACT_MISSING_SELECTOR",
+      "ref (from action=snapshot) or selector is required"
+    ),
+  };
+}
+
+async function saveScreenshotArtifact(
+  handle: BrowserSessionHandle,
+  fullPage = false
+): Promise<{ path: string; sha256: string; bytes: number } | null> {
+  const pageWithScreenshot = handle.page as unknown as {
+    screenshot?: (opts: { type: "png"; fullPage: boolean }) => Promise<Buffer>;
+  };
+  if (typeof pageWithScreenshot?.screenshot !== "function") return null;
+  const bytes = await pageWithScreenshot.screenshot({ type: "png", fullPage });
+  if (!Buffer.isBuffer(bytes) || bytes.length === 0) return null;
+  const store = new ContentAddressedArtifactStore(getRuntimeRootsFromEnv().fileStateDir);
+  const meta = await store.put(bytes, "image/png");
+  return { path: meta.path, sha256: meta.hash, bytes: meta.bytes };
+}
+
+async function captureSemanticSnapshot(
+  handle: BrowserSessionHandle,
+  maxElements: number
+): Promise<{
+  snapshotId: string;
+  url: string;
+  title: string;
+  scrollY: number;
+  scrollHeight: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  elements: BrowserSnapshotRef[];
+}> {
+  const snapshotId = randomUUID().slice(0, 12);
+  const raw = await handle.page.evaluate((limit: number) => {
+    const doc = (globalThis as any).document;
+    const win = (globalThis as any).window;
+    // Clear old refs
+    doc.querySelectorAll("[data-qling-ref]").forEach((el: any) => {
+      el.removeAttribute("data-qling-ref");
+    });
+
+    const query = [
+      "a[href]",
+      "button",
+      "input",
+      "textarea",
+      "select",
+      "summary",
+      "h1",
+      "h2",
+      "h3",
+      "[role='button']",
+      "[role='link']",
+      "[role='textbox']",
+      "[role='checkbox']",
+      "[role='radio']",
+      "[role='tab']",
+      "[role='menuitem']",
+      "[role='combobox']",
+      "[role='option']",
+      "[role='switch']",
+      "[contenteditable='true']",
+    ].join(",");
+
+    const nodes = Array.from(doc.querySelectorAll(query)) as any[];
+    const seen = new Set<any>();
+    const results: Array<{
+      ref: string;
+      role: string;
+      name: string;
+      tag: string;
+      value?: string;
+      disabled?: boolean;
+      checked?: boolean;
+    }> = [];
+
+    let counter = 0;
+    for (const el of nodes) {
+      if (seen.has(el)) continue;
+      seen.add(el);
+      if (counter >= limit) break;
+
+      const style = win.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+        continue;
+      }
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 && rect.height <= 0) continue;
+
+      const tag = String(el.tagName || "").toLowerCase();
+      const inputType = tag === "input" ? String(el.getAttribute("type") || "text").toLowerCase() : "";
+      if (tag === "input" && inputType === "hidden") continue;
+
+      counter++;
+      const ref = `e${counter}`;
+      el.setAttribute("data-qling-ref", ref);
+
+      const explicitRole = el.getAttribute("role");
+      const role =
+        explicitRole ||
+        (tag === "a"
+          ? "link"
+          : tag === "button"
+            ? "button"
+            : tag === "textarea"
+              ? "textbox"
+              : tag === "select"
+                ? "combobox"
+                : tag === "input"
+                  ? inputType === "checkbox"
+                    ? "checkbox"
+                    : inputType === "radio"
+                      ? "radio"
+                      : inputType === "submit" || inputType === "button"
+                        ? "button"
+                        : "textbox"
+                  : /^h[1-3]$/.test(tag)
+                    ? "heading"
+                    : tag);
+
+      const ariaLabel = el.getAttribute("aria-label") || "";
+      const placeholder = el.getAttribute("placeholder") || "";
+      const inner = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
+      const name = (ariaLabel || inner || placeholder || el.getAttribute("name") || el.id || "")
+        .slice(0, 120);
+
+      const item: {
+        ref: string;
+        role: string;
+        name: string;
+        tag: string;
+        value?: string;
+        disabled?: boolean;
+        checked?: boolean;
+      } = { ref, role, name, tag };
+
+      if (tag === "input" || tag === "textarea" || tag === "select") {
+        const val = typeof el.value === "string" ? el.value : "";
+        if (inputType === "password") {
+          if (val.length > 0) item.value = "***";
+        } else if (val.length > 0) {
+          item.value = val.slice(0, 120);
+        }
+      }
+      if (el.disabled === true || el.getAttribute("aria-disabled") === "true") {
+        item.disabled = true;
+      }
+      if (typeof el.checked === "boolean" && (inputType === "checkbox" || inputType === "radio")) {
+        item.checked = el.checked;
+      }
+
+      results.push(item);
+    }
+
+    return {
+      url: String(win.location?.href || ""),
+      title: String(doc.title || ""),
+      scrollY: Math.round(win.scrollY || 0),
+      scrollHeight: Math.round(doc.documentElement?.scrollHeight || doc.body?.scrollHeight || 0),
+      viewportWidth: Math.round(win.innerWidth || 0),
+      viewportHeight: Math.round(win.innerHeight || 0),
+      elements: results,
+    };
+  }, maxElements);
+
+  const refs = new Map<string, BrowserSnapshotRef>();
+  for (const el of raw.elements) {
+    refs.set(el.ref, el);
+  }
+  handle.snapshot = {
+    id: snapshotId,
+    url: raw.url,
+    createdAt: Date.now(),
+    refs,
+  };
+  return {
+    snapshotId,
+    ...raw,
+  };
+}
+
+function formatSnapshotOutput(
+  sessionId: string,
+  snap: Awaited<ReturnType<typeof captureSemanticSnapshot>>,
+  handle: BrowserSessionHandle
+): string {
+  const header = [
+    `snapshot ok`,
+    `session: ${sessionId}`,
+    `snapshot_id: ${snap.snapshotId}`,
+    `title: ${snap.title}`,
+    `url: ${snap.url}`,
+    `viewport: ${snap.viewportWidth}x${snap.viewportHeight} scroll=${snap.scrollY}/${snap.scrollHeight} tabs=${handle.pages.length} active_tab=${handle.activePageIndex} console_errors=${handle.consoleErrors.length}`,
+  ];
+  const elementLines = snap.elements.map((e) => {
+    const attrs: string[] = [];
+    if (e.value !== undefined) attrs.push(`value=${JSON.stringify(e.value)}`);
+    if (e.checked !== undefined) attrs.push(`checked=${e.checked}`);
+    if (e.disabled) attrs.push("disabled");
+    const attrStr = attrs.length > 0 ? ` (${attrs.join(", ")})` : "";
+    const labelStr = e.name ? ` ${JSON.stringify(e.name)}` : "";
+    return `- [ref=${e.ref}] ${e.role}${labelStr}${attrStr}`;
+  });
+  const body =
+    elementLines.length > 0
+      ? `elements (${elementLines.length}):\n${elementLines.join("\n")}`
+      : "elements (0): (no visible interactive elements found; try action=extract or action=screenshot)";
+  return `${header.join("\n")}\n\n${body}`;
+}
+
+const lastBrowserStateFingerprints = new Map<string, string>();
+
+function hashBrowserState(parts: readonly (string | number | boolean | undefined)[]): string {
+  return createHash("sha256").update(parts.map((p) => String(p ?? "")).join("\0")).digest("hex");
+}
+
+function recordBrowserStateProgress(
+  stateKey: string,
+  fingerprint: string,
+  extra: Omit<ToolProgressMeta, "domain" | "stateFingerprint" | "stateChanged">
+): ToolProgressMeta {
+  const prev = lastBrowserStateFingerprints.get(stateKey);
+  const stateChanged = prev !== fingerprint;
+  lastBrowserStateFingerprints.set(stateKey, fingerprint);
+  return {
+    domain: "research",
+    stateFingerprint: fingerprint,
+    stateChanged,
+    ...extra,
+  };
+}
+
+function toolSuccessWithProgress(output: string, progress: ToolProgressMeta): ToolResult {
+  return {
+    ...toolSuccess(output),
+    meta: { progress },
+  };
+}
+
 export async function runBrowserAct(args: {
   action?: string;
   session?: string;
   url?: string;
+  ref?: string;
+  snapshot_id?: string;
   selector?: string;
   text?: string;
+  value?: string;
   key?: string;
+  direction?: string;
+  amount?: number;
+  max_elements?: number;
+  tab_index?: number;
+  viewport?: string;
+  width?: number;
+  height?: number;
+  full_page?: boolean;
+  clear_console?: boolean;
   timeout_ms?: number;
 }): Promise<ToolResult> {
   if (!isBrowserActEnabled()) {
@@ -154,21 +541,10 @@ export async function runBrowserAct(args: {
   }
 
   const action = String(args.action ?? "").trim().toLowerCase() as BrowserActAction;
-  const allowed: BrowserActAction[] = [
-    "open",
-    "close",
-    "status",
-    "goto",
-    "click",
-    "type",
-    "wait_for",
-    "extract",
-    "press",
-  ];
-  if (!allowed.includes(action)) {
+  if (!ALLOWED_ACTIONS.includes(action)) {
     return toolError(
       "BROWSER_ACT_INVALID_ACTION",
-      `action must be one of: ${allowed.join(", ")}`
+      `action must be one of: ${ALLOWED_ACTIONS.join(", ")}`
     );
   }
 
@@ -178,25 +554,43 @@ export async function runBrowserAct(args: {
   const guard = guardConfigFromEnv();
   const requestGuard = (url: string) => allowBrowserRequest(url);
   let openedForAction = false;
+  let activeHandle: BrowserSessionHandle | undefined;
 
   try {
     if (action === "status") {
       await pool.sweepIdle();
       const list = pool.list();
+      const statusFp = `browser:${hashBrowserState(["status", ...list.map((s) => `${s.id}:${s.lastUrl}:${s.tabs}`)])}`;
+      const statusProgress = recordBrowserStateProgress("__status__", statusFp, {
+        actionKind: "observe",
+        entityKey: "browser:status",
+      });
       if (list.length === 0) {
-        return toolSuccess("browser_act sessions: (none)");
+        return toolSuccessWithProgress("browser_act sessions: (none)", statusProgress);
       }
       const lines = list.map(
         (s) =>
-          `- ${s.id}: url=${s.lastUrl || "(blank)"} idle=${Math.round(s.idleMs / 1000)}s age=${Math.round(s.ageMs / 1000)}s`
+          `- ${s.id}: url=${s.lastUrl || "(blank)"} tabs=${s.tabs} idle=${Math.round(s.idleMs / 1000)}s age=${Math.round(s.ageMs / 1000)}s`
       );
-      return toolSuccess(`browser_act sessions (${list.length}):\n${lines.join("\n")}`);
+      return toolSuccessWithProgress(
+        `browser_act sessions (${list.length}):\n${lines.join("\n")}`,
+        statusProgress
+      );
     }
 
     if (action === "close") {
       const ok = await pool.close(sessionId);
-      return toolSuccess(
-        ok ? `session closed: ${sessionId}` : `session not found: ${sessionId}`
+      for (const key of [sessionId, `${sessionId}:extract`, `${sessionId}:shot`, `${sessionId}:console`]) {
+        lastBrowserStateFingerprints.delete(key);
+      }
+      return toolSuccessWithProgress(
+        ok ? `session closed: ${sessionId}` : `session not found: ${sessionId}`,
+        {
+          domain: "research",
+          actionKind: "mutate",
+          stateChanged: ok,
+          entityKey: `browser:close:${sessionId}`,
+        }
       );
     }
 
@@ -208,18 +602,30 @@ export async function runBrowserAct(args: {
       }
       const existed = pool.has(sessionId);
       const handle = await pool.open(sessionId, requestGuard);
+      activeHandle = handle;
       openedForAction = !existed;
       if (args.url) {
         const rawUrl = String(args.url).trim();
         await handle.page.goto(rawUrl, { waitUntil: "domcontentloaded", timeout });
+        handle.snapshot = null;
         pool.touch(sessionId, rawUrl);
         const title = await handle.page.title();
-        return toolSuccess(
-          `session open: ${sessionId}\ngoto: ${rawUrl}\ntitle: ${title}`
+        return toolSuccessWithProgress(
+          `session open: ${sessionId}\ngoto: ${rawUrl}\ntitle: ${title}`,
+          recordBrowserStateProgress(
+            sessionId,
+            `browser:${hashBrowserState(["page", rawUrl, title])}`,
+            { actionKind: "mutate", entityKey: rawUrl }
+          )
         );
       }
-      return toolSuccess(
-        `session open: ${sessionId}\nurl: (blank — use action=goto next)`
+      return toolSuccessWithProgress(
+        `session open: ${sessionId}\nurl: (blank — use action=goto next)`,
+        recordBrowserStateProgress(
+          sessionId,
+          `browser:${hashBrowserState(["open", sessionId, "blank"])}`,
+          { actionKind: "mutate", entityKey: `browser:open:${sessionId}` }
+        )
       );
     }
 
@@ -249,14 +655,12 @@ export async function runBrowserAct(args: {
     } else {
       handle = await pool.open(sessionId, requestGuard);
     }
-
-    if (action === "goto" || (args.url && action !== "extract")) {
-      // extract 也可带 url 直接跳转
-    }
+    activeHandle = handle;
 
     if (action === "goto") {
       const rawUrl = navigationUrl;
       await handle.page.goto(rawUrl, { waitUntil: "domcontentloaded", timeout });
+      handle.snapshot = null;
       pool.touch(sessionId, rawUrl);
       const title = await handle.page.title();
       await appendGuardAudit(guard, {
@@ -265,64 +669,177 @@ export async function runBrowserAct(args: {
         category: "network",
         target: rawUrl,
       });
-      return toolSuccess(
-        `goto ok\nsession: ${sessionId}\nurl: ${rawUrl}\ntitle: ${title}`
+      return toolSuccessWithProgress(
+        `goto ok\nsession: ${sessionId}\nurl: ${rawUrl}\ntitle: ${title}\nnext: call action=snapshot to inspect interactive refs`,
+        recordBrowserStateProgress(
+          sessionId,
+          `browser:${hashBrowserState(["page", rawUrl, title])}`,
+          { actionKind: "mutate", entityKey: rawUrl }
+        )
       );
     }
 
     // 可选：交互动作若带 url 则先导航
-    if (args.url && ["click", "type", "wait_for", "extract", "press"].includes(action)) {
+    if (
+      args.url &&
+      ["snapshot", "click", "type", "select", "hover", "scroll", "wait_for", "extract", "press", "screenshot"].includes(
+        action
+      )
+    ) {
       const rawUrl = navigationUrl;
       await handle.page.goto(rawUrl, { waitUntil: "domcontentloaded", timeout });
+      handle.snapshot = null;
       pool.touch(sessionId, rawUrl);
     }
 
     let output = "";
+    let progress: ToolProgressMeta | undefined;
     switch (action) {
+      case "snapshot": {
+        const snap = await captureSemanticSnapshot(handle, parseMaxElements(args.max_elements));
+        pool.touch(sessionId, snap.url);
+        output = formatSnapshotOutput(sessionId, snap, handle);
+        progress = recordBrowserStateProgress(
+          sessionId,
+          `browser:${hashBrowserState(["snap", snap.url, snap.title, snap.scrollY, JSON.stringify(snap.elements)])}`,
+          { actionKind: "observe", entityKey: snap.url || sessionId }
+        );
+        break;
+      }
       case "click": {
-        const sel = String(args.selector ?? "").trim();
-        if (!sel) {
-          return toolError("BROWSER_ACT_MISSING_SELECTOR", "selector is required for click");
-        }
-        await handle.page.click(sel, { timeout });
-        pool.touch(sessionId);
-        output = `click ok\nsession: ${sessionId}\nselector: ${sel}`;
+        const resolved = resolveTargetSelector(handle, args);
+        if ("error" in resolved) return resolved.error;
+        const prevUrl = handle.lastUrl;
+        await handle.page.click(resolved.selector, { timeout });
+        handle.snapshot = null;
+        const url = typeof handle.page.url === "function" ? handle.page.url() : handle.lastUrl;
+        pool.touch(sessionId, url);
+        output = `click ok\nsession: ${sessionId}\ntarget: ${resolved.label}\nurl: ${url}`;
+        progress = url && url !== prevUrl
+          ? recordBrowserStateProgress(
+              sessionId,
+              `browser:${hashBrowserState(["page", url])}`,
+              { actionKind: "mutate", entityKey: `click:${resolved.label}` }
+            )
+          : {
+              domain: "research",
+              actionKind: "mutate",
+              entityKey: `click:${resolved.label}`,
+            };
         break;
       }
       case "type": {
-        const sel = String(args.selector ?? "").trim();
+        const resolved = resolveTargetSelector(handle, args);
+        if ("error" in resolved) return resolved.error;
         const text = String(args.text ?? "");
-        if (!sel) {
-          return toolError("BROWSER_ACT_MISSING_SELECTOR", "selector is required for type");
-        }
-        await handle.page.fill(sel, text, { timeout });
+        await handle.page.fill(resolved.selector, text, { timeout });
+        handle.snapshot = null;
         pool.touch(sessionId);
-        output = `type ok\nsession: ${sessionId}\nselector: ${sel}\nchars: ${text.length}`;
+        output = `type ok\nsession: ${sessionId}\ntarget: ${resolved.label}\nchars: ${text.length}`;
+        progress = {
+          domain: "research",
+          actionKind: "mutate",
+          entityKey: `type:${resolved.label}`,
+        };
+        break;
+      }
+      case "select": {
+        const resolved = resolveTargetSelector(handle, args);
+        if ("error" in resolved) return resolved.error;
+        const optValue = args.value !== undefined ? String(args.value) : undefined;
+        const optLabel = args.text !== undefined ? String(args.text) : undefined;
+        if (optValue === undefined && optLabel === undefined) {
+          return toolError("BROWSER_ACT_MISSING_VALUE", "value or text (option label) is required for select");
+        }
+        const option = optValue !== undefined ? { value: optValue } : { label: optLabel! };
+        const selected = await handle.page.selectOption(resolved.selector, option, { timeout });
+        handle.snapshot = null;
+        pool.touch(sessionId);
+        output = `select ok\nsession: ${sessionId}\ntarget: ${resolved.label}\nselected: ${JSON.stringify(selected)}`;
+        progress = {
+          domain: "research",
+          actionKind: "mutate",
+          entityKey: `select:${resolved.label}`,
+        };
+        break;
+      }
+      case "hover": {
+        const resolved = resolveTargetSelector(handle, args);
+        if ("error" in resolved) return resolved.error;
+        await handle.page.hover(resolved.selector, { timeout });
+        pool.touch(sessionId);
+        output = `hover ok\nsession: ${sessionId}\ntarget: ${resolved.label}`;
+        progress = {
+          domain: "research",
+          actionKind: "mutate",
+          entityKey: `hover:${resolved.label}`,
+        };
+        break;
+      }
+      case "scroll": {
+        const direction = String(args.direction ?? "down").trim().toLowerCase();
+        if (!["up", "down", "top", "bottom"].includes(direction)) {
+          return toolError("BROWSER_ACT_INVALID_DIRECTION", "direction must be up | down | top | bottom");
+        }
+        const rawAmount = Number(args.amount ?? 600);
+        const amount = Number.isFinite(rawAmount) && rawAmount > 0 ? Math.min(10_000, Math.floor(rawAmount)) : 600;
+        const pos = await handle.page.evaluate(
+          ({ dir, px }: { dir: string; px: number }) => {
+            const win = (globalThis as any).window;
+            const doc = (globalThis as any).document;
+            if (dir === "top") win.scrollTo(0, 0);
+            else if (dir === "bottom") win.scrollTo(0, doc.documentElement?.scrollHeight || doc.body?.scrollHeight || 0);
+            else if (dir === "up") win.scrollBy(0, -px);
+            else win.scrollBy(0, px);
+            return {
+              scrollY: Math.round(win.scrollY || 0),
+              scrollHeight: Math.round(doc.documentElement?.scrollHeight || doc.body?.scrollHeight || 0),
+            };
+          },
+          { dir: direction, px: amount }
+        );
+        handle.snapshot = null;
+        pool.touch(sessionId);
+        output = `scroll ok\nsession: ${sessionId}\ndirection: ${direction}\nscroll: ${pos.scrollY}/${pos.scrollHeight}`;
+        progress = recordBrowserStateProgress(
+          sessionId,
+          `browser:${hashBrowserState(["scroll", handle.lastUrl, pos.scrollY, pos.scrollHeight])}`,
+          { actionKind: "mutate", entityKey: `scroll:${direction}` }
+        );
         break;
       }
       case "wait_for": {
-        const sel = String(args.selector ?? "").trim();
-        if (!sel) {
-          return toolError("BROWSER_ACT_MISSING_SELECTOR", "selector is required for wait_for");
-        }
-        await handle.page.waitForSelector(sel, { timeout });
+        const resolved = resolveTargetSelector(handle, args);
+        if ("error" in resolved) return resolved.error;
+        await handle.page.waitForSelector(resolved.selector, { timeout });
         pool.touch(sessionId);
-        output = `wait_for ok\nsession: ${sessionId}\nselector: ${sel}`;
+        output = `wait_for ok\nsession: ${sessionId}\ntarget: ${resolved.label}`;
+        progress = {
+          domain: "research",
+          actionKind: "observe",
+          entityKey: `wait_for:${resolved.label}`,
+        };
         break;
       }
       case "extract": {
-        const sel = String(args.selector ?? "").trim();
         let text: string;
-        if (sel) {
-          text = await handle.page.locator(sel).innerText({ timeout });
+        if (String(args.ref ?? "").trim() || String(args.selector ?? "").trim()) {
+          const resolved = resolveTargetSelector(handle, args);
+          if ("error" in resolved) return resolved.error;
+          text = await handle.page.locator(resolved.selector).innerText({ timeout });
         } else {
-          text = await handle.page.evaluate(() => document.body?.innerText ?? "");
+          text = await handle.page.evaluate(() => (globalThis as any).document.body?.innerText ?? "");
         }
         const cleaned = text.replace(/\n\s*\n/g, "\n\n").trim().slice(0, 12_000);
         const title = await handle.page.title();
         const url = handle.page.url();
         pool.touch(sessionId, url);
         output = `extract ok\nsession: ${sessionId}\ntitle: ${title}\nurl: ${url}\n\n${cleaned}`;
+        progress = recordBrowserStateProgress(
+          `${sessionId}:extract`,
+          `browser:${hashBrowserState(["extract", url, cleaned])}`,
+          { actionKind: "observe", entityKey: url || sessionId }
+        );
         break;
       }
       case "press": {
@@ -330,13 +847,185 @@ export async function runBrowserAct(args: {
         if (!key) {
           return toolError("BROWSER_ACT_MISSING_KEY", "key is required for press");
         }
-        const sel = String(args.selector ?? "").trim();
-        if (sel) {
-          await handle.page.focus(sel, { timeout });
+        if (String(args.ref ?? "").trim() || String(args.selector ?? "").trim()) {
+          const resolved = resolveTargetSelector(handle, args);
+          if ("error" in resolved) return resolved.error;
+          await handle.page.focus(resolved.selector, { timeout });
         }
         await handle.page.keyboard.press(key);
+        handle.snapshot = null;
         pool.touch(sessionId);
         output = `press ok\nsession: ${sessionId}\nkey: ${key}`;
+        progress = {
+          domain: "research",
+          actionKind: "mutate",
+          entityKey: `press:${key}`,
+        };
+        break;
+      }
+      case "back": {
+        await handle.page.goBack({ waitUntil: "domcontentloaded", timeout });
+        handle.snapshot = null;
+        const url = handle.page.url();
+        const title = await handle.page.title();
+        pool.touch(sessionId, url);
+        output = `back ok\nsession: ${sessionId}\nurl: ${url}\ntitle: ${title}`;
+        progress = recordBrowserStateProgress(
+          sessionId,
+          `browser:${hashBrowserState(["page", url, title])}`,
+          { actionKind: "mutate", entityKey: url || "back" }
+        );
+        break;
+      }
+      case "forward": {
+        await handle.page.goForward({ waitUntil: "domcontentloaded", timeout });
+        handle.snapshot = null;
+        const url = handle.page.url();
+        const title = await handle.page.title();
+        pool.touch(sessionId, url);
+        output = `forward ok\nsession: ${sessionId}\nurl: ${url}\ntitle: ${title}`;
+        progress = recordBrowserStateProgress(
+          sessionId,
+          `browser:${hashBrowserState(["page", url, title])}`,
+          { actionKind: "mutate", entityKey: url || "forward" }
+        );
+        break;
+      }
+      case "reload": {
+        await handle.page.reload({ waitUntil: "domcontentloaded", timeout });
+        handle.snapshot = null;
+        const url = handle.page.url();
+        const title = await handle.page.title();
+        pool.touch(sessionId, url);
+        output = `reload ok\nsession: ${sessionId}\nurl: ${url}\ntitle: ${title}`;
+        progress = recordBrowserStateProgress(
+          sessionId,
+          `browser:${hashBrowserState(["page", url, title])}`,
+          { actionKind: "mutate", entityKey: url || "reload" }
+        );
+        break;
+      }
+      case "screenshot": {
+        const artifact = await saveScreenshotArtifact(handle, Boolean(args.full_page));
+        if (!artifact) {
+          return toolError("BROWSER_ACT_SCREENSHOT_UNAVAILABLE", "page.screenshot is unavailable on this session");
+        }
+        const url = typeof handle.page.url === "function" ? handle.page.url() : handle.lastUrl;
+        pool.touch(sessionId, url);
+        output = `screenshot ok\nsession: ${sessionId}\nurl: ${url}\npath: ${artifact.path}\nsha256: ${artifact.sha256}\nbytes: ${artifact.bytes}`;
+        progress = recordBrowserStateProgress(
+          `${sessionId}:shot`,
+          `browser:shot:${artifact.sha256}`,
+          { actionKind: "observe", entityKey: url || sessionId }
+        );
+        break;
+      }
+      case "tabs": {
+        const lines: string[] = [];
+        for (let i = 0; i < handle.pages.length; i++) {
+          const p = handle.pages[i]!;
+          const url = typeof p.url === "function" ? p.url() : "(unknown)";
+          const title = typeof p.title === "function" ? await p.title().catch(() => "") : "";
+          const marker = i === handle.activePageIndex ? "*" : " ";
+          lines.push(`${marker} [${i}] ${url}${title ? ` — ${title}` : ""}`);
+        }
+        pool.touch(sessionId);
+        output = `tabs (${handle.pages.length}):\n${lines.join("\n")}`;
+        progress = {
+          domain: "research",
+          actionKind: "observe",
+          stateFingerprint: `browser:${hashBrowserState(["tabs", handle.activePageIndex, lines.join("\n")])}`,
+          entityKey: `tabs:${sessionId}`,
+        };
+        break;
+      }
+      case "new_tab": {
+        const idx = await pool.newTab(handle);
+        if (navigationUrl) {
+          await handle.page.goto(navigationUrl, { waitUntil: "domcontentloaded", timeout });
+          pool.touch(sessionId, navigationUrl);
+        }
+        output = `new_tab ok\nsession: ${sessionId}\ntab_index: ${idx}\nurl: ${navigationUrl || "(blank)"}`;
+        progress = recordBrowserStateProgress(
+          sessionId,
+          `browser:${hashBrowserState(["tab", idx, handle.pages.length, navigationUrl])}`,
+          { actionKind: "mutate", entityKey: navigationUrl || `tab:${idx}` }
+        );
+        break;
+      }
+      case "switch_tab": {
+        const idx = Number(args.tab_index);
+        if (!pool.switchTab(handle, idx)) {
+          return toolError(
+            "BROWSER_ACT_INVALID_TAB",
+            `tab_index ${args.tab_index} out of range (0..${Math.max(0, handle.pages.length - 1)})`
+          );
+        }
+        const url = typeof handle.page.url === "function" ? handle.page.url() : "";
+        output = `switch_tab ok\nsession: ${sessionId}\ntab_index: ${idx}\nurl: ${url}`;
+        progress = recordBrowserStateProgress(
+          sessionId,
+          `browser:${hashBrowserState(["tab", idx, handle.pages.length, url])}`,
+          { actionKind: "mutate", entityKey: url || `tab:${idx}` }
+        );
+        break;
+      }
+      case "close_tab": {
+        const idx = args.tab_index !== undefined ? Number(args.tab_index) : undefined;
+        const ok = await pool.closeTab(handle, idx);
+        if (!ok) {
+          return toolError(
+            "BROWSER_ACT_CLOSE_TAB_FAILED",
+            "cannot close tab (invalid index or last remaining tab — use action=close to close session)"
+          );
+        }
+        output = `close_tab ok\nsession: ${sessionId}\nactive_tab: ${handle.activePageIndex}\ntabs_remaining: ${handle.pages.length}`;
+        progress = recordBrowserStateProgress(
+          sessionId,
+          `browser:${hashBrowserState(["tab", handle.activePageIndex, handle.pages.length])}`,
+          { actionKind: "mutate", entityKey: `close_tab:${sessionId}` }
+        );
+        break;
+      }
+      case "resize": {
+        const presetKey = String(args.viewport ?? "").trim().toLowerCase();
+        const preset = presetKey ? VIEWPORT_PRESETS[presetKey] : undefined;
+        const width = preset?.width ?? Number(args.width);
+        const height = preset?.height ?? Number(args.height);
+        if (!Number.isFinite(width) || !Number.isFinite(height) || width < 200 || height < 200 || width > 4096 || height > 4096) {
+          return toolError(
+            "BROWSER_ACT_INVALID_VIEWPORT",
+            "provide viewport preset (desktop|mobile|tablet) or valid width & height (200..4096)"
+          );
+        }
+        await handle.page.setViewportSize({ width: Math.floor(width), height: Math.floor(height) });
+        handle.snapshot = null;
+        pool.touch(sessionId);
+        output = `resize ok\nsession: ${sessionId}\nviewport: ${Math.floor(width)}x${Math.floor(height)}`;
+        progress = recordBrowserStateProgress(
+          sessionId,
+          `browser:${hashBrowserState(["resize", Math.floor(width), Math.floor(height)])}`,
+          { actionKind: "mutate", entityKey: `resize:${Math.floor(width)}x${Math.floor(height)}` }
+        );
+        break;
+      }
+      case "console": {
+        const errors = handle.consoleErrors.slice();
+        if (args.clear_console) {
+          handle.consoleErrors.length = 0;
+        }
+        pool.touch(sessionId);
+        if (errors.length === 0) {
+          output = `console ok\nsession: ${sessionId}\nerrors: (none)`;
+        } else {
+          const lines = errors.map((e) => `- [${e.type}] ${e.text}`);
+          output = `console ok\nsession: ${sessionId}\nerrors (${errors.length}):\n${lines.join("\n")}`;
+        }
+        progress = recordBrowserStateProgress(
+          `${sessionId}:console`,
+          `browser:${hashBrowserState(["console", errors.map((e) => `${e.type}:${e.text}`).join("\n")])}`,
+          { actionKind: "observe", entityKey: `console:${sessionId}` }
+        );
         break;
       }
       default:
@@ -349,13 +1038,30 @@ export async function runBrowserAct(args: {
       category: "network",
       target: handle.lastUrl || sessionId,
     });
-
-    return toolSuccess(output);
+    return progress ? toolSuccessWithProgress(output, progress) : toolSuccess(output);
   } catch (err) {
     if (openedForAction) {
-      await pool.close(sessionId).catch(() => false);
+      await pool.close(sessionId).catch(() => undefined);
     }
-    const msg = err instanceof Error ? err.message : String(err);
-    return toolError("BROWSER_ACT_FAILED", msg, { category: "network", retriable: true });
+    const baseMsg = err instanceof Error ? err.message : String(err);
+    // grok-build pattern: preserve diagnostic context (URL, recent console errors, failure screenshot) on failed browser actions
+    const diagParts: string[] = [`browser_act(${action}) failed: ${baseMsg}`];
+    if (!openedForAction && activeHandle) {
+      try {
+        const curUrl = typeof activeHandle.page.url === "function" ? activeHandle.page.url() : "";
+        if (curUrl) diagParts.push(`url: ${curUrl}`);
+        const recent = activeHandle.consoleErrors.slice(-3);
+        if (recent.length > 0) {
+          diagParts.push(`recent_errors: ${recent.map((e) => `[${e.type}] ${e.text}`).join(" | ")}`);
+        }
+        const failShot = await saveScreenshotArtifact(activeHandle, false).catch(() => null);
+        if (failShot) {
+          diagParts.push(`failure_screenshot: ${failShot.path}`);
+        }
+      } catch {
+        // never fail error reporting
+      }
+    }
+    return toolError("BROWSER_ACT_FAILED", diagParts.join("\n"));
   }
 }

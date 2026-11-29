@@ -5,11 +5,16 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { AgentLoop } from "../../dist/agent-loop.js";
 
 function withGuardEnv(overrides, fn) {
-  return async () => {
+  return async (t) => {
+    const stateDir = await mkdtemp(join(tmpdir(), "qling-guard-smoke-"));
+    t.after(() => rm(stateDir, { recursive: true, force: true }));
     const saved = {};
     for (const [k, v] of Object.entries(overrides)) {
       saved[k] = process.env[k];
@@ -17,7 +22,7 @@ function withGuardEnv(overrides, fn) {
       else process.env[k] = v;
     }
     try {
-      await fn();
+      await fn(stateDir);
     } finally {
       for (const [k, v] of Object.entries(saved)) {
         if (v === undefined) delete process.env[k];
@@ -37,10 +42,11 @@ test("e2e guard m2: permission deny blocks bash tool", withGuardEnv({
   ]),
   QLING_GUARD_RATE_LIMIT_ENABLED: "false",
   QLING_GUARD_CONTENT_FILTER_ENABLED: "false",
-}, async () => {
+}, async (stateDir) => {
   const agent = new AgentLoop({
     apiKey: "test-key",
     maxIterations: 3,
+    runtime: { fileStateDir: stateDir },
   });
 
   try {
@@ -89,10 +95,11 @@ test("e2e guard m2: content filter blocks PII in tool output", withGuardEnv({
   QLING_GUARD_CONTENT_FILTER_PII: "true",
   QLING_GUARD_CONTENT_FILTER_INJECTION: "true",
   QLING_GUARD_RATE_LIMIT_ENABLED: "false",
-}, async () => {
+}, async (stateDir) => {
   const agent = new AgentLoop({
     apiKey: "test-key",
     maxIterations: 3,
+    runtime: { fileStateDir: stateDir },
   });
 
   try {

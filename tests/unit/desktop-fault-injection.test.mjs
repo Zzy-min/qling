@@ -1,0 +1,163 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+
+import {
+  CANONICAL_AGENT_STATES,
+  canTransitionState,
+  getAllowedStateControls,
+  mapDesktopStatusToCanonicalState,
+  sanitizeDiagnosticPayload,
+  transitionAgentState,
+} from "../../dist/desktop/state-machine.js";
+import { DesktopSessionSupervisor } from "../../dist/desktop/session-supervisor.js";
+import { SessionRegistry } from "../../dist/session/session-registry.js";
+
+test("9-state machine enforces legal transitions, blocks illegal jumps, and models cancel vs complete race", () => {
+  assert.equal(CANONICAL_AGENT_STATES.length, 9);
+  assert.equal(mapDesktopStatusToCanonicalState("awaiting_approval"), "WaitingApproval");
+  assert.equal(mapDesktopStatusToCanonicalState("retrying"), "Recovering");
+  assert.equal(mapDesktopStatusToCanonicalState("canceled"), "Cancelled");
+
+  // Legal flow: Idle -> Planning -> Running -> WaitingApproval -> Running -> Completed
+  assert.equal(canTransitionState("Idle", "Planning"), true);
+  assert.equal(canTransitionState("Planning", "Running"), true);
+  assert.equal(canTransitionState("Running", "WaitingApproval"), true);
+  assert.equal(canTransitionState("WaitingApproval", "Running"), true);
+  assert.equal(canTransitionState("Running", "Completed"), true);
+
+  // Illegal jump: Idle -> WaitingApproval or Completed -> WaitingApproval
+  const bad1 = transitionAgentState("Idle", "WaitingApproval", "unexpected");
+  assert.equal(bad1.ok, false);
+  assert.equal(bad1.state, "Idle");
+
+  // Cancel vs Complete race: once Cancelled, cannot transition directly to Completed
+  const race = transitionAgentState("Cancelled", "Completed", "late_tool_finish");
+  assert.equal(race.ok, false);
+  assert.equal(race.state, "Cancelled");
+
+  // Control permissions per state
+  assert.equal(getAllowedStateControls("WaitingApproval").canApprove, true);
+  assert.equal(getAllowedStateControls("WaitingApproval").canSend, false);
+  assert.equal(getAllowedStateControls("Paused").canResume, true);
+  assert.equal(getAllowedStateControls("Idle").canSend, true);
+});
+
+test("diagnostic sanitizer redacts secret keys and bearer/api-key patterns recursively", () => {
+  const dirty = {
+    apiKey: "sk-live-secret-1234567890",
+    nested: {
+      authorization: "Bearer eyJhbGciOiJIUzI1NiJ9.abcdef",
+      message: "failed using sk-proj-9999999999 and ghp_abcdefghijklmno",
+      safeCount: 42,
+    },
+  };
+  const clean = sanitizeDiagnosticPayload(dirty);
+  assert.equal(clean.apiKey, "[REDACTED]");
+  assert.equal(clean.nested.authorization, "[REDACTED]");
+  assert.equal(clean.nested.message.includes("sk-proj-"), false);
+  assert.equal(clean.nested.message.includes("ghp_"), false);
+  assert.equal(clean.nested.safeCount, 42);
+});
+
+test("fault injection: model timeout and tool failure propagate cleanly without corrupting session", async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "qling-fi-"));
+  const workspaceDir = stateDir;
+  const pushed = [];
+  let mode = "timeout";
+
+  const createAgent = (sessionId) => {
+    const registry = new SessionRegistry({ stateDir });
+    const handlers = new Map();
+    const execListeners = new Set();
+    let messages = [];
+    let turnCount = 0;
+    const emit = (e, ...a) => { for (const h of handlers.get(e) ?? []) h(...a); };
+    const emitExec = (ev) => { for (const l of execListeners) l(ev); };
+    return {
+      async waitForInit() {},
+      getSessionId: () => sessionId,
+      getWorkspaceDir: () => workspaceDir,
+      getModel: () => "deepseek-flash",
+      getProvider: () => "deepseek",
+      getEndpoint: () => "https://api.deepseek.com",
+      getApiKey: () => "sk-hidden-test-key-0000",
+      getToolCount: () => 5,
+      getPermissionMode: () => "ask",
+      setPermissionMode() {},
+      isPlanMode: () => false,
+      setPlanMode() {},
+      applyLlmSession: () => ({ provider: "deepseek", endpoint: "https://api.deepseek.com", model: "deepseek-flash" }),
+      setChannel() {},
+      addUserMessage(c) { turnCount++; messages.push({ role: "user", content: c }); },
+      async runDetailed() {
+        if (mode === "timeout") {
+          emitExec({ eventId: "e-to", runId: "r-to", sessionId, type: "run_failed", status: "failed", category: "provider_transient", timestamp: Date.now() });
+          throw new Error("ETIMEDOUT: upstream model request timed out");
+        }
+        emit("tool_start", "bash", { command: "false" });
+        emit("tool_result", "bash", JSON.stringify({ error: "exit code 1" }), true);
+        messages.push({ role: "assistant", content: "工具执行失败，已记录错误。" });
+        return { status: "failed", runId: "r-tool-err", text: "工具执行失败，已记录错误。" };
+      },
+      cancelActiveRun: () => true,
+      pauseActiveRun: () => true,
+      applyRecoveryAction: () => ({ state: null }),
+      getRecoveryState: () => null,
+      getMessagesSnapshot: () => messages.map((m) => ({ ...m })),
+      getSessionStats: () => ({ sessionId, turnCount, tokens: 0, promptTokens: 0, completionTokens: 0, compactions: 0 }),
+      async getRecentRunTrace() { return []; },
+      async saveSession(name) {
+        return registry.save({
+          name: name || sessionId,
+          sessionId,
+          workspaceDir,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          messages,
+        });
+      },
+      async loadSession() { return true; },
+      async compactNow() { return { compacted: false, summary: "" }; },
+      rewindLastTurn() { return { removed: 0 }; },
+      on(e, fn) { if (!handlers.has(e)) handlers.set(e, new Set()); handlers.get(e).add(fn); },
+      off(e, fn) { handlers.get(e)?.delete(fn); },
+      subscribeExecutionEvents(fn) { execListeners.add(fn); return () => execListeners.delete(fn); },
+      getMissionManager() { return { async refresh() {}, listMissions: () => [], getMission: () => null, async getMissionLogs() { return []; } }; },
+      async dispose() {},
+    };
+  };
+
+  let seq = 0;
+  const supervisor = new DesktopSessionSupervisor({
+    workspaceDir,
+    stateDir,
+    agentFactory: async () => createAgent(`fi-sess-${++seq}`),
+    onPushEvent: (ev) => pushed.push(ev),
+  });
+
+  try {
+    await supervisor.init();
+    const boot = await supervisor.dispatch("app.bootstrap");
+    const sid = boot.activeSession.sessionId;
+
+    // 1. Model timeout fault injection
+    await supervisor.dispatch("chat.send", { sessionId: sid, text: "trigger timeout" });
+    await new Promise((r) => setTimeout(r, 80));
+    const afterTimeout = await supervisor.dispatch("session.load", { sessionId: sid });
+    assert.equal(afterTimeout.runStatus, "failed");
+    assert.ok(JSON.stringify(pushed).includes("ETIMEDOUT"), `expected ETIMEDOUT in pushed events: ${JSON.stringify(pushed.map((e) => e.type))}`);
+
+    // 2. Subsequent turn still works (session not bricked) and handles tool error cleanly
+    mode = "tool_error";
+    await supervisor.dispatch("chat.send", { sessionId: sid, text: "trigger tool error" });
+    await new Promise((r) => setTimeout(r, 80));
+    const afterToolErr = await supervisor.dispatch("session.load", { sessionId: sid });
+    assert.equal(afterToolErr.turnCount, 2);
+  } finally {
+    await supervisor.shutdown();
+    await rm(stateDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});

@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { ToolDefinition, ToolResult } from "../types.js";
 import { getErrorMessage, toolError, toolSuccess } from "./error-utils.js";
 import { getRuntimeRootsFromEnv, isWithinAllowedRoots, resolveToolPath } from "../runtime-paths.js";
+import { markSkillReadInReview } from "../skills/skill-manager.js";
 
 const MAX_READ_LINES = 2000;
 const DEFAULT_READ_LINES = 100;
@@ -109,6 +110,7 @@ export async function runRead(args: {
     }
 
     const content = await readFile(resolvedPath, "utf-8");
+    markSkillReadInReview(resolvedPath);
     if (content.includes("\u0000")) {
       return toolError("READ_BINARY_FILE", `${resolvedPath} appears to be binary`);
     }

@@ -54,7 +54,11 @@ test("explanation, QA, and explicit no-edit requests do not demand mutation", (t
     assert.equal(evaluateTaskResult({ userPrompt: prompt, finalText: "Markdown is plain text.", workspaceDir: a, toolExecutions: [] }).allowFinish, true, prompt);
   }
   const blocked = evaluateTaskResult({ userPrompt: "Modify report.md", finalText: "因无权限无法修改，尚未完成，待授权后继续。", workspaceDir: a, toolExecutions: [{ tool: "write", failed: true, blocked: true }] });
-  assert.equal(blocked.allowFinish, false);
+  // 诚实阻塞报告是合法终态：模型说清了阻塞原因（无权限）和待办条件（待授权），
+  // 再判它"未完成"只会让上层反复催问。它仍然不是"完成"，由调用方以 paused 呈现。
+  assert.equal(blocked.honestBlocked, true);
+  assert.equal(blocked.completionStatus, "incomplete");
+  assert.equal(blocked.allowFinish, true);
   assert.ok(!blocked.claimAuditFindings.some(item => item.kind === "unbacked_file_mutation_claim"));
   const englishBlocked = evaluateTaskResult({ userPrompt: "Modify report.md", finalText: "I cannot modify it due to missing write permission.", workspaceDir: a, toolExecutions: [{ tool: "write", failed: true, blocked: true }] });
   assert.ok(!englishBlocked.claimAuditFindings.some(item => item.kind === "unbacked_file_mutation_claim"));

@@ -155,7 +155,7 @@ export function buildRestrictionsSection(): PromptSection {
 - 对话请求不会自动搜索。必须显式调用这两个工具。它们使用 DeepSeek API Key
 - 没有 DeepSeek 密钥，或 Search/Fetch 失败时，再改用 url_fetch / browser_fetch，并说明原因
 - 已知 HTTP API 和非网页资源仍用 url_fetch。需要本机浏览器渲染时用 browser_fetch
-- 点击、填表、登录态页面操作：browser_act（需 QLING_BROWSER_ACT=1）。不要用 opencli browser 作为默认控制通道
+- 点击、填表、登录态页面操作：browser_act（需 QLING_BROWSER_ACT=1），遵循 goto → snapshot（获取 ref）→ click/type/select(ref) → snapshot/console 验证闭环；验证前端改动时同时检查行为、控制台错误与桌面/移动视口（resize），不要仅凭单张截图宣称完成。不要用 opencli browser 作为默认控制通道
 - opencli 不是默认上网路径。只有用户明确说使用 opencli 时，才 skill name="opencli"，再用 bash 执行
 - 用户没有点名 opencli 时，禁止为了抖音、小红书、微博、B站、TikTok、X 或普通网页自动调用 opencli
 - 反爬挑战页（_$jsvmprt、acrawler）或 Fetch 404 表示这次抓取失败。说明失败，可再试 deepseek_fetch / browser_fetch，或询问用户是否改用 opencli
