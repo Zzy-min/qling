@@ -56,6 +56,48 @@ function makeMockDriver(frames = [VALID_PNG_B64]) {
   };
 }
 
+test("DesktopComputerUseService does not claim input stopped when no run was canceled", async () => {
+  const driver = makeMockDriver([VALID_PNG_B64]);
+  const svc = new DesktopComputerUseService({
+    driver,
+    driverPath: "C:\\mock\\cua-driver.exe",
+    onPushEvent: () => {},
+    // Nothing was running, so cancellation cannot confirm the driver stopped input.
+    onTakeoverCancelActiveRun: () => false,
+  });
+  try {
+    await svc.captureWindow({ pid: 4242, windowId: 1001 });
+    const status = svc.takeover();
+    assert.equal(status.mode, "takeover");
+    assert.equal(status.inputStoppedConfirmed, false, "unconfirmed input must not be reported as stopped");
+    assert.match(status.lastAction, /无法确认/);
+  } finally {
+    await svc.close();
+  }
+});
+
+test("DesktopComputerUseService resets streaming state when the first capture fails", async () => {
+  const svc = new DesktopComputerUseService({
+    driver: {
+      listWindows: async () => ({ windows: [] }),
+      capture: async () => {
+        throw new Error("window disappeared");
+      },
+      close: async () => {},
+    },
+    driverPath: "C:\\mock\\cua-driver.exe",
+    onPushEvent: () => {},
+  });
+  try {
+    await assert.rejects(() => svc.startStream({ pid: 4242, windowId: 1001 }));
+    const status = svc.getStatus();
+    assert.equal(status.streaming, false, "a failed first capture must not leave streaming on");
+    assert.equal(status.mode, "paused");
+  } finally {
+    await svc.close();
+  }
+});
+
 test("DesktopComputerUseService validates PNG frames, deduplicates unchanged stream frames, and confirms takeover", async () => {
   const events = [];
   let cancelCalled = false;

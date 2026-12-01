@@ -85,6 +85,24 @@ function escapeEnvValue(value: string): string {
   return clean;
 }
 
+/** Records which provider the stored generic API key belongs to. */
+const API_KEY_OWNER_KEY = "QLING_LLM_API_KEY_PROVIDER";
+
+/** Reads a single key out of an existing .env body without disturbing the rest of the file. */
+function readEnvValue(body: string, key: string): string | null {
+  const match = new RegExp(`^\\s*${key}\\s*=\\s*(.*)$`, "m").exec(body);
+  if (!match) return null;
+  const raw = match[1].trim();
+  if (raw.startsWith('"') && raw.endsWith('"')) {
+    try {
+      return JSON.parse(raw) as string;
+    } catch {
+      return raw.slice(1, -1);
+    }
+  }
+  return raw;
+}
+
 export async function persistProviderEnvFile(
   envFilePath: string,
   patch: {
@@ -103,6 +121,7 @@ export async function persistProviderEnvFile(
   }
 
   const updates = new Map<string, string>();
+  const removals = new Set<string>();
   updates.set("QLING_LLM_PROVIDER", patch.provider.trim());
   updates.set("QLING_LLM_MODEL", patch.model.trim());
   updates.set("QLING_LLM_ENDPOINT", patch.endpoint.trim());
@@ -114,18 +133,34 @@ export async function persistProviderEnvFile(
     if (providerEnv) {
       updates.set(providerEnv, trimmedKey);
     }
+    updates.set(API_KEY_OWNER_KEY, patch.provider.trim());
+  } else {
+    // Blank key + changed provider: the stored generic key belonged to the previous provider, so it
+    // must not be inherited by the new one (which would send it to a different endpoint on restart).
+    const previousProvider = readEnvValue(existing, API_KEY_OWNER_KEY) ?? readEnvValue(existing, "QLING_LLM_PROVIDER");
+    const nextProvider = patch.provider.trim();
+    if (previousProvider && previousProvider !== nextProvider) {
+      for (const key of ["QLING_LLM_API_KEY", providerApiKeyEnv(previousProvider), providerApiKeyEnv(nextProvider)]) {
+        if (key) removals.add(key);
+      }
+      removals.add(API_KEY_OWNER_KEY);
+    }
   }
 
   const lines = existing ? existing.split(/\r?\n/) : [];
   const written = new Set<string>();
-  const nextLines = lines.map((line) => {
+  const nextLines: string[] = [];
+  for (const line of lines) {
     const match = /^\s*([A-Z0-9_]+)\s*=/.exec(line);
-    if (match && updates.has(match[1])) {
-      written.add(match[1]);
-      return `${match[1]}=${escapeEnvValue(updates.get(match[1])!)}`;
+    const key = match?.[1];
+    if (key && removals.has(key)) continue;
+    if (key && updates.has(key)) {
+      written.add(key);
+      nextLines.push(`${key}=${escapeEnvValue(updates.get(key)!)}`);
+      continue;
     }
-    return line;
-  });
+    nextLines.push(line);
+  }
 
   for (const [key, value] of updates.entries()) {
     if (!written.has(key)) {

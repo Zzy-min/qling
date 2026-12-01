@@ -3,7 +3,7 @@
 // Bridges AgentLoop's ApprovalGate directly to the Desktop GUI without bypassing Guard.
 // ============================================================
 
-import { appendFile, mkdir, readFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { Channel } from "../channels/types.js";
 import type { ApprovalRequest, ApprovalResponse } from "../types.js";
@@ -108,17 +108,24 @@ export class DesktopApprovalBroker {
     {
       item: DesktopApprovalItem;
       resolve: (response: ApprovalResponse) => void;
+      /** Expiry mirroring ApprovalGate's auto-deny, so a stale card never stays actionable. */
+      timer: ReturnType<typeof setTimeout>;
     }
   >();
   private readonly auditEntries: DesktopApprovalItem[] = [];
   private readonly auditFile: string;
 
+  /** Kept in step with ApprovalGate's default so both sides expire together. */
+  private readonly requestTimeoutMs: number;
+
   constructor(
     stateDir: string,
     private readonly onRequested: (item: DesktopApprovalItem) => void,
-    private readonly onResolved: (item: DesktopApprovalItem) => void
+    private readonly onResolved: (item: DesktopApprovalItem) => void,
+    requestTimeoutMs = 300_000
   ) {
     this.auditFile = path.join(stateDir, "desktop-approval-audit.jsonl");
+    this.requestTimeoutMs = requestTimeoutMs;
   }
 
   async loadAuditHistory(limit = 100): Promise<DesktopApprovalItem[]> {
@@ -164,26 +171,45 @@ export class DesktopApprovalBroker {
     };
 
     return new Promise<ApprovalResponse>((resolve) => {
-      this.pending.set(req.id, { item, resolve });
+      // ApprovalGate auto-denies after its own timeout and drops the request, leaving this promise
+      // unresolved. Mirror that here so no stale, still-clickable card survives the deadline.
+      const timer = setTimeout(() => {
+        const entry = this.pending.get(req.id);
+        if (!entry) return;
+        this.pending.delete(req.id);
+        const expiredAt = Date.now();
+        const expired: DesktopApprovalItem = { ...entry.item, status: "denied", resolvedAt: expiredAt };
+        this.recordAudit(expired);
+        this.onResolved(expired);
+        entry.resolve({ requestId: req.id, decision: "deny", timestamp: expiredAt });
+      }, this.requestTimeoutMs);
+
+      this.pending.set(req.id, { item, resolve, timer });
       this.onRequested({ ...item });
     });
+  }
+
+  /** Records an item in the in-memory audit ring and persists it. */
+  private recordAudit(item: DesktopApprovalItem): void {
+    this.auditEntries.push(item);
+    if (this.auditEntries.length > 200) {
+      this.auditEntries.splice(0, this.auditEntries.length - 200);
+    }
+    void this.appendAudit(item);
   }
 
   resolve(requestId: string, decision: "allow" | "deny"): DesktopApprovalItem | null {
     const entry = this.pending.get(requestId);
     if (!entry) return null;
     this.pending.delete(requestId);
+    clearTimeout(entry.timer);
     const resolvedAt = Date.now();
     const updated: DesktopApprovalItem = {
       ...entry.item,
       status: decision === "allow" ? "allowed" : "denied",
       resolvedAt,
     };
-    this.auditEntries.push(updated);
-    if (this.auditEntries.length > 200) {
-      this.auditEntries.splice(0, this.auditEntries.length - 200);
-    }
-    void this.appendAudit(updated);
+    this.recordAudit(updated);
     this.onResolved(updated);
     entry.resolve({
       requestId,
@@ -204,11 +230,47 @@ export class DesktopApprovalBroker {
   private async appendAudit(item: DesktopApprovalItem): Promise<void> {
     try {
       await mkdir(path.dirname(this.auditFile), { recursive: true });
-      await appendFile(this.auditFile, JSON.stringify(item) + "\n", "utf8");
+      // Arguments can carry tokens or keys; never persist them verbatim, and keep the file private
+      // so other local accounts cannot read an approved command's secrets.
+      const redacted: DesktopApprovalItem = {
+        ...item,
+        arguments: redactApprovalSecrets(item.arguments) as Record<string, unknown>,
+        // argSummary is derived from the raw arguments, so it leaks the same secrets.
+        argSummary:
+          typeof item.argSummary === "string"
+            ? (redactApprovalSecrets(item.argSummary) as string)
+            : item.argSummary,
+      };
+      await appendFile(this.auditFile, JSON.stringify(redacted) + "\n", { encoding: "utf8", mode: 0o600 });
+      // appendFile only applies `mode` when it creates the file; tighten a pre-existing one too.
+      await chmod(this.auditFile, 0o600).catch(() => {});
     } catch {
       // non-fatal audit write failure
     }
   }
+}
+
+const SECRET_KEY_RE =
+  /(api[-_]?key|secret|token|password|passwd|pwd|credential|authorization|bearer|cookie|session[-_]?id|private[-_]?key)/i;
+
+/** Replaces secret-looking argument values so the audit trail never becomes a credential leak. */
+function redactApprovalSecrets(value: unknown, depth = 0): unknown {
+  if (depth > 6) return "[REDACTED_DEPTH]";
+  if (typeof value === "string") {
+    // Catch bare credentials embedded in free-form values (CLI flags, headers, URLs).
+    return /(?:sk|ghp|gho|xox[abp])[-_][A-Za-z0-9_-]{12,}/.test(value)
+      ? value.replace(/(?:sk|ghp|gho|xox[abp])[-_][A-Za-z0-9_-]{12,}/g, "[REDACTED]")
+      : value;
+  }
+  if (Array.isArray(value)) return value.map((v) => redactApprovalSecrets(v, depth + 1));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = SECRET_KEY_RE.test(k) ? "[REDACTED]" : redactApprovalSecrets(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
 }
 
 export class DesktopChannel implements Channel {

@@ -531,8 +531,18 @@ export class DesktopComputerUseService {
     this.state.lastError = null;
     this.emitStatus();
 
-    // Capture an immediate first frame so the user gets instant real visual feedback
-    await this.captureWindow({ ...params, fromStream: false });
+    // Capture an immediate first frame so the user gets instant real visual feedback. If it fails
+    // (window vanished, driver error) no timer is installed, so the streaming flag must be reset or
+    // the UI would report a live stream that is not capturing anything.
+    try {
+      await this.captureWindow({ ...params, fromStream: false });
+    } catch (err) {
+      this.state.streaming = false;
+      this.state.mode = "paused";
+      this.state.lastAction = "首帧采集失败，画面流未启动";
+      this.emitStatus();
+      throw err;
+    }
 
     if (this.state.streaming && !this.closed) {
       this.streamTimer = setInterval(() => {
@@ -604,9 +614,15 @@ export class DesktopComputerUseService {
         updatedAt: Date.now(),
       };
     }
-    this.onTakeoverCancelActiveRun?.(sessionId);
-    this.state.inputStoppedConfirmed = true;
-    this.state.lastAction = "用户已人工接管（Runtime 已确认停止自动输入）";
+    // Cancellation only aborts our local wait; the remote driver may still be mid-input and cannot
+    // confirm it stopped. Only claim input stopped when a run was genuinely canceled — otherwise the
+    // UI would tell the user it is safe to take over while clicks/keystrokes may still land.
+    const canceled = this.onTakeoverCancelActiveRun?.(sessionId);
+    const inputStopped = Boolean(canceled);
+    this.state.inputStoppedConfirmed = inputStopped;
+    this.state.lastAction = inputStopped
+      ? "用户已人工接管（Runtime 已确认停止自动输入）"
+      : "用户已接管。无法确认自动输入已停止，请留意驱动是否仍在操作。";
     this.state.lastError = null;
     this.emitStatus();
     return this.getStatus();
