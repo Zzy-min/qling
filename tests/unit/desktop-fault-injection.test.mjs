@@ -206,15 +206,22 @@ test("fault injection: model timeout and tool failure propagate cleanly without 
     }
     return JSON.stringify(pushed).includes(needle);
   };
-  const waitForIdle = async (sid, timeoutMs = 5000) => {
+  /**
+   * startChatRun rejects while `managed.activeRunId` is set, and that flag is cleared inside the
+   * async run settle path — after runStatus already reads "failed". `chat.run_finished` is pushed
+   * only after the flag is cleared, so waiting for one per run is the reliable "can send again"
+   * signal. Counting events (not just checking membership) keeps this correct across both turns.
+   */
+  const waitForRunFinished = async (count, timeoutMs = 5000) => {
     const deadline = Date.now() + timeoutMs;
-    let last;
+    const seen = () => pushed.filter((e) => e.type === "chat.run_finished").length;
     while (Date.now() < deadline) {
-      last = await supervisor.dispatch("session.load", { sessionId: sid });
-      if (last.runStatus !== "running" && last.runStatus !== "queued" && last.runStatus !== "planning") return last;
+      if (seen() >= count) return;
       await new Promise((r) => setTimeout(r, 25));
     }
-    return last;
+    throw new Error(
+      `expected ${count} chat.run_finished, saw ${seen()}: ${JSON.stringify(pushed.map((e) => e.type))}`
+    );
   };
 
   try {
@@ -225,6 +232,11 @@ test("fault injection: model timeout and tool failure propagate cleanly without 
     // 1. Model timeout fault injection
     await supervisor.dispatch("chat.send", { sessionId: sid, text: "trigger timeout" });
     const sawTimeout = await waitForPush("ETIMEDOUT");
+    // A failed run publishes runStatus=failed before the supervisor clears activeRunId, and
+    // startChatRun rejects on activeRunId. Wait for chat.run_finished, which is pushed after the
+    // flag is cleared, otherwise the next send races the cleanup and fails with
+    // "当前会话已有任务正在执行".
+    await waitForRunFinished(1);
     const afterTimeout = await supervisor.dispatch("session.load", { sessionId: sid });
     assert.equal(afterTimeout.runStatus, "failed");
     assert.ok(sawTimeout, `expected ETIMEDOUT in pushed events: ${JSON.stringify(pushed.map((e) => e.type))}`);
@@ -232,7 +244,8 @@ test("fault injection: model timeout and tool failure propagate cleanly without 
     // 2. Subsequent turn still works (session not bricked) and handles tool error cleanly
     mode = "tool_error";
     await supervisor.dispatch("chat.send", { sessionId: sid, text: "trigger tool error" });
-    const afterToolErr = await waitForIdle(sid);
+    await waitForRunFinished(2);
+    const afterToolErr = await supervisor.dispatch("session.load", { sessionId: sid });
     assert.equal(afterToolErr.turnCount, 2);
   } finally {
     await supervisor.shutdown();
