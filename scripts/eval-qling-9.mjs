@@ -5,7 +5,7 @@
 // ============================================================
 
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -29,7 +29,18 @@ import { executeSurgicalDocxEdit } from "../dist/documents/editor.js";
 import { runDocumentMissionWorkflow } from "../dist/documents/workflow.js";
 
 const execFileAsync = promisify(execFile);
-const PYTHON = "C:\\Users\\Lenovo\\AppData\\Local\\Programs\\Python\\Python312\\python.exe";
+// Resolve through the environment so the fixtures work on any machine and on CI runners.
+const PYTHON = (() => {
+  for (const candidate of process.platform === "win32" ? ["python", "python3"] : ["python3", "python"]) {
+    try {
+      execFileSync(candidate, ["-c", "import sys"], { stdio: "ignore" });
+      return candidate;
+    } catch {
+      // try the next candidate
+    }
+  }
+  return process.platform === "win32" ? "python" : "python3";
+})();
 
 async function createBenchDocs(dir) {
   const pdfPath = path.join(dir, "bench-120p.pdf");

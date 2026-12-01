@@ -5,6 +5,7 @@ import path from "node:path";
 import os from "node:os";
 
 import { buildSafeEnv, decodeShellOutput, runBash } from "../../dist/tools/bash.js";
+import { runWithRuntimeRoots } from "../../dist/runtime-paths.js";
 import { runPatch } from "../../dist/tools/patch.js";
 import { CuaMcpDriver, resolveDefaultCuaDriverPath } from "../../dist/computer-use/driver.js";
 import {
@@ -164,7 +165,13 @@ test("RC-03 & RC-06: resolveDefaultCuaDriverPath discovers binary on PATH and do
 
 test("RC-B: runBash on Windows preserves double quotes cleanly without escaping into backslash-quote", async () => {
   if (process.platform !== "win32") return;
-  const echoRes = await runBash({ command: 'echo "HELLO_WORLD"' });
+  // bash resolves cwd against the runtime roots; without a pinned workspace the call fails before
+  // the quoting path is exercised.
+  const workspaceDir = process.cwd();
+  const roots = { workspaceDir, fileStateDir: workspaceDir, fileCacheDir: workspaceDir };
+  const run = (command) => runWithRuntimeRoots(roots, () => runBash({ command }));
+
+  const echoRes = await run('echo "HELLO_WORLD"');
   assert.equal(echoRes.is_error, undefined, String(echoRes.error ?? echoRes.output ?? ""));
   assert.match(String(echoRes.output ?? ""), /"HELLO_WORLD"/);
 
@@ -182,7 +189,7 @@ test("RC-B: runBash on Windows preserves double quotes cleanly without escaping 
     return null;
   })();
   if (!pythonCmd) return;
-  const pyRes = await runBash({ command: `${pythonCmd} -c "import sys; print('QUOTED_OK', sys.version_info[0])"` });
+  const pyRes = await run(`${pythonCmd} -c "import sys; print('QUOTED_OK', sys.version_info[0])"`);
   assert.equal(pyRes.is_error, undefined, String(pyRes.error ?? pyRes.output ?? ""));
   assert.match(String(pyRes.output ?? ""), /QUOTED_OK\s+\d/);
 });
@@ -479,10 +486,11 @@ test("Systemic #4 & #5: bg_wait honors timeout_ms up to 600s and Windows runBash
   if (process.platform === "win32") {
     const t0 = Date.now();
     // Spawn a detached child holding inherited stdio pipe handles for 8s via cmd /c start /b
-    const res = await runBash({
-      command: 'start "" /b ping -n 8 127.0.0.1 >nul',
-      timeout: 30,
-    });
+    const ws = process.cwd();
+    const res = await runWithRuntimeRoots(
+      { workspaceDir: ws, fileStateDir: ws, fileCacheDir: ws },
+      () => runBash({ command: 'start "" /b ping -n 8 127.0.0.1 >nul', timeout: 30 })
+    );
     const elapsedMs = Date.now() - t0;
     assert.equal(res.is_error, undefined, String(res.error ?? res.output ?? ""));
     assert.ok(elapsedMs < 6000, `Expected prompt exit drain < 6000ms, got ${elapsedMs}ms`);
