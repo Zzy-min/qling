@@ -30,27 +30,41 @@ validate-packaging OK (source 1.5.0; published installer 1.4.1; mode source)
 
 ## 发布进度
 
-本地构建与清单准备**已完成**，剩余步骤需要真实发布凭据与人工决策。
+本地构建、清单准备与产物打包**已全部完成**。剩余的推送与渠道发布交由维护者手动执行。
 
 | 步骤 | 状态 | 证据 |
 |---|---|---|
 | 1. 门禁 `npm run ci:check` | ✅ 完成 | exit 0；2127 单元 / 76 冒烟 / 9 项核心评测全过 |
 | 2. 版本对齐（scoop ×2 + winget ×4） | ✅ 完成 | 三处清单均为 `1.5.0`，SHA-256 已写入真实 ZIP 值 |
 | 3. 便携包构建 | ✅ 完成 | `dist-portable/qling-win-x64.zip`，59 388 878 字节 |
-| 4. Git tag + GitHub Release | ⛔ 待执行 | 需要可用 GitHub 凭据 |
-| 5. npm 发布 | ⛔ 待执行 | 当前 token 已失效（`npm whoami` 返回 401） |
-| 6. Scoop 公共 bucket | ⛔ 待执行 | 需先完成步骤 4（URL 指向 Release 产物） |
-| 7. WinGet manifest PR | ⛔ 待执行 | 同上 |
-| 8. 文档回填 | ⚠️ 部分 | 分发状态表已按“未发布”如实记录，发布后需再改 |
+| 4. 产物打包（ZIP + TGZ + SHA256SUMS） | ✅ 完成 | 见下方「发布产物」 |
+| 5. 推送到 `origin/main` | ⛔ 待手动执行 | 提交 `18b24e6` 已在本地，未推送 |
+| 6. Git tag + GitHub Release | ⛔ 待手动执行 | 需先完成步骤 5 |
+| 7. npm 发布 | ⛔ 待手动执行 | 当前 token 已失效（`npm whoami` 返回 401） |
+| 8. Scoop 公共 bucket | ⛔ 待手动执行 | 需先完成步骤 6（URL 指向 Release 产物） |
+| 9. WinGet manifest PR | ⛔ 待手动执行 | 同上 |
+| 10. 文档回填 | ⚠️ 部分 | 分发状态表已按“未发布”如实记录，发布后需再改 |
+
+### 发布产物
+
+全部位于 `dist-portable/`（已在 `.gitignore` 中排除 `*.tgz` 与 `dist-portable/`）：
+
+| 文件 | 大小 | SHA-256 |
+|---|---|---|
+| `qling-win-x64.zip` | 59 388 878 | `ec4168a4de12937cab5a242c2e95165c9d7aa488e2d170a3c1ea17de36ce8109` |
+| `qlingzzy-qling-1.5.0.tgz` | 1 337 333 | `9b33c09ae3d99978eb99b2850c913357d86797e8b73e5e6da304916b9f6d445e` |
+| `SHA256SUMS` | — | 上述两条摘要 |
+| `portable-meta.json` | 329 | 构建元数据（版本、Node 版本、时间戳） |
 
 ### 便携包实测
 
 ```text
-size            59 388 878 字节
-sha256          ec4168a4de12937cab5a242c2e95165c9d7aa488e2d170a3c1ea17de36ce8109
-qling.exe       qling/1.5.0
+size             59 388 878 字节
+sha256           ec4168a4de12937cab5a242c2e95165c9d7aa488e2d170a3c1ea17de36ce8109
+qling.exe        qling/1.5.0
 runtime/node.exe v22.23.3
-qling doctor    pass=15 warn=11 fail=0
+qling doctor     pass=15 warn=11 fail=0
+npm TGZ 内容     不含 package/desktop/（符合 files 白名单预期）
 ```
 
 `validate-packaging` 在 source 与 release 两种模式下均通过：
@@ -59,18 +73,41 @@ qling doctor    pass=15 warn=11 fail=0
 validate-packaging OK (source 1.5.0; published installer 1.5.0; mode release)
 ```
 
-### 待执行步骤的阻塞原因
+### 阻塞原因（已知环境问题）
 
-- **npm**：`~/.npmrc` 中的 `//registry.npmjs.org/:_authToken` 已失效，`npm whoami --registry=https://registry.npmjs.org/` 返回 `E401`。需要重新登录后再发布。注意 `.npmrc` 的 `registry` 仍指向 npmmirror 镜像，发布时必须显式加 `--registry=https://registry.npmjs.org/`。
-- **GitHub Release / Scoop / WinGet**：本机 `gh` CLI 已卸载，且 git 中原本指向 `gh.exe` 的 credential helper 已失效（现已回落到 `manager`）。打 tag 与建 Release 需要恢复 GitHub 凭据。
+- **git 推送**：`git credential-manager` 中没有缓存 GitHub 凭据，推送会弹窗等待交互授权；在非交互环境下会永久挂起。`GCM_INTERACTIVE=never` 时直接报 `Cannot prompt because user interactivity has been disabled`。执行 `git push` 时需在弹出的窗口完成一次浏览器授权。
+- **npm**：`~/.npmrc` 中的 `//registry.npmjs.org/:_authToken` 已失效，`npm whoami --registry=https://registry.npmjs.org/` 返回 `E401`。需重新 `npm login`。注意 `.npmrc` 的 `registry` 指向 npmmirror 镜像，发布时必须显式加 `--registry=https://registry.npmjs.org/`。
+- **GitHub Release / Scoop / WinGet**：本机 `gh` CLI 已卸载。原 `credential.https://github.com.helper` 指向已不存在的 `gh.exe`，已被移除并回落到系统级 `manager`。如需用 CLI 操作，先重新安装 `gh` 并 `gh auth login`。
 
-### 恢复发布后的顺序
+### 手动执行顺序
 
-1. 刷新生效 GitHub 凭据 → `git tag v1.5.0 && git push origin v1.5.0`，创建 Release 并上传 `dist-portable/qling-win-x64.zip` 与 `SHA256SUMS`。
-2. 重新登录 npm → `npm publish --registry=https://registry.npmjs.org/`，确认 `dist-tags.latest` 为 1.5.0。
-3. `npm run sync:scoop-bucket` → 提交到公共 bucket。
-4. `npm run sync:winget-sha` → 提交 manifest PR 到 `microsoft/winget-pkgs`。
-5. 回填 `README.md`、`README.en.md`、`docs/install.md` 的渠道表，并把本文件的「发布进度」全量改为 ✅。
+```bash
+# 1. 推送（会弹窗授权一次）
+git push origin main
+
+# 2. 打 tag 并建 Release，上传 ZIP / TGZ / SHA256SUMS
+git tag v1.5.0
+git push origin v1.5.0
+gh release create v1.5.0 \
+  dist-portable/qling-win-x64.zip \
+  dist-portable/qlingzzy-qling-1.5.0.tgz \
+  dist-portable/SHA256SUMS \
+  dist-portable/portable-meta.json \
+  --title "Qling 1.5.0" --notes-file CHANGELOG.md
+
+# 3. npm（先 npm login；必须显式指定 registry）
+npm publish --registry=https://registry.npmjs.org/
+npm view @qlingzzy/qling dist-tags --registry=https://registry.npmjs.org/
+
+# 4. Scoop
+npm run sync:scoop-bucket    # 然后提交到 Zzy-min/scoop-qling
+
+# 5. WinGet
+npm run sync:winget-sha      # 然后向 microsoft/winget-pkgs 提 manifest PR
+```
+
+最后回填 `README.md`、`README.en.md`、`docs/install.md` 的渠道表，并把上表的 ⛔ 全部改为 ✅。
+
 
 ## 保留边界
 
