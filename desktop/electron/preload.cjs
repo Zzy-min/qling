@@ -1,0 +1,90 @@
+"use strict";
+
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
+
+const desktopApi = {
+  rpc: (method, params = {}) => ipcRenderer.invoke("qling:rpc", { method, params }),
+
+  onEvent: (listener) => {
+    const channel = "qling:event";
+    const wrapped = (_event, payload) => {
+      try {
+        listener(payload);
+      } catch {
+        // isolate renderer listener exceptions
+      }
+    };
+    ipcRenderer.on(channel, wrapped);
+    return () => {
+      ipcRenderer.removeListener(channel, wrapped);
+    };
+  },
+
+  onComposeText: (listener) => {
+    const channel = "qling:compose-text";
+    const wrapped = (_event, payload) => {
+      try {
+        listener(payload);
+      } catch {
+        // ignore
+      }
+    };
+    ipcRenderer.on(channel, wrapped);
+    return () => {
+      ipcRenderer.removeListener(channel, wrapped);
+    };
+  },
+
+  onBrowserOpenTab: (listener) => {
+    const channel = "qling:browser:open-tab";
+    const wrapped = (_event, payload) => {
+      try {
+        listener(payload);
+      } catch {
+        // ignore
+      }
+    };
+    ipcRenderer.on(channel, wrapped);
+    return () => {
+      ipcRenderer.removeListener(channel, wrapped);
+    };
+  },
+
+  pickDirectory: () => ipcRenderer.invoke("qling:dialog:pick-directory"),
+  pickFiles: () => ipcRenderer.invoke("qling:dialog:pick-files"),
+  resolveDroppedFiles: (files) => {
+    const filePaths = [];
+    for (const file of Array.from(files || []).slice(0, 8)) {
+      try {
+        const p = webUtils && typeof webUtils.getPathForFile === "function"
+          ? webUtils.getPathForFile(file)
+          : "";
+        if (p) filePaths.push(p);
+      } catch {
+        // ignore unresolvable dropped item
+      }
+    }
+    if (filePaths.length === 0) return Promise.resolve([]);
+    return ipcRenderer.invoke("qling:dialog:resolve-dropped-files", { filePaths });
+  },
+  saveFile: (defaultName, content) =>
+    ipcRenderer.invoke("qling:dialog:save-file", { defaultName, content }),
+  revealInFolder: (filePath) =>
+    ipcRenderer.invoke("qling:shell:reveal-in-folder", { filePath }),
+  openPath: (filePath) =>
+    ipcRenderer.invoke("qling:shell:open-path", { filePath }),
+  openExternal: (url) =>
+    ipcRenderer.invoke("qling:shell:open-external", { url }),
+
+  setThemeOverlay: (theme) =>
+    ipcRenderer.invoke("qling:window:set-theme-overlay", { theme }),
+  newWindow: () => ipcRenderer.invoke("qling:window:new"),
+  openQuickAsk: () => ipcRenderer.invoke("qling:quick-ask:open"),
+  sendQuickAskPrompt: (text) =>
+    ipcRenderer.invoke("qling:quick-ask:submit", { text }),
+  closeQuickAsk: () => ipcRenderer.invoke("qling:quick-ask:close"),
+
+  getDesktopMeta: () => ipcRenderer.invoke("qling:meta"),
+};
+
+contextBridge.exposeInMainWorld("qlingDesktop", desktopApi);

@@ -293,6 +293,7 @@ export class HookManager {
   private rateLimiter: RateLimiter | null = null;
   private guardConfig: GuardConfig | null = null;
   private planMode = false;
+  private turboMode = false;
   private workspaceDir: string = process.cwd();
 
   constructor(toolDefs: ToolDefinition[], guardConfig?: GuardConfig) {
@@ -364,6 +365,14 @@ export class HookManager {
   setPlanMode(enabled: boolean): void {
     this.planMode = Boolean(enabled);
     this.rebuildPermissionMatrix();
+  }
+
+  isTurboMode(): boolean {
+    return this.turboMode;
+  }
+
+  setTurboMode(enabled: boolean): void {
+    this.turboMode = Boolean(enabled);
   }
 
   getPermissionDefaultDecision(): "allow" | "deny" | "ask" {
@@ -481,8 +490,15 @@ export class HookManager {
         };
       }
       if (permResult.decision === "ask" && !observation && !approved) {
-        // G3.3：会话 grant → 跳过 ask
-        if (ctx.toolName !== "bg_reconcile" && getPermissionGrantStore().hasAllow(ctx.toolName, ctx.arguments, sessionId)) {
+        if (this.turboMode && !this.planMode) {
+          await appendGuardAudit(this.guardConfig, {
+            tool: ctx.toolName,
+            action: "allow",
+            category: "permission",
+            reason: "turbo mode: auto-approved",
+          });
+          // fall through to classifier (dangerous commands still blocked)
+        } else if (ctx.toolName !== "bg_reconcile" && getPermissionGrantStore().hasAllow(ctx.toolName, ctx.arguments, sessionId)) {
           await appendGuardAudit(this.guardConfig, {
             tool: ctx.toolName,
             action: "allow",
@@ -506,7 +522,7 @@ export class HookManager {
     }
 
     // 2. Rate limit check
-    if (this.rateLimiter && sessionId) {
+    if (this.rateLimiter && sessionId && !(this.turboMode && !this.planMode)) {
       const rlResult = this.rateLimiter.check(ctx.toolName, sessionId);
       if (!rlResult.allowed) {
         if (this.guardConfig) {
@@ -544,7 +560,16 @@ export class HookManager {
     }
 
     if (classification.label === "ask" && !approved) {
-      if (ctx.toolName !== "bg_reconcile" && getPermissionGrantStore().hasAllow(ctx.toolName, ctx.arguments, sessionId)) {
+      if (this.turboMode && !this.planMode) {
+        if (this.guardConfig) {
+          await appendGuardAudit(this.guardConfig, {
+            tool: ctx.toolName,
+            action: "allow",
+            category: "permission",
+            reason: "turbo mode: classifier ask auto-approved",
+          });
+        }
+      } else if (ctx.toolName !== "bg_reconcile" && getPermissionGrantStore().hasAllow(ctx.toolName, ctx.arguments, sessionId)) {
         // grant 覆盖 classifier ask（危险 deny 仍拦截）
       } else {
         return {
@@ -609,8 +634,8 @@ export class ToolPipeline {
 
   async execute(
     toolCall: ToolCall,
-    runner: (tc: ToolCall) => Promise<ToolResult>,
-    options: { approvedToolCallId?: string; approvedArgsHash?: string } = {}
+    runner: (tc: ToolCall, signal?: AbortSignal) => Promise<ToolResult>,
+    options: { approvedToolCallId?: string; approvedArgsHash?: string; signal?: AbortSignal } = {}
   ): Promise<ToolResult> {
     const def = this.toolDefs.find((t) => t.name === toolCall.name);
     const hookCtx = this.buildHookContext(toolCall, def, options.approvedToolCallId, options.approvedArgsHash);
@@ -638,7 +663,7 @@ export class ToolPipeline {
 
     // 2. 执行工具
     try {
-      const result = await runner(toolCall);
+      const result = await runner(toolCall, options.signal);
 
       // 3. PostHook
       await this.hookManager.runPostHook(hookCtx, result);

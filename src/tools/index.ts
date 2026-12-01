@@ -9,6 +9,7 @@ import { runRead, readTool } from "./read.js";
 import { runWrite, writeTool } from "./write.js";
 import { runTodo, todoTool } from "./todo.js";
 import { runSkill, skillTool } from "./skill.js";
+import { runSkillManage, skillManageTool } from "./skill-manage.js";
 import { runSearch, searchTool } from "./search.js";
 import { runPlanner, plannerTool } from "./planner.js";
 import { runUrlFetch, urlFetchTool } from "./url-fetch.js";
@@ -17,6 +18,8 @@ import {
   deepseekSearchTool,
   runDeepseekFetch,
   runDeepseekSearch,
+  webFetchTool,
+  webSearchTool,
 } from "./deepseek-web.js";
 import { runSubtask, subtaskTool } from "./subtask.js";
 import { runVisionAnalyze, visionAnalyzeTool } from "./vision-analyze.js";
@@ -63,7 +66,8 @@ import { runBoundedToolBatch } from "./scheduler.js";
 import { runVerify, verifyTool } from "./verify.js";
 import { computerUseTool } from "../computer-use/schema.js";
 import { ComputerUseController } from "../computer-use/controller.js";
-import { CuaMcpDriver } from "../computer-use/driver.js";
+import type { ComputerUseTelemetrySink } from "../computer-use/telemetry.js";
+import { CuaMcpDriver, resolveDefaultCuaDriverPath } from "../computer-use/driver.js";
 import { getRuntimeExecutionIdentity, getRuntimeRootsFromEnv } from "../runtime-paths.js";
 
 export const toolSearchTool: ToolDefinition = {
@@ -90,11 +94,14 @@ export {
   writeTool,
   todoTool,
   skillTool,
+  skillManageTool,
   searchTool,
   plannerTool,
   urlFetchTool,
   deepseekSearchTool,
   deepseekFetchTool,
+  webSearchTool,
+  webFetchTool,
   subtaskTool,
   visionAnalyzeTool,
   browserFetchTool,
@@ -124,11 +131,14 @@ export const ALL_TOOLS: ToolDefinition[] = [
   writeTool,
   todoTool,
   skillTool,
+  skillManageTool,
   searchTool,
   plannerTool,
   urlFetchTool,
   deepseekSearchTool,
   deepseekFetchTool,
+  webSearchTool,
+  webFetchTool,
   subtaskTool,
   visionAnalyzeTool,
   browserFetchTool,
@@ -169,7 +179,10 @@ export function buildToolRegistry(options: ToolRegistryBuildOptions = {}): ToolD
   return Array.from(byName.values());
 }
 
-type ToolHandler = (args: Record<string, unknown>) => Promise<ToolResult>;
+type ToolHandler = (
+  args: Record<string, unknown>,
+  context?: { signal?: AbortSignal }
+) => Promise<ToolResult>;
 
 const handlers: Record<string, ToolHandler> = {
   bash: runBash as ToolHandler,
@@ -177,11 +190,14 @@ const handlers: Record<string, ToolHandler> = {
   write: runWrite as ToolHandler,
   todo: runTodo as ToolHandler,
   skill: runSkill as ToolHandler,
+  skill_manage: runSkillManage as ToolHandler,
   search: runSearch as ToolHandler,
   planner: runPlanner as ToolHandler,
   url_fetch: runUrlFetch as ToolHandler,
   deepseek_search: runDeepseekSearch as ToolHandler,
   deepseek_fetch: runDeepseekFetch as ToolHandler,
+  web_search: runDeepseekSearch as ToolHandler,
+  web_fetch: ((args: Record<string, unknown>) => runDeepseekFetch(args as any)) as ToolHandler,
   subtask: runSubtask as ToolHandler,
   vision_analyze: runVisionAnalyze as ToolHandler,
   browser_fetch: runBrowserFetch as ToolHandler,
@@ -203,31 +219,45 @@ const handlers: Record<string, ToolHandler> = {
   verify: runVerify as unknown as ToolHandler,
 };
 
-export type ToolDispatcher = ((toolCall: ToolCall) => Promise<ToolResult>) & { close?: () => Promise<void> };
+export type ToolDispatcher = ((toolCall: ToolCall, signal?: AbortSignal) => Promise<ToolResult>) & {
+  close?: () => Promise<void>;
+};
 
 export interface ToolDispatcherOptions {
   mcpRegistry?: MCPRegistry | null | (() => MCPRegistry | null);
   allowedNames?: ReadonlySet<string>;
   computerUse?: Pick<ComputerUseController, "execute" | "close">;
   computerUseConfig?: { enabled: boolean; driverPath: string; stateDir: string };
+  computerUseTelemetry?: ComputerUseTelemetrySink;
   signal?: () => AbortSignal | undefined;
+}
+
+function mergeAbortSignals(a?: AbortSignal, b?: AbortSignal): AbortSignal | undefined {
+  if (!a) return b;
+  if (!b || a === b) return a;
+  if (typeof AbortSignal.any === "function") {
+    return AbortSignal.any([a, b]);
+  }
+  return a;
 }
 
 export function createToolDispatcher(options: ToolDispatcherOptions = {}): ToolDispatcher {
   const config = options.computerUseConfig ?? {
     enabled: /^(1|true|yes|on)$/i.test(process.env.QLING_FEATURES_COMPUTER_USE ?? ""),
-    driverPath: process.env.QLING_COMPUTER_USE_DRIVER_PATH ?? "",
+    driverPath: process.env.QLING_COMPUTER_USE_DRIVER_PATH || resolveDefaultCuaDriverPath() || "",
     stateDir: getRuntimeRootsFromEnv().fileStateDir,
   };
   const computerUse = options.computerUse ?? new ComputerUseController({
     enabled: config.enabled, stateDir: config.stateDir,
     driver: new CuaMcpDriver({ command: config.driverPath }),
+    telemetry: options.computerUseTelemetry,
     identity: () => { const owner = getRuntimeExecutionIdentity(); return `${owner.sessionId ?? "local"}:${owner.runId ?? "local"}`; },
   });
   const resolveRegistry = () => typeof options.mcpRegistry === "function"
     ? options.mcpRegistry()
     : options.mcpRegistry ?? null;
-  const dispatch: ToolDispatcher = async (toolCall: ToolCall): Promise<ToolResult> => {
+  const dispatch: ToolDispatcher = async (toolCall: ToolCall, callSignal?: AbortSignal): Promise<ToolResult> => {
+    const effectiveSignal = mergeAbortSignals(callSignal, options.signal?.());
     if (options.allowedNames && !options.allowedNames.has(toolCall.name)) {
       return {
         ...toolError("TOOL_NOT_ALLOWED", `tool '${toolCall.name}' is not allowed in this session`, {
@@ -238,7 +268,7 @@ export function createToolDispatcher(options: ToolDispatcherOptions = {}): ToolD
       };
     }
     if (toolCall.name === "computer_use") {
-      return { ...await computerUse.execute(toolCall.arguments, options.signal?.()), tool_call_id: toolCall.id };
+      return { ...await computerUse.execute(toolCall.arguments, effectiveSignal), tool_call_id: toolCall.id };
     }
     const registry = resolveRegistry();
     // MCP tool routing is bound to this dispatcher instance.
@@ -246,7 +276,7 @@ export function createToolDispatcher(options: ToolDispatcherOptions = {}): ToolD
       const parsed = parseMCPToolName(toolCall.name);
       if (parsed) {
         try {
-          const result = await registry.callTool(parsed.serverName, parsed.toolName, toolCall.arguments, options.signal?.());
+          const result = await registry.callTool(parsed.serverName, parsed.toolName, toolCall.arguments, effectiveSignal);
           return { ...result, tool_call_id: toolCall.id };
         } catch (err: unknown) {
           const message = err instanceof Error ? err.message : String(err);
@@ -287,7 +317,9 @@ export function createToolDispatcher(options: ToolDispatcherOptions = {}): ToolD
       return { ...toolError("TOOL_NOT_FOUND", `unknown tool '${toolCall.name}'`), tool_call_id: toolCall.id };
     }
     try {
-      const result = await handler(toolCall.arguments);
+      // Root selection is host-owned. Built-ins resolve their workspace from RuntimeServices' scope.
+      const { workspaceDir: _workspace, __qling_workspace_dir: _internalWorkspace, ...args } = toolCall.arguments;
+      const result = await handler(args, effectiveSignal ? { signal: effectiveSignal } : undefined);
       return {
         ...result,
         tool_call_id: toolCall.id,
@@ -310,8 +342,8 @@ export function createToolDispatcher(options: ToolDispatcherOptions = {}): ToolD
 
 const defaultDispatcher = createToolDispatcher();
 
-export async function dispatch(toolCall: ToolCall): Promise<ToolResult> {
-  return defaultDispatcher(toolCall);
+export async function dispatch(toolCall: ToolCall, signal?: AbortSignal): Promise<ToolResult> {
+  return defaultDispatcher(toolCall, signal);
 }
 
 export async function dispatchAll(toolCalls: ToolCall[]): Promise<ToolResult[]> {

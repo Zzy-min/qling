@@ -1,5 +1,25 @@
 # Changelog
 
+## v1.5.0 (2026-11-29)
+
+- **Qling Desktop 原生桌面工作台（Electron + React）**：
+  - **Codex 风格左右双侧边栏**：左侧按项目目录折叠分组线程、置顶、按需搜索与多维筛选、底部固定设置入口；右侧胶囊 Chrome 栏 + 可折叠代码变更 Diff 审查手风琴（双列行号与语法着色）+ 垂直导轨时间线 + 可视化上下文用量条。
+  - **侧边栏内置文档阅读器**：支持应用内原生预览 Markdown / PDF / DOCX / PPTX / XLSX / CSV / JSON / 图片 / 代码，支持 PDF 按页渲染、目录大纲及对话产出文件一键在侧边栏打开。
+  - **侧边栏内置网页浏览器与直接搜索**：支持 `Ctrl+Shift+B` 呼出多标签隔离 `<webview>` 浏览器、关键词直搜、前进/后退/刷新与将当前网页摘要或链接引用到对话上下文。
+- **Computer Use v3 与豆包式后台实时可视化执行**：
+  - 动作内联 `auto_capture`、多步后台 `batch` 宏执行、非抢焦窗口恢复（`restore_window`）及 `vision_analyze` 快速定位模式，大幅提升操作速度与命中率。
+  - 新增不干扰前台鼠标操控的后台实时可视化画中画（Mini PiP）与全幅画布，支持虚拟 AI 光标、点击涟漪与拖拽轨迹实时回显。
+- **长难任务结果判定 v3 与效率守卫 v2**：
+  - 按任务域（`coding` / `computer_use` / `research` / `document`）分域评估进展与完工证据，新增 OOXML（PPTX/DOCX/XLSX）/ PDF / 图片产物结构完整性校验。
+  - 消除文档/PPT 任务误触发宿主项目测试导致的假阴性，以及 GUI 输入全败场景的假阳性；重构效率守卫策略，避免已有阶段性实质进展的长任务被过早截断。
+- **Agent 模式自动记忆与 Turbo 模式**：
+  - 支持 `agent` / `plan` / `auto` / `turbo` 模式自动持久化记忆，重启后保持上次工作模式。
+- **智能模型选择器与凭据感知路由 (对标 Codex Router)**：解耦 `/model` 独立命令模块，支持 TUI 多层级分类（国内推荐/国际主流/本地离线/托管账号）、就绪徽标（★当前/✓已就绪/⚡免Key/🔒账号/○需配Key）、按厂商折叠与实时键入过滤别名（如 `ds`、`qwen`、`kimi`、`claude`、`gpt`、`glm`、`grok` 等）。
+- **全厂商最新模型目录全面现代化**：完整支持并纳管 Qwen 3.8/3.7 系列、Claude 5.x 全系列、Gemini 4/3.8 系列、GLM 5.x 系列、Kimi k3.x 系列、GPT-6 系列等最新旗舰，支持 1M/2M 上下文感知；修复已知模型与亲和性目录的底层聚合屏蔽缺陷。
+- **Mistral AI & Vibe Code 专项支持**：新增对 Mistral Vibe API 密钥与每月 $150 专属额度池的原生支持，内置 `mistral-vibe-cli-latest`、`codestral-latest`、`deepseek-v4-1-flash-1017` 等模型。
+- **Grok 账号代理通信链路修复**：自动注入 xAI CLI 专用代理所需的版本号与请求头规范，解决账号会话登录后的 HTTP 426 Upgrade Required 拦截问题。
+- **文档与配置升级**：更新 README 环境变量矩阵与模型选择器交互全景指南，更新项目介绍与语义版本。
+
 ## v1.4.1 (2026-11-05)
 
 - 修复 Linux 上不存在的 `Agents.md` 候选屏蔽实际 `AGENTS.md` 的问题；按文件身份去重，兼容大小写别名、符号链接和硬链接。

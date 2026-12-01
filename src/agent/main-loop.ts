@@ -20,7 +20,15 @@ import type { ContextCompactor } from "../context-compactor.js";
 import type { VerificationAgent } from "../pipeline/verification.js";
 import type { ExecutionEventBus } from "../execution/event-bus.js";
 import type { RecoveryController } from "../execution/recovery-controller.js";
-import type { FailureClassification, RecoveryState, RunOutcome } from "../execution/types.js";
+import type {
+  DecisionRecord,
+  ExecutionStrategyTier,
+  FailureCategory,
+  FailureClassification,
+  RecoveryState,
+  RunOutcome,
+  TaskCompletionStatus,
+} from "../execution/types.js";
 import { classifyFailure } from "../execution/failure-classifier.js";
 import { formatModelCallFailure, isModelRetryTerminal } from "../providers/model-retry.js";
 import {
@@ -29,20 +37,35 @@ import {
   prepareToolCalls,
   type ReflectionDecision,
 } from "./tool-orchestrator.js";
-import { runWriteToolVerification } from "../execution/verification-loop.js";
+import { requiresProjectVerificationForPaths, runWriteToolVerification } from "../execution/verification-loop.js";
 import type { LlmChatResponse } from "../providers/llm-client.js";
 import { assertSessionLeaseToken } from "../runtime/session-lease.js";
 import { findLastUserMessageContent } from "./system-prompt.js";
 import type { UsageLedger } from "../usage-ledger.js";
 import type { RunCheckpoint, RunCheckpointStore } from "../runtime/run-checkpoint.js";
 import type { ToolDispatcher } from "../tools/index.js";
-import { RunEfficiencyGuard } from "./run-efficiency.js";
+import { RunEfficiencyGuard, type EfficiencySignal, type RunEfficiencyOptions } from "./run-efficiency.js";
 import type { ProgressState } from "./run-efficiency.js";
 import type { ProjectProfile } from "../runtime/project-profile.js";
-import { upsertSyntheticMessage } from "./synthetic-messages.js";
+import { removeSyntheticMessage, upsertSyntheticMessage } from "./synthetic-messages.js";
 import { repairHistory } from "../context-history-repair.js";
+import { supersedeStaleObservations } from "../context-tool-hygiene.js";
+import { buildFactLedger, unresolvedVerifications } from "../context-compactor.js";
 import { resolveCostBudgetSignal } from "../cost-budget.js";
 import { stopHookMaxContinuations } from "../hooks/json-hooks.js";
+import {
+  assessTaskComplexity,
+  analyzeStallAndStrategyShift,
+  DecisionLedger,
+} from "./decision-engine.js";
+import {
+  classifyTaskDomain,
+  evaluateTaskResult,
+  hasHonestPartialOrBlockedReport,
+  type ToolExecutionEvidenceItem,
+} from "../session/outcome-evidence.js";
+import { formatTaskPlanMarkdown, isPlanRelevantToPrompt, loadWorkspaceTaskPlan } from "../plan/task-plan.js";
+import { loadWorkspaceTodoState } from "../tools/todo.js";
 
 export interface TurnTelemetry {
   turn: number;
@@ -63,9 +86,13 @@ export interface TokenCounters {
  */
 export function isEmptyAssistantTurn(
   content: string | null | undefined,
-  toolCalls: RawToolCall[] | null | undefined
+  toolCalls: RawToolCall[] | null | undefined,
+  reasoningContent?: string | null | undefined,
 ): boolean {
-  return !String(content ?? "").trim() && (!toolCalls || toolCalls.length === 0);
+  const hasContent = Boolean(String(content ?? "").trim());
+  const hasReasoning = Boolean(String(reasoningContent ?? "").trim());
+  const hasTools = Boolean(toolCalls && toolCalls.length > 0);
+  return !hasContent && !hasReasoning && !hasTools;
 }
 
 export function applyProviderUsage(
@@ -173,6 +200,12 @@ export function distillSuccessfulBashPractices(
   if (successfulCmds.length === 0) return;
 
   const lastUserMsg = findLastUserMessageContent(messages);
+  if (
+    /\bcomputer[\s_-]*use\b/i.test(lastUserMsg) ||
+    preparedCalls.some((p) => p.call.name === "computer_use")
+  ) {
+    return;
+  }
   const files = preparedCalls
     .map((p) => {
       const args = p.call.arguments as { path?: string; file?: string };
@@ -196,6 +229,8 @@ export interface InnerLoopHost {
   iterationBudget?: { modelTurns: number; checkpointedTurns?: number; initialToolCalls?: number };
   /** Explicit user cancellation, not an operator pause's AbortSignal. */
   isCanceled?: () => boolean;
+  /** Optional AbortSignal forwarded to tool execution for immediate cancellation. */
+  signal?: AbortSignal;
   toolRepeatLimit: number;
   parseRetries: number;
   verificationCommand: string | null;
@@ -227,8 +262,13 @@ export interface InnerLoopHost {
   recordRuntimeTool?: import("../agent/tool-orchestrator.js").ToolOrchestratorDeps["recordRuntimeTool"];
   checkpointStore?: RunCheckpointStore;
   initialProgressState?: ProgressState;
+  /** Optional guard tuning for hosts that own their own iteration bounds (SDK/tests). */
+  efficiencyOptions?: Partial<RunEfficiencyOptions>;
   deterministicVerificationAvailable?: boolean;
   requireWorkspaceMutation?: boolean;
+  /** Hosts that own their own completion policy can turn the result evaluator off. */
+  enforceResultEvaluation?: boolean;
+  allowReasoningFallback?: boolean;
   projectProfile?: ProjectProfile;
 
   buildSystemPrompt: () => Promise<string>;
@@ -386,13 +426,38 @@ async function resolveStopHookGate(
  * Mutates host.messages / counters / turnCount in place.
  */
 export type InnerLoopOutcome =
-  | { status: "succeeded"; text: string }
-  | { status: "paused"; text: string }
-  | { status: "exhausted"; text: string; iterations: number };
+  | {
+      status: "succeeded";
+      text: string;
+      completionStatus?: TaskCompletionStatus;
+      strategyTier?: ExecutionStrategyTier;
+      decisionLedger?: DecisionRecord[];
+      verificationEvidence?: string[];
+    }
+  | {
+      status: "paused";
+      text: string;
+      completionStatus?: TaskCompletionStatus;
+      strategyTier?: ExecutionStrategyTier;
+      decisionLedger?: DecisionRecord[];
+      /** 本次暂停是模型诚实报告的阻塞，而不是被判定器驳回。 */
+      honestBlocked?: boolean;
+      evidenceTier?: string;
+    }
+  | {
+      status: "exhausted";
+      text: string;
+      iterations: number;
+      completionStatus?: TaskCompletionStatus;
+      strategyTier?: ExecutionStrategyTier;
+      decisionLedger?: DecisionRecord[];
+    };
 
 export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerLoopOutcome> {
   const toolSignatureCounts = new Map<string, number>();
-  const efficiency = new RunEfficiencyGuard({ initialState: host.initialProgressState });
+  let stateEpoch = 0;
+  const recentAttemptedTools: string[] = [];
+  const efficiency = new RunEfficiencyGuard({ initialState: host.initialProgressState, ...host.efficiencyOptions });
   let autoCompactSuppressed = false;
   let compactionBudgetNotified = false;
   const checkpointStateDir = host.checkpointStateDir ?? host.fileStateDir;
@@ -404,6 +469,49 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
     : null;
   if (host.checkpointSession && !checkpointScheduler) noteMidTurnCheckpointSkipped(checkpointStateDir);
   let stopContinuations = 0;
+  let selfCheckNudgesUsed = 0;
+  const maxSelfCheckNudges = 1;
+  let verificationGateNudgesUsed = 0;
+  let lastVerificationGateMutationId: string | null = null;
+  const maxVerificationGateNudges = 2;
+  const toolEvidenceItems: ToolExecutionEvidenceItem[] = [];
+  const initialTaskPrompt = findLastUserMessageContent(host.messages);
+  const initialPlan = host.workspaceDir ? await loadWorkspaceTaskPlan(host.workspaceDir) : null;
+  const initialPlanRelevant = Boolean(
+    initialPlan && isPlanRelevantToPrompt(initialPlan, initialTaskPrompt)
+  );
+  const complexityProfile = assessTaskComplexity(initialTaskPrompt, {
+    availableTools: host.tools.map((t) => t.name),
+    hasActivePlan: initialPlanRelevant,
+    sessionTurnCount: host.turnCount,
+    requireWorkspaceMutation: host.requireWorkspaceMutation,
+  });
+  const decisionLedger = new DecisionLedger({
+    goal: initialTaskPrompt,
+    strategyTier: complexityProfile.strategyTier,
+  });
+  decisionLedger.recordDecision({
+    turn: host.turnCount,
+    stage: "understand",
+    selectedAction: `评估任务复杂度并路由策略 (${complexityProfile.strategyTier})`,
+    rationaleSummary: complexityProfile.rationale,
+    expectedOutcome: `按 [${complexityProfile.recommendedStages.join(" -> ")}] 推进任务`,
+    actualOutcome: `初始化策略=${complexityProfile.strategyTier}`,
+    verificationStatus: "unverified",
+    nextStep: "continue",
+  });
+  if (complexityProfile.conflictingConstraints.length > 0) {
+    decisionLedger.recordDecision({
+      turn: host.turnCount,
+      stage: "analyze",
+      selectedAction: "检测到冲突指令约束，优先遵循安全与只读边界",
+      rationaleSummary: complexityProfile.conflictingConstraints.join("；"),
+      expectedOutcome: "拒绝越权副作用操作并向用户明确说明冲突约束",
+      actualOutcome: `冲突约束数=${complexityProfile.conflictingConstraints.length}`,
+      verificationStatus: "unverified",
+      nextStep: "request_user_input",
+    });
+  }
   const continuous = host.iterationPolicy === "continuous";
   const windowSize = Number.isFinite(host.maxIterations) && host.maxIterations >= 1
     ? Math.floor(host.maxIterations) : 50;
@@ -444,6 +552,9 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
       return {
         status: "paused",
         text: `模型轮次预算暂停：已完成 ${budget.modelTurns} 次模型响应、${host.toolCallTotal - budget.initialToolCalls} 次工具调用。任务未被标记失败；可用 /recover retry 续接下一执行窗口。`,
+        completionStatus: "incomplete",
+        strategyTier: decisionLedger.getStrategyTier(),
+        decisionLedger: decisionLedger.getRecords(),
       };
     }
     if (continuous && budget.modelTurns > 0 && budget.modelTurns % windowSize === 0 && budget.checkpointedTurns !== budget.modelTurns) {
@@ -473,6 +584,40 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
         "run-side-effects-v1"
       );
     }
+    const activeWorkspacePlan = host.workspaceDir
+      ? await loadWorkspaceTaskPlan(host.workspaceDir)
+      : null;
+    const isPlanRelevant = Boolean(
+      activeWorkspacePlan &&
+        isPlanRelevantToPrompt(activeWorkspacePlan, initialTaskPrompt || lastUserMsg, {
+          sessionId: host.sessionId,
+        })
+    );
+    if (activeWorkspacePlan && isPlanRelevant) {
+      upsertSyntheticMessage(
+        host.messages,
+        "plan_state",
+        `<plan_state>\n${formatTaskPlanMarkdown(activeWorkspacePlan)}\n</plan_state>`,
+        "workspace-plan-state-v1",
+      );
+    } else {
+      removeSyntheticMessage(host.messages, "plan_state");
+    }
+
+    if (
+      decisionLedger.getRecords().length > 1 &&
+      (decisionLedger.getStrategyTier() !== "fast_path" || complexityProfile.conflictingConstraints.length > 0)
+    ) {
+      const ledgerBlock = decisionLedger.formatDecisionLedgerBlock(4);
+      if (ledgerBlock) {
+        upsertSyntheticMessage(
+          host.messages,
+          "decision_ledger",
+          ledgerBlock,
+          "decision-ledger-v1",
+        );
+      }
+    }
 
     // 默认自动压缩：上下文估计超阈值时摘要旧消息并保留最近轮
     {
@@ -486,10 +631,13 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
         const beforeCount = host.messages.length;
         efficiency.recordCompaction(host.turnCount);
         console.error("\n📦 上下文压缩中...（" + beforeCount + " 条消息）");
-        const compacted = await host.compactor.compactDetailed(
-          host.messages,
-          autoCfg.recentKeep
-        );
+        // 保留窗口按 token 预算反推（而不是固定 6 条），避免工具密集的 6 条消息
+        // 压缩后仍超阈值、下一轮立刻再压缩的抖动。QLING_COMPACT_RECENT_KEEP
+        // 显式设置时仍以用户配置为准。
+        const compacted =
+          process.env.QLING_COMPACT_RECENT_KEEP !== undefined && process.env.QLING_COMPACT_RECENT_KEEP !== ""
+            ? await host.compactor.compactDetailed(host.messages, autoCfg.recentKeep)
+            : await host.compactor.compactToBudget(host.messages);
         if (compacted.status === "failed") {
           autoCompactSuppressed = true;
           console.error("📦 压缩失败，保留原上下文并抑制本轮重试: " + compacted.reason);
@@ -504,15 +652,45 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
           });
           host.emit("compaction_failed", { reason: compacted.reason, auto: true });
         } else if (compacted.status === "compacted") {
-          host.messages.splice(0, host.messages.length, ...compacted.messages);
-          host.compactionCount++;
-          const afterCount = host.messages.length;
-          console.error("📦 压缩完成 → " + afterCount + " 条消息\n");
-          host.emit("context_compacted", {
-            beforeCount,
-            afterCount,
-            auto: true,
-          });
+          const compactMetrics = compacted as {
+            beforeTokens?: number;
+            afterTokens?: number;
+            recentKeep?: number;
+          };
+          const beforeTokens = compactMetrics.beforeTokens;
+          const afterTokens = compactMetrics.afterTokens;
+          // 净收益门禁：历史很短时摘要的固定开销可能比被替换的内容还长，
+          // 压缩反而涨 token（实测 5 条消息 8610 → 8654.25）。负收益结果不应用。
+          const negativeGain =
+            typeof beforeTokens === "number" &&
+            typeof afterTokens === "number" &&
+            !host.compactor.shouldApplyCompaction(beforeTokens, afterTokens);
+          if (negativeGain) {
+            autoCompactSuppressed = true;
+            console.error(
+              "📦 压缩净收益为负（" + beforeTokens + " → " + afterTokens + " tokens），已跳过以节省开销。\n"
+            );
+            host.emit("compaction_suppressed", { reason: "negative_gain", auto: true });
+          } else {
+            host.messages.splice(0, host.messages.length, ...compacted.messages);
+            host.compactionCount++;
+            const afterCount = host.messages.length;
+            const tokenNote =
+              typeof beforeTokens === "number" && typeof afterTokens === "number"
+                ? `（${beforeTokens} → ${afterTokens} tokens）`
+                : "";
+            console.error("📦 压缩完成 → " + afterCount + " 条消息" + tokenNote + "\n");
+            host.emit("context_compacted", {
+              beforeCount,
+              afterCount,
+              auto: true,
+              ...(typeof beforeTokens === "number" ? { beforeTokens } : {}),
+              ...(typeof afterTokens === "number" ? { afterTokens } : {}),
+              ...(typeof compactMetrics.recentKeep === "number"
+                ? { recentKeep: compactMetrics.recentKeep }
+                : {}),
+            });
+          }
         }
       } else if (needsCompaction && !compactionBudgetNotified) {
         compactionBudgetNotified = true;
@@ -545,6 +723,18 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
       }
     }
 
+    // 过期观察折叠：同一文件/同一查询被反复读取时，只有最后一次的内容可信。
+    // 保留全部旧内容会让模型在两份互相矛盾的快照之间"猜"，这是典型的幻觉来源。
+    if (process.env.QLING_OBSERVATION_SUPERSEDE !== "0") {
+      const superseded = supersedeStaleObservations(host.messages);
+      if (superseded.changed) {
+        host.emit("observation_supersede", {
+          duplicates: superseded.duplicates,
+          superseded: superseded.superseded,
+        });
+      }
+    }
+
     if (process.env.QLING_FEATURES_WORKFLOW_RUNTIME === "true") {
       await host.workflowRuntime.updateContext(host.messages);
     }
@@ -569,10 +759,15 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
 
     const response = await host.chat(systemPrompt);
     budget.modelTurns++;
-    const { content, tool_calls, usage, reasoning_content } = response;
+    let { content, tool_calls, usage, reasoning_content } = response;
+    const visibleFallback = host.allowReasoningFallback === false ? undefined : reasoning_content;
+    // 如果主回答为空但有深度推理内容（如 DeepSeek-R1 / 思考模型），且无工具调用，回退为推理正文避免误判为空响应
+    if (!content?.trim() && visibleFallback?.trim() && (!tool_calls || tool_calls.length === 0)) {
+      content = visibleFallback.trim();
+    }
     host.counters = applyProviderUsage(host.counters, usage, host.usageLedger);
     // 空响应不写入 assistant 历史，避免回放时出现连续空白消息
-    const emptyAssistantTurn = isEmptyAssistantTurn(content, tool_calls);
+    const emptyAssistantTurn = isEmptyAssistantTurn(content, tool_calls, visibleFallback);
     if (!emptyAssistantTurn) {
       host.messages.push({ role: "assistant", content, tool_calls,
         ...(reasoning_content !== undefined ? { reasoning_content } : {}),
@@ -607,17 +802,63 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
         host.executionEventBus.completeAttempt(runId, "recovering");
         continue;
       }
-      if (progressState.activeMutationId && progressState.latestVerificationVerdict !== "pass") {
+      const gateTaskDomain = classifyTaskDomain(
+        initialTaskPrompt || lastUserMsg,
+        toolEvidenceItems.map((item) => item.tool),
+        progressState.activeMutationPaths ?? [],
+      );
+      const needsProjectVerification = Boolean(
+        progressState.activeMutationId &&
+        progressState.latestVerificationVerdict !== "pass" &&
+        requiresProjectVerificationForPaths({
+          verificationCommand: host.verificationCommand,
+          projectProfile: host.projectProfile,
+          requireWorkspaceMutation: host.requireWorkspaceMutation,
+          changedPaths: progressState.activeMutationPaths ?? [],
+          taskDomain: gateTaskDomain,
+        })
+      );
+      if (needsProjectVerification) {
         if (!(host.deterministicVerificationAvailable ?? Boolean(host.verificationCommand))) {
           const text = `验证环境未就绪：修改 ${progressState.activeMutationId} 尚无可用的确定性验证器。请配置 /verify、补充项目测试命令或明确调整交付契约后恢复。`;
           host.recoveryController.pauseActiveRun();
           host.executionEventBus.completeAttempt(runId, "recovering");
           return { status: "paused", text };
         }
+        if (lastVerificationGateMutationId !== progressState.activeMutationId) {
+          lastVerificationGateMutationId = progressState.activeMutationId ?? null;
+          verificationGateNudgesUsed = 0;
+        }
+        if (verificationGateNudgesUsed >= maxVerificationGateNudges) {
+          const text = [
+            `任务已暂停：修改 ${progressState.activeMutationId} 连续 ${verificationGateNudgesUsed + 1} 次尝试收尾但仍未通过项目级确定性验证，已停止自动重试以避免无限循环。`,
+            content?.trim() ? `\n\n${content.trim()}` : "",
+          ].join("");
+          host.recoveryController.pauseActiveRun();
+          host.executionEventBus.completeAttempt(runId, "recovering");
+          return {
+            status: "paused",
+            text,
+            completionStatus: "incomplete",
+            strategyTier: decisionLedger.getStrategyTier(),
+            decisionLedger: decisionLedger.getRecords(),
+          };
+        }
+        verificationGateNudgesUsed++;
+        const registeredCommandIds = (host.projectProfile?.testCommands ?? [])
+          .map((item) => item.id)
+          .filter(Boolean);
+        const commandHint = registeredCommandIds.length > 0
+          ? `（已注册 commandId: ${registeredCommandIds.join(", ")}）`
+          : "";
+        const unresolvedFamilies = progressState.unresolvedVerificationFamilies ?? [];
+        const unresolvedHint = unresolvedFamilies.length > 0
+          ? ` 当前仍有未解决的失败验证族: ${unresolvedFamilies.join(", ")}。`
+          : "";
         upsertSyntheticMessage(
           host.messages,
           "efficiency_recovery",
-          `<efficiency_recovery>修改 ${progressState.activeMutationId} 尚无通过的确定性验证。请调用 verify，或修正当前验证失败；不能直接宣告完成。</efficiency_recovery>`,
+          `<efficiency_recovery>修改 ${progressState.activeMutationId} 尚无通过的确定性验证。${unresolvedHint}请调用 verify${commandHint}，或修正当前验证失败；不能直接宣告完成。</efficiency_recovery>`,
           "verification-required-v3"
         );
         host.executionEventBus.completeAttempt(runId, "recovering");
@@ -649,6 +890,7 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
         host.executionEventBus.completeAttempt(runId, "recovering");
         continue;
       }
+
       let finalText = content ?? "";
       if (stopGate.action === "force") {
         console.error(stopGate.notice);
@@ -662,8 +904,130 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
           text:
             "模型返回空响应：本轮既没有文本，也没有工具调用。已暂停以避免连续空转；" +
             "检查模型/网络后可使用 /recover retry 继续。",
+          completionStatus: "incomplete",
+          strategyTier: decisionLedger.getStrategyTier(),
+          decisionLedger: decisionLedger.getRecords(),
         };
       }
+      const todoState = host.workspaceDir
+        ? loadWorkspaceTodoState(host.workspaceDir)
+        : null;
+      const resultEvaluation = evaluateTaskResult({
+        userPrompt: initialTaskPrompt || lastUserMsg,
+        finalText,
+        workspaceDir: host.workspaceDir,
+        toolExecutions: toolEvidenceItems,
+        activeMutationId: progressState.activeMutationId,
+        latestVerificationVerdict: progressState.latestVerificationVerdict,
+        activePlan: isPlanRelevant ? activeWorkspacePlan : null,
+        todoState,
+        enforce: host.enforceResultEvaluation !== false,
+        // 让自检提示语知道这是第几轮追问：连续追问会升级为"补证据或诚实报告阻塞"的二选一。
+        remediationRounds: selfCheckNudgesUsed,
+        // 台账反哺：把"某条验证命令最后一次是 ✘"这一确定性事实交给判定器，
+        // 防止模型用别的命令的成功掩盖这条命令的失败。
+        // 只在确有未通过验证时传，避免给判定器一个空数组改变既有语义。
+        ...(() => {
+          const unresolved = unresolvedVerifications(buildFactLedger(host.messages));
+          return unresolved.length > 0 ? { unresolvedVerifications: unresolved } : {};
+        })(),
+      });
+      const hasFalsePositiveClaim = resultEvaluation.claimAuditFindings.some(
+        (d) =>
+          d.kind === "unbacked_file_mutation_claim" ||
+          d.kind === "missing_target_file_on_disk" ||
+          d.kind === "empty_target_file_on_disk" ||
+          d.kind === "invalid_file_format_on_disk" ||
+          d.kind === "unbacked_verification_claim",
+      );
+      const hasPrematureStop = resultEvaluation.prematureStop !== null;
+      const hasUnfinishedActivePlan = Boolean(
+        isPlanRelevant &&
+          activeWorkspacePlan &&
+          activeWorkspacePlan.steps.some(
+            (s) => s.status !== "completed" && s.status !== "skipped",
+          ) &&
+          !hasHonestPartialOrBlockedReport(finalText),
+      );
+      const hasUnfinishedTodos = Boolean(
+        todoState &&
+          todoState.pending + todoState.inProgress > 0 &&
+          !hasHonestPartialOrBlockedReport(finalText),
+      );
+      if (
+        (hasFalsePositiveClaim || hasPrematureStop || hasUnfinishedActivePlan || hasUnfinishedTodos ||
+          (!resultEvaluation.allowFinish && resultEvaluation.completionStatus !== "failed" && !hasHonestPartialOrBlockedReport(finalText))) &&
+        resultEvaluation.remediationPrompt &&
+        selfCheckNudgesUsed < maxSelfCheckNudges &&
+        (continuous || i < host.maxIterations - 1)
+      ) {
+        selfCheckNudgesUsed++;
+        decisionLedger.recordDecision({
+          turn: host.turnCount,
+          stage: "verify",
+          selectedAction: "ResultEvaluator 终态自检拦截",
+          rationaleSummary: resultEvaluation.summary,
+          expectedOutcome: "补齐缺失证据或完成剩余计划步骤",
+          actualOutcome: `拦截状态=${resultEvaluation.completionStatus}`,
+          verificationStatus: "fail",
+          nextStep: "verify",
+        });
+        upsertSyntheticMessage(
+          host.messages,
+          "verification_audit",
+          resultEvaluation.remediationPrompt,
+          "pre-final-self-check-v1",
+        );
+        host.executionEventBus.emit({
+          runId,
+          sessionId: host.sessionId,
+          attemptId,
+          type: "result_evaluation_nudge",
+          status: "recovering",
+          stage: "verify",
+          decisionStage: "verify",
+          strategyTier: decisionLedger.getStrategyTier(),
+          completionStatus: resultEvaluation.completionStatus,
+          recoveryAction: "self_check_nudge",
+        });
+        host.emit("result_evaluation_nudge", resultEvaluation);
+        host.executionEventBus.completeAttempt(runId, "recovering");
+        continue;
+      }
+      const effectiveCompletionStatus = resultEvaluation.completionStatus;
+      const finished = resultEvaluation.allowFinish;
+      if (!finished) {
+        const honestDetail = !hasFalsePositiveClaim && hasHonestPartialOrBlockedReport(finalText) ? `\n\n${finalText}` : "";
+        // 诚实阻塞：模型明确说了卡在哪、做了什么，且没有伪造完成声明。
+        // 这种情况不该被贴上"任务未完成"的失败标签——它是用户可读的合法终态，
+        // 需要的是"下一步该做什么"，而不是一句笼统的失败结论。
+        finalText = resultEvaluation.honestBlocked
+          ? `任务受阻 (${effectiveCompletionStatus})，已暂停。\n${resultEvaluation.summary}` +
+            `${honestDetail}\n\n如需继续，请先处理上述阻塞条件（提供凭据 / 安装依赖 / 授予权限等），然后重新发起。`
+          : `任务未完成 (${effectiveCompletionStatus})，已暂停。\n${resultEvaluation.summary}${honestDetail}`;
+        // Persist the adjudicated response, so later turns cannot replay a rejected completion claim as fact.
+        const lastMessage = host.messages[host.messages.length - 1];
+        if (lastMessage?.role === "assistant") lastMessage.content = finalText;
+        host.recoveryController.pauseActiveRun();
+      }
+      decisionLedger.recordDecision({
+        turn: host.turnCount,
+        stage: "finish",
+        selectedAction: "输出最终响应并完成结果判定",
+        rationaleSummary: resultEvaluation.summary,
+        expectedOutcome: "交付经过验证或如实标注状态的最终结果",
+        actualOutcome: `completionStatus=${effectiveCompletionStatus}`,
+        verificationStatus:
+          effectiveCompletionStatus === "completed_verified"
+            ? "pass"
+            : effectiveCompletionStatus === "partially_completed"
+              ? "partial"
+              : effectiveCompletionStatus === "failed" ||
+                  effectiveCompletionStatus === "incomplete"
+                ? "fail"
+                : "unverified",
+        nextStep: finished ? "finish" : "pause",
+      });
       host.knowledgeAdapter.onAssistantMessage(finalText);
       await host.checkAutoDream();
       await host.knowledgeAdapter.onTurnEnd(host.turnCount);
@@ -679,8 +1043,50 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
       );
       host.toolCallTotal = totals.toolCallTotal;
       host.toolFailureTotal = totals.toolFailureTotal;
-      host.executionEventBus.completeAttempt(runId, "succeeded");
-      return { status: "succeeded", text: finalText };
+      host.executionEventBus.emit({
+        runId,
+        sessionId: host.sessionId,
+        attemptId,
+        type: "result_evaluated",
+        status: finished ? "succeeded" : "recovering",
+        stage: "finish",
+        decisionStage: "finish",
+        strategyTier: decisionLedger.getStrategyTier(),
+        completionStatus: effectiveCompletionStatus,
+        // 证据等级：让遥测/UI 能区分"确定性验证过"与"模型自称完成"。
+        ...(resultEvaluation.evidenceTier ? { evidenceTier: resultEvaluation.evidenceTier } : {}),
+        ...(resultEvaluation.honestBlocked ? { honestBlocked: true } : {}),
+      });
+      host.executionEventBus.completeAttempt(runId, finished ? "succeeded" : "recovering");
+      // 诚实阻塞报告：模型已经说清"卡在哪、做完什么、需要什么"，不该再催问，
+      // 但它也不是"完成"——返回 paused，让用户看到阻塞条件并决定下一步。
+      if (resultEvaluation.honestBlocked) {
+        return {
+          status: "paused",
+          text: finalText,
+          completionStatus: effectiveCompletionStatus,
+          strategyTier: decisionLedger.getStrategyTier(),
+          decisionLedger: decisionLedger.getRecords(),
+          ...(resultEvaluation.evidenceTier ? { evidenceTier: resultEvaluation.evidenceTier } : {}),
+          honestBlocked: true,
+        };
+      }
+      if (!finished) return {
+        status: "paused",
+        text: finalText,
+        completionStatus: effectiveCompletionStatus,
+        strategyTier: decisionLedger.getStrategyTier(),
+        decisionLedger: decisionLedger.getRecords(),
+        ...(resultEvaluation.evidenceTier ? { evidenceTier: resultEvaluation.evidenceTier } : {}),
+      };
+      return {
+        status: "succeeded",
+        text: finalText,
+        completionStatus: effectiveCompletionStatus,
+        strategyTier: decisionLedger.getStrategyTier(),
+        decisionLedger: decisionLedger.getRecords(),
+        verificationEvidence: resultEvaluation.evidence,
+      };
     }
 
     console.error("\n🔧 执行 " + tool_calls.length + " 个工具...\n");
@@ -688,6 +1094,8 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
       parseRetries: host.parseRetries,
       toolRepeatLimit: host.toolRepeatLimit,
       signatureCounts: toolSignatureCounts,
+      stateEpoch,
+      tools: host.tools,
     });
     const activeBeforeTools = efficiency.getProgressState().activeMutationId;
     if (activeBeforeTools) {
@@ -766,6 +1174,7 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
         attemptId,
         sessionId: host.sessionId,
         sessionLeaseToken: host.sessionLeaseToken,
+        signal: host.signal,
       }
     );
     // Account for completed tools before verification can pause, repair, or throw.
@@ -779,23 +1188,193 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
     );
     host.toolCallTotal = totals.toolCallTotal;
     host.toolFailureTotal = totals.toolFailureTotal;
+    if (observations.some((obs) => Boolean(obs.mutation) && !obs.failed)) {
+      for (const sig of [...toolSignatureCounts.keys()]) {
+        if (sig.startsWith("bash:") || sig.startsWith("verify:")) {
+          toolSignatureCounts.delete(sig);
+        }
+      }
+    }
+    if (
+      observations.some(
+        (obs) =>
+          !obs.failed &&
+          !obs.redirected &&
+          (obs.stateChanged === true || obs.actionKind === "mutate" || Boolean(obs.mutation))
+      )
+    ) {
+      stateEpoch++;
+      for (const sig of [...toolSignatureCounts.keys()]) {
+        if (sig.includes("@epoch:")) {
+          toolSignatureCounts.delete(sig);
+        }
+      }
+    }
+    for (const obs of observations) {
+      if (!obs.redirected) {
+        recentAttemptedTools.push(obs.tool);
+        if (recentAttemptedTools.length > 12) {
+          recentAttemptedTools.splice(0, recentAttemptedTools.length - 12);
+        }
+      }
+    }
     checkpointScheduler?.afterToolBatch();
+    for (const obs of observations) {
+      toolEvidenceItems.push({
+        tool: obs.tool,
+        failed: obs.failed,
+        ...(obs.blocked ? { blocked: true } : {}),
+        targetPath: obs.targetPath,
+        ...(obs.changedPaths ? { changedPaths: obs.changedPaths } : {}),
+        mutation: obs.mutation,
+        isVerification:
+          obs.tool === "verify" ||
+          obs.progressKind === "verification_delta" ||
+          obs.actionKind === "verify",
+        verificationVerdict: obs.verificationResultVerdict ?? obs.verificationVerdict,
+        ...(obs.domain ? { domain: obs.domain } : {}),
+        ...(obs.actionKind ? { actionKind: obs.actionKind } : {}),
+        ...(typeof obs.stateChanged === "boolean" ? { stateChanged: obs.stateChanged } : {}),
+        ...(typeof obs.inputDispatchAttempted === "boolean"
+          ? { inputDispatchAttempted: obs.inputDispatchAttempted }
+          : {}),
+        ...(obs.failureCode ? { failureCode: obs.failureCode } : {}),
+        ...(obs.command !== undefined ? { command: obs.command } : {}),
+        ...(obs.exitCode !== undefined ? { exitCode: obs.exitCode } : {}),
+        ...(obs.output !== undefined ? { output: obs.output } : {}),
+        verificationBaseFingerprint: obs.verificationBaseFingerprint,
+        workspaceFingerprint: obs.workspaceFingerprint,
+      });
+    }
     const failureSignal = efficiency.recordTools(observations);
     const progressSignal = efficiency.recordObservationProgress(observations);
     const efficiencyStop = failureSignal ?? progressSignal;
+    const resolveGuardCategory = (signal: EfficiencySignal): FailureCategory | undefined => {
+      if (signal.code === "PROGRESS_PHASE" || signal.disposition === "advise") return undefined;
+      if (
+        signal.code === "SAME_FAILURE_LIMIT" ||
+        signal.stallKind === "exact_repeat" ||
+        signal.stallKind === "oscillation" ||
+        signal.stallKind === "state_revisit"
+      ) {
+        return "repeated_action";
+      }
+      if (signal.stallKind === "error_streak") {
+        return "tool_execution";
+      }
+      if (
+        signal.code === "NO_PROGRESS_HALT" ||
+        signal.stallKind === "zero_delta_mutation" ||
+        signal.stallKind === "zero_novel_info"
+      ) {
+        return "no_progress";
+      }
+      return "no_progress";
+    };
+    decisionLedger.recordTurnObservations({
+      turn: host.turnCount,
+      observations,
+      verificationVerdict: efficiency.getProgressState().latestVerificationVerdict === "pass"
+        ? "pass"
+        : efficiency.getProgressState().latestVerificationVerdict === "fail"
+          ? "fail"
+          : "unverified",
+      strategyShifted: Boolean(efficiencyStop && efficiencyStop.disposition !== "advise"),
+    });
+    if (efficiencyStop?.disposition === "pause") {
+      const pauseCategory = resolveGuardCategory(efficiencyStop) ?? "no_progress";
+      host.recoveryController.pauseActiveRun();
+      host.executionEventBus.completeAttempt(runId, "recovering");
+      host.executionEventBus.emit({
+        runId,
+        sessionId: host.sessionId,
+        attemptId,
+        tool: efficiencyStop.tool,
+        type: "efficiency_guard",
+        status: "recovering",
+        stage: "tool",
+        decisionStage: "update_replan",
+        strategyTier: decisionLedger.getStrategyTier(),
+        category: pauseCategory,
+        fingerprint: efficiencyStop.fingerprint,
+        recoveryAction: efficiencyStop.directive.action,
+      });
+      host.emit("efficiency_guard", efficiencyStop);
+      return {
+        status: "paused",
+        text: efficiencyStop.reason,
+        completionStatus: "incomplete",
+        strategyTier: decisionLedger.getStrategyTier(),
+        decisionLedger: decisionLedger.getRecords(),
+      };
+    }
+    if (efficiencyStop?.disposition === "advise") {
+      upsertSyntheticMessage(
+        host.messages,
+        "efficiency_recovery",
+        `<efficiency_advisory>\n${efficiencyStop.reason}\n</efficiency_advisory>`,
+        "efficiency-advisory-v1"
+      );
+      host.executionEventBus.emit({
+        runId,
+        sessionId: host.sessionId,
+        attemptId,
+        tool: efficiencyStop.tool,
+        type: "efficiency_guard",
+        status: "running",
+        stage: "tool",
+        decisionStage: "observe",
+        strategyTier: decisionLedger.getStrategyTier(),
+        fingerprint: efficiencyStop.fingerprint,
+        recoveryAction: efficiencyStop.directive.action,
+      });
+      host.emit("efficiency_guard", efficiencyStop);
+    }
     if (efficiencyStop?.disposition === "redirect") {
+      const metrics = efficiency.getStagnationMetrics();
+      const noProgressTurns = Math.max(
+        metrics.noProgressActions,
+        metrics.zeroDeltaMutationStreak,
+        metrics.noNovelInfoStreak,
+        metrics.exactRepeatStreak,
+        metrics.stateBounceCount,
+        metrics.oscillationCycles,
+        metrics.sameErrorStreak,
+        1,
+      );
+      const effectiveFailures = Math.max(turnToolFailures, metrics.sameErrorStreak);
+      const effectiveDomain = efficiencyStop.domain ?? metrics.activeDomain;
+      const effectiveStallKind = efficiencyStop.stallKind ?? metrics.stallKind;
+      const stallAnalysis = analyzeStallAndStrategyShift({
+        failedTool: efficiencyStop.tool,
+        failureFingerprint: efficiencyStop.fingerprint,
+        consecutiveFailures: effectiveFailures,
+        noProgressTurns,
+        hasActivePlan: Boolean(activeWorkspacePlan),
+        domain: effectiveDomain,
+        stallKind: effectiveStallKind,
+        // 传入近期滚动调用历史，避免已试过的替代工具被重复推荐。
+        attemptedTools: recentAttemptedTools.length > 0
+          ? recentAttemptedTools
+          : preparedCalls.map((prepared) => prepared.call.name),
+      });
+      const stallGuidance = `\n${stallAnalysis.formattedGuidanceBlock}`;
       const recoveryInstruction = (() => {
         switch (efficiencyStop.directive.action) {
           case "correct_parameters":
             return efficiencyStop.directive.suggestedTools?.length
-              ? `结构化编辑参数无效；不要创建或执行临时修复脚本。先用 ${efficiencyStop.directive.suggestedTools.join(" → ")} 直接修改交付文件；原工具仍可在修正参数后使用。`
-              : `参数指纹 ${efficiencyStop.directive.blockedFingerprint} 已暂时禁止；先读取错误并修改参数，不得原样重试。`;
+              ? `结构化编辑参数无效；不要创建或执行临时修复脚本。先用 ${efficiencyStop.directive.suggestedTools.join(" → ")} 直接修改交付文件；原工具仍可在修正参数后使用。${stallGuidance}`
+              : `参数指纹 ${efficiencyStop.directive.blockedFingerprint} 已暂时禁止；先读取错误并修改参数，不得原样重试。${stallGuidance}`;
           case "replan_repository":
-            return `停止随机浏览；用 repo_map/repo_query/impact_analysis 重新定位根因，并保留已有变更与验证证据。${efficiencyStop.directive.rootCauseId ? ` 查询当前根因时传入 root_cause_id=${efficiencyStop.directive.rootCauseId}。` : ""}`;
+            return `停止随机浏览；用 repo_map/repo_query/impact_analysis 重新定位根因，并保留已有变更与验证证据。${efficiencyStop.directive.rootCauseId ? ` 查询当前根因时传入 root_cause_id=${efficiencyStop.directive.rootCauseId}。` : ""}${stallGuidance}`;
           case "narrow_recovery":
-            return `当前仅使用窄恢复工具集：${efficiencyStop.directive.allowedTools.join(", ")}。先检查环境、工作树和最近修改。`;
+            return `当前仅使用窄恢复工具集：${efficiencyStop.directive.allowedTools.join(", ")}。先检查环境、工作树和最近修改。${stallGuidance}`;
+          case "domain_advisory":
+            return `${efficiencyStop.directive.suggestedTools?.length ? `建议关注工具：${efficiencyStop.directive.suggestedTools.join(", ")}。` : ""}${stallGuidance}`;
+          case "domain_loop_breaker":
+            return `当前领域 (${efficiencyStop.directive.domain}) 检测到停滞或循环 (${efficiencyStop.directive.stallKind})；不得原样重试刚才的路径。${efficiencyStop.directive.suggestedTools?.length ? `优先尝试：${efficiencyStop.directive.suggestedTools.join(", ")}。` : ""}${stallGuidance}`;
           case "verify_or_finish":
-            return `修改 ${efficiencyStop.directive.mutationId} 已进入验证阶段；先重新对照原始用户任务，检查同一输入语义的所有解析/转换分支和哨兵值，再运行确定性验证。诊断辅助文件不属于交付成果，结束前应删除；只修正当前失败或完成必要交付检查。`;
+            return `修改 ${efficiencyStop.directive.mutationId} 已记录；若原始用户任务仍有未完成的步骤或待交付文件，请继续推进剩余步骤；若全部目标修改已完成，请对照原始任务检查边界分支并运行确定性验证（临时诊断辅助文件在结束前应清理），切勿在部分完成时提前结束。`;
           case "checkpoint":
             return `生成可恢复检查点：${efficiencyStop.directive.reason}`;
         }
@@ -806,15 +1385,19 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
         `<efficiency_recovery>\n${efficiencyStop.reason}\n${recoveryInstruction}\n效率守卫只改变策略，不终止任务。\n</efficiency_recovery>`,
         "efficiency-recovery-v3"
       );
+      const isNormalProgressPhase = efficiencyStop.code === "PROGRESS_PHASE";
+      const guardCategory = resolveGuardCategory(efficiencyStop);
       host.executionEventBus.emit({
         runId,
         sessionId: host.sessionId,
         attemptId,
         tool: efficiencyStop.tool,
         type: "efficiency_guard",
-        status: "recovering",
+        status: isNormalProgressPhase ? "running" : "recovering",
         stage: "tool",
-        category: "repeated_action",
+        decisionStage: "update_replan",
+        strategyTier: decisionLedger.getStrategyTier(),
+        ...(guardCategory ? { category: guardCategory } : {}),
         fingerprint: efficiencyStop.fingerprint,
         recoveryAction: efficiencyStop.directive.action,
       });
@@ -921,6 +1504,17 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
     }
     if (verifyOutcome.kind === "deliverable") {
       efficiency.acceptDocumentDeliverable();
+      if (verifyOutcome.verifiedPaths && verifyOutcome.verifiedPaths.length > 0) {
+        toolEvidenceItems.push({
+          tool: "verify",
+          command: `deliverable_artifact_check(${verifyOutcome.verifiedPaths.join(", ")})`,
+          exitCode: 0,
+          failed: false,
+          isVerification: true,
+          verificationKind: "deliverable",
+          verificationVerdict: "pass",
+        });
+      }
     }
     if (verifyOutcome.kind === "recover") {
       if (verifyOutcome.strategy === "workspace_changed_during_verification") {
@@ -944,7 +1538,21 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
         verificationVerdict: "fail",
         failureFingerprint: verifyOutcome.failureMessage,
       }]);
-      host.messages.push({ role: "user", content: verifyOutcome.userMessage });
+      // 失败的命令也要进证据列表：否则"某条验证命令最后一次是 ✘"这个事实
+      // 在结果判定阶段完全不可见，模型换一条能跑通的命令就能掩盖它。
+      // 注意：只补 `command` 字段，不补 `isVerification`——`isVerification` 会让
+      // 判定器把这次运行当成"验证证据"，从而改变失败计数的语义。
+      for (const item of verifyOutcome.commandEvidence ?? []) toolEvidenceItems.push({
+        tool: "verify", command: item.command, exitCode: item.exitCode, output: item.output,
+        failed: item.exitCode !== 0,
+        verificationVerdict: item.exitCode === 0 ? "pass" : "fail",
+      });
+      upsertSyntheticMessage(
+        host.messages,
+        "verification_audit",
+        verifyOutcome.userMessage,
+        "verification-failed-v1",
+      );
       host.emit(
         "repair",
         verifyOutcome.failureMessage,
@@ -959,6 +1567,12 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
       continue;
     }
     if (verifyOutcome.kind === "pass") {
+      for (const item of verifyOutcome.commandEvidence ?? []) toolEvidenceItems.push({
+        tool: "verify", command: item.command, exitCode: item.exitCode, output: item.output,
+        failed: false, isVerification: true, verificationVerdict: "pass",
+        verificationBaseFingerprint: verifyOutcome.verificationBaseFingerprint,
+        workspaceFingerprint: verifyOutcome.workspaceFingerprint,
+      });
       const auditIndex = host.messages.findIndex(
         (message) => message.synthetic_reason === "verification_audit",
       );
@@ -1006,6 +1620,9 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
     status: "exhausted",
     text: "⚠️ 达到最大迭代次数，任务未完成。",
     iterations: host.maxIterations,
+    completionStatus: "incomplete",
+    strategyTier: decisionLedger.getStrategyTier(),
+    decisionLedger: decisionLedger.getRecords(),
   };
 }
 
@@ -1064,7 +1681,15 @@ export async function runOuterAgentLoop(host: OuterLoopHost): Promise<RunOutcome
     try {
       const response = await host.executeInner();
       if (response.status === "paused") {
-        return { status: "paused", runId, text: response.text, recovery: host.getRecoveryState() };
+        return {
+          status: "paused",
+          runId,
+          text: response.text,
+          recovery: host.getRecoveryState(),
+          ...(response.completionStatus ? { completionStatus: response.completionStatus } : {}),
+          ...(response.strategyTier ? { strategyTier: response.strategyTier } : {}),
+          ...(response.decisionLedger ? { decisionLedger: response.decisionLedger } : {}),
+        };
       }
       if (host.getRecoveryState()?.status === "paused") {
         host.executionEventBus.completeAttempt(runId, "recovering");
@@ -1092,7 +1717,15 @@ export async function runOuterAgentLoop(host: OuterLoopHost): Promise<RunOutcome
       host.executionEventBus.completeRun(runId, "succeeded");
       host.recoveryController.completeRun("succeeded");
       host.setActiveRun(null);
-      return { status: "succeeded", runId, text: response.text };
+      return {
+        status: "succeeded",
+        runId,
+        text: response.text,
+        ...(response.completionStatus ? { completionStatus: response.completionStatus } : {}),
+        ...(response.strategyTier ? { strategyTier: response.strategyTier } : {}),
+        ...(response.decisionLedger ? { decisionLedger: response.decisionLedger } : {}),
+        ...(response.verificationEvidence ? { verificationEvidence: response.verificationEvidence } : {}),
+      };
     } catch (error) {
       if (host.getRecoveryState()?.status === "paused") {
         host.executionEventBus.completeAttempt(runId, "recovering");

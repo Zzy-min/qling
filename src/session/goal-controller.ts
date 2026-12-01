@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { EventEmitter } from "node:events";
 import { Message } from "../types.js";
-import { GoalEvaluator, type GoalEvaluationResult, type GoalEvaluatorError } from "./goal-evaluator.js";
+import { boundedGoalTranscript, GoalEvaluator, type GoalEvaluationResult, type GoalEvaluatorError } from "./goal-evaluator.js";
 import {
   SessionGoalManager,
   type SessionGoalRunner,
@@ -12,6 +12,7 @@ import {
   evaluateOutcomeContract,
   type EvidenceRecord,
   type OutcomeContract,
+  type ResultEvaluationReport,
 } from "./outcome-evidence.js";
 import { detectPrematureStop } from "./premature-stop.js";
 
@@ -31,6 +32,8 @@ export interface GoalControllerAfterTurnInput {
   };
   evidence?: EvidenceRecord[];
   now?: number;
+  /** Optional deterministic result-evaluation report; vetoes false-positive LLM-judge achieved verdicts. */
+  resultReport?: ResultEvaluationReport;
 }
 
 export interface GoalControllerAfterTurnResult {
@@ -57,8 +60,28 @@ export function normalizeGapReason(reason: string): string {
     .toLowerCase();
 }
 
+/**
+ * Gap 指纹：把"同一处缺口"的不同表述收敛成同一个 key。
+ *
+ * 对齐 Grok Build `goal_classifier.rs::gap_fingerprint` 的**排序去重**语义：
+ * 同一组失败证据只要换了顺序、或重复出现，就不该被当成新的缺口——否则
+ * 停滞守卫永远数不到连续 N 轮，永远不触发。
+ *
+ * 与 Grok 的差异：Grok 先按路径/行号分词再排序；这里沿用 `normalizeGapReason`
+ * 的"去行号 + 去数字 + 去空白"再做**按分句排序去重**，效果等价且不需要
+ * 额外的分词器。临时路径（/tmp/attempt-1234/、%TEMP%\run-42\）里的每次尝试 id
+ * 已被"去数字"抹平，与 Grok 的 `normalize_scratch_paths` 目的相同。
+ */
 export function gapFingerprint(reason: string): string {
-  return createHash("sha1").update(normalizeGapReason(reason)).digest("hex").slice(0, 12);
+  const segments = reason
+    .split(/[;\n]+|(?:,|，|、)\s*/)
+    .map((segment) => normalizeGapReason(segment))
+    .filter((segment) => segment.length > 0);
+  // 没有可切分的分句时退回整串规范化，避免把 "a;b" 与 "b;a" 之外的东西误合并。
+  const canonical = segments.length > 0
+    ? [...new Set(segments)].sort().join("\n")
+    : normalizeGapReason(reason);
+  return createHash("sha1").update(canonical).digest("hex").slice(0, 12);
 }
 
 function evaluationFailure(result: GoalEvaluationResult): GoalEvaluatorError | null {
@@ -132,7 +155,27 @@ export class SessionGoalController extends EventEmitter {
     return `当前激活目标条件：${condition}\n请立即开始工作，直到条件满足。每轮都优先做最有效的下一步，并把可验证证据写入对话。`;
   }
 
-  buildContinuationPrompt(condition: string, reason: string): string {
+  buildContinuationPrompt(condition: string, reason: string, stallStreak = 0): string {
+    // 停滞升级阶梯：同一个 gap 反复出现时，继续用同一句"请继续推进"毫无信息量——
+    // 模型上一轮已经"推进"过了，只是没解决这个 gap。必须换一种更强的约束。
+    if (stallStreak >= 3) {
+      return (
+        `目标条件：${condition}\n` +
+        `上一轮 goal 评估：${reason}\n` +
+        `这是同一处缺口连续第 ${stallStreak} 轮未解决。停止重复上一轮的做法，改为：\n` +
+        `1) 先用一句话复述"这个缺口到底缺什么"；\n` +
+        `2) 列出你已尝试过的做法，并明确排除它们；\n` +
+        `3) 选择一条此前未尝试过的路径执行，把可验证证据写入对话。\n` +
+        `如果确实无法推进，必须给出具体的阻塞原因与所需的外部条件，而不是再次声称"继续推进"。`
+      );
+    }
+    if (stallStreak >= 2) {
+      return (
+        `目标条件：${condition}\n` +
+        `上一轮 goal 评估：${reason}\n` +
+        `同一处缺口已连续 ${stallStreak} 轮未解决。不要重复上一轮的动作，换一条具体路径，并把可验证证据写入对话。`
+      );
+    }
     return `目标条件：${condition}\n上一轮 goal 评估：${reason}\n请继续推进，优先执行最有效的下一步，并把可验证证据写入对话。`;
   }
 
@@ -219,7 +262,42 @@ export class SessionGoalController extends EventEmitter {
       return this.recordEvaluatorFailure(active, reason);
     }
 
+    if (evaluation.decision === "blocked") {
+      const blockedReason = evaluation.blockerKey
+        ? `[${evaluation.blockerKey}] ${evaluation.reason}`
+        : evaluation.reason;
+      const blocked = await this.manager.markBlocked({
+        reason: blockedReason,
+      });
+      return {
+        status: "blocked",
+        reason: blocked.lastReason,
+        continuePrompt: null,
+      };
+    }
+
     if (evaluation.done) {
+      const report = input.resultReport;
+      const hasDeterministicVeto = Boolean(
+        report &&
+          (!report.allowFinish ||
+            report.claimAuditFindings.some(
+              (f) =>
+                f.kind === "unbacked_file_mutation_claim" ||
+                f.kind === "missing_target_file_on_disk" ||
+                f.kind === "empty_target_file_on_disk" ||
+                f.kind === "invalid_file_format_on_disk" ||
+                f.kind === "unbacked_verification_claim" ||
+                f.kind === "unresolved_gui_action_failure"
+            ))
+      );
+      if (hasDeterministicVeto && report) {
+        const vetoReason =
+          report.unmetCriteria.length > 0
+            ? `确定性结果校验未通过: ${report.unmetCriteria.join("；")}`
+            : report.summary;
+        return this.finishUnmet(active, vetoReason, input.stats, input.transcript);
+      }
       const updated = await this.manager.markEvaluation({
         done: true,
         reason: evaluation.reason,
@@ -236,14 +314,15 @@ export class SessionGoalController extends EventEmitter {
       };
     }
 
-    return this.finishUnmet(active, evaluation.reason, input.stats, input.transcript);
+    const reasonWithNext =
+      evaluation.nextStep && !evaluation.reason.includes(evaluation.nextStep)
+        ? `${evaluation.reason}（建议下一步：${evaluation.nextStep}）`
+        : evaluation.reason;
+    return this.finishUnmet(active, reasonWithNext, input.stats, input.transcript);
   }
 
   static messagesToTranscript(messages: Message[]): string {
-    return messages
-      .slice(-40)
-      .map((message) => `${message.role}: ${message.content}`)
-      .join("\n\n");
+    return boundedGoalTranscript(messages);
   }
 
   private evidenceGoalsEnabled(): boolean {
@@ -290,7 +369,7 @@ export class SessionGoalController extends EventEmitter {
     return {
       status: "continue",
       reason: updated.lastReason,
-      continuePrompt: this.continuationFor(updated.condition, updated.lastReason ?? reason, transcript, updated.status),
+      continuePrompt: this.continuationFor(updated.condition, updated.lastReason ?? reason, transcript, updated.status, streak),
     };
   }
 
@@ -316,7 +395,8 @@ export class SessionGoalController extends EventEmitter {
     condition: string,
     reason: string,
     transcript: string,
-    goalStatus: SessionGoalStatus
+    goalStatus: SessionGoalStatus,
+    stallStreak = 0
   ): string {
     if (goalStatus === "active") {
       const stop = detectPrematureStop(transcript);
@@ -329,6 +409,6 @@ export class SessionGoalController extends EventEmitter {
         return this.buildPrematureStopPrompt(condition, stop.pattern);
       }
     }
-    return this.buildContinuationPrompt(condition, reason);
+    return this.buildContinuationPrompt(condition, reason, stallStreak);
   }
 }

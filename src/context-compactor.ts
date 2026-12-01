@@ -165,6 +165,462 @@ const SUMMARY_PROMPT = `请将以下会话历史压缩为简洁摘要，保留�
 4. 任何冲突的指令（如果存在）
 用中文回复，直接输出摘要，不需要解释。`;
 
+// ============================================================
+// 确定性事实台账（deterministic fact ledger）
+//
+// 为什么需要它：LLM 摘要会丢事实，而且丢得**不可预测**——同一份历史两次摘要
+// 可能一次记得住 `src/a.ts` 改过、一次忘了。压缩后模型于是重复读文件、重复
+// 改同一处、忘记已经失败的验证命令。这里把"哪些文件被改过 / 哪些验证跑过什么
+// 结果 / 哪些工具反复失败"从历史里**确定性**地抽出来，不经过模型，压缩后固定
+// 注入。代价是几百字符，收益是压缩后不再丢失关键状态（对标 Codex 的
+// context-window summary 结构、OpenHands 的 condensation 里保留的状态栏）。
+// ============================================================
+
+const MUTATION_TOOL_NAMES = new Set([
+  "write",
+  "patch",
+  "patch_anchored",
+  "edit",
+  "multiedit",
+  "multi_edit",
+  "apply_patch",
+  "str_replace_editor",
+]);
+
+export interface CompactionFactLedger {
+  /** 被修改过的文件（按首次出现顺序，去重）。 */
+  mutatedFiles: string[];
+  /** 执行过的验证命令及其最新判定。 */
+  verifications: Array<{ command: string; verdict: "pass" | "fail" | "unknown" }>;
+  /** 反复失败（>=2 次）的工具，提示模型不要再原地重试。 */
+  repeatedFailures: Array<{ tool: string; count: number; signature: string }>;
+  /** 压缩时仍然存在的合成状态块（计划 / 决策台账 / 待办等）。 */
+  activeStateBlocks: string[];
+  /** Core 5.0: 从用户指令中确定性提取的关键硬约束，防止长上下文压缩后遗忘。 */
+  preservedConstraints?: string[];
+}
+
+const USER_CONSTRAINT_CLAUSE_RE =
+  /(?:不要|禁止|严禁|不得|不能|必须|务必|只读|请勿|不可|must\s+not|do\s+not|don't|never\s+|must\s+|without\s+modifying|do\s+not\s+modify|only\s+modify)/i;
+
+function extractConstraintClauses(text: string): string[] {
+  const out: string[] = [];
+  const segments = String(text ?? "")
+    .split(/[\r\n。！？；;]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 4 && s.length <= 140);
+  for (const seg of segments) {
+    if (USER_CONSTRAINT_CLAUSE_RE.test(seg)) {
+      out.push(seg);
+    }
+  }
+  return out;
+}
+
+function parseCallArgs(raw: unknown): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const args = typeof raw === "string" ? JSON.parse(raw) : raw;
+    return args && typeof args === "object" ? (args as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function callPathArgument(raw: unknown): string {
+  const record = parseCallArgs(raw);
+  for (const key of ["path", "file_path", "filePath", "target", "filename"]) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
+}
+
+function callCommandArgument(raw: unknown): string {
+  const record = parseCallArgs(raw);
+  for (const key of ["command", "cmd", "script", "commandId"]) {
+    const value = record[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return "";
+}
+
+/**
+ * 从工具结果文本推断判定。
+ *
+ * 注意：不能用 `\b` 包裹 "error:" 这类以冒号结尾的备选——`\b` 要求边界字符是
+ * 单词字符，"error:" 后面紧跟冒号时永远匹配不上，会让所有失败都被记成 unknown。
+ */
+function textLooksLikeFailure(text: string): boolean {
+  if (/\b(?:0 failed|no failures|all tests passed)\b/i.test(text)) return false;
+  return /(?:^|[\s:])(?:failed|failure|FAIL|error|Error|ERROR|Traceback|exception|Exception)\b/.test(text);
+}
+
+/**
+ * 这条 bash 命令是否"像一次验证"（测试/构建/lint/类型检查）。
+ *
+ * 只有这类命令的失败才该记进 `verifications` 台账。`echo foo`、`ls` 这类
+ * 普通命令失败（最典型的是审批被拒）不代表"验证没过"——把它记成验证失败，
+ * 收尾门禁就会把一次正常结束的 run 判成 incomplete 并暂停（退出码 2）。
+ *
+ * 注意：这里刻意**不**从 `session/outcome-evidence.ts` 导入
+ * `commandVerificationKind`。那个模块属于 domain 层，而本文件属于
+ * core-services 层，`core-services -> domain` 是被 `dep-layers --strict`
+ * 禁止的反向边。两处判定各自独立维护，语义保持一致。
+ */
+function looksLikeVerificationCommand(command: string): boolean {
+  const normalized = command.trim();
+  if (!normalized) return false;
+  // 带 shell 控制流的复合命令无法可靠归因，不计入验证台账。
+  if (/[;&|<>`\r\n]|\$\(/.test(normalized)) return false;
+  return /^(?:(?:npm|pnpm|yarn|bun)(?:\.cmd)?\s+(?:run\s+)?(?:test|build|lint|typecheck|type-check)(?::[\w-]+)?(?:\s|$)|node(?:\.exe)?\s+--test(?:\s|$)|(?:(?:npx|pnpm\s+exec)\s+)?(?:vitest|jest|mocha|pytest|py\.test|tsc|eslint|mypy|ruff)(?:\s|$)|python(?:3)?\s+-m\s+(?:pytest|unittest)(?:\s|$)|(?:cargo|go|dotnet|mvn(?:w)?|gradle(?:w)?)\s+(?:test|build)(?:\s|$))/i.test(normalized);
+}
+
+const NON_DETERMINISTIC_VERIFY_ERROR_CODES = new Set([
+  "TOOL_TIMEOUT",
+  "VERIFY_TIMEOUT",
+  "TOOL_CANCELED",
+  "VERIFY_COMMAND_NOT_REGISTERED",
+  "VERIFY_UNKNOWN_OUTCOME",
+]);
+
+function toolResultVerdict(content: string): "pass" | "fail" | "unknown" {
+  const text = content ?? "";
+  let parsed: Record<string, unknown> | null = null;
+  try {
+    const candidate = JSON.parse(text) as unknown;
+    if (candidate && typeof candidate === "object") parsed = candidate as Record<string, unknown>;
+  } catch {
+    parsed = null;
+  }
+  if (parsed) {
+    const errObj = parsed.error && typeof parsed.error === "object"
+      ? (parsed.error as Record<string, unknown>)
+      : null;
+    const errCode = typeof errObj?.code === "string" ? errObj.code.toUpperCase() : "";
+    if (errCode && NON_DETERMINISTIC_VERIFY_ERROR_CODES.has(errCode)) {
+      return "unknown";
+    }
+    if (parsed.is_error === true) return "fail";
+    const output = typeof parsed.output === "string" ? parsed.output : "";
+    const meta = (parsed.meta ?? {}) as Record<string, unknown>;
+    const exitCode = Number(meta.exitCode ?? meta.exit_code);
+    if (Number.isFinite(exitCode)) return exitCode === 0 ? "pass" : "fail";
+    if (textLooksLikeFailure(output)) return "fail";
+    if (/\b(?:passed|PASS|success|succeeded)\b/i.test(output)) return "pass";
+    return "unknown";
+  }
+  // 非 JSON 结果（部分工具直接回纯文本）：仍按文本特征判定，
+  // 否则所有纯文本失败都会被记成 unknown，反复失败就统计不出来。
+  if (textLooksLikeFailure(text)) return "fail";
+  if (/\b(?:passed|PASS|success|succeeded)\b/.test(text)) return "pass";
+  return "unknown";
+}
+
+/**
+ * 从历史中抽取确定性事实。纯函数，不调用模型，幂等。
+ * 只看最后 `scanLimit` 条消息，避免长会话里 O(n) 全量扫描。
+ */
+export function buildFactLedger(messages: Message[], scanLimit = 200): CompactionFactLedger {
+  const start = Math.max(0, messages.length - Math.max(1, scanLimit));
+  const calls = new Map<string, { name: string; path: string; command: string }>();
+  const mutatedFiles: string[] = [];
+  const seenFiles = new Set<string>();
+  const verifications = new Map<string, "pass" | "fail" | "unknown">();
+  const failureCounts = new Map<string, { tool: string; count: number; signature: string }>();
+  const activeStateBlocks: string[] = [];
+  const preservedConstraints: string[] = [];
+  const seenConstraints = new Set<string>();
+
+  for (let i = start; i < messages.length; i++) {
+    const message = messages[i]!;
+    if (message.role === "assistant") {
+      for (const call of message.tool_calls ?? []) {
+        if (!call?.id) continue;
+        const name = String(call.function?.name ?? "").toLowerCase();
+        const filePath = callPathArgument(call.function?.arguments);
+        const command = callCommandArgument(call.function?.arguments);
+        calls.set(call.id, { name, path: filePath, command });
+        if (MUTATION_TOOL_NAMES.has(name) && filePath) {
+          const normalized = filePath.replace(/\\/g, "/");
+          if (!seenFiles.has(normalized)) {
+            seenFiles.add(normalized);
+            mutatedFiles.push(normalized);
+          }
+        }
+        if (name === "bash" || name === "shell" || name === "verify") {
+          const command = callCommandArgument(call.function?.arguments);
+          // 只有真正像验证命令的才进台账。`echo foo`、`ls` 这类普通 bash 命令
+          // 失败（例如审批被拒）不代表"验证没过"，记进去会让收尾门禁误判任务未完成。
+          // `verify` 工具本身即验证语义，不受此限。
+          if (command && (name === "verify" || looksLikeVerificationCommand(command))) {
+            if (!verifications.has(command)) verifications.set(command, "unknown");
+          }
+        }
+      }
+      continue;
+    }
+    if (message.role === "tool" && message.tool_call_id) {
+      const call = calls.get(message.tool_call_id);
+      if (!call) continue;
+      const verdict = toolResultVerdict(message.content ?? "");
+      if (verdict === "fail") {
+        // 以"工具 + 命令/目标路径"为键：同一个 npm test 反复失败才算反复失败，
+        // 不同命令各自失败一次不算。
+        const key = `${call.name}::${call.command || call.path || ""}`;
+        const entry = failureCounts.get(key) ?? {
+          tool: call.name,
+          count: 0,
+          signature: call.command || call.path || call.name,
+        };
+        entry.count += 1;
+        failureCounts.set(key, entry);
+      }
+      if (call.name === "bash" || call.name === "shell" || call.name === "verify") {
+        const command = call.command;
+        // 与上面的登记条件保持一致：非验证命令不写判定，避免污染收尾门禁。
+        if (command && (call.name === "verify" || looksLikeVerificationCommand(command))) {
+          if (call.name === "verify" && String(message.content ?? "").includes("VERIFY_COMMAND_NOT_REGISTERED")) {
+            verifications.delete(command);
+          } else {
+            verifications.set(command, verdict);
+          }
+        }
+      }
+      continue;
+    }
+    if (message.role === "user" && !message.synthetic_reason && message.content) {
+      for (const clause of extractConstraintClauses(message.content)) {
+        const key = clause.toLowerCase();
+        if (!seenConstraints.has(key)) {
+          seenConstraints.add(key);
+          preservedConstraints.push(clause);
+        }
+      }
+      continue;
+    }
+    if (message.role === "user" && message.synthetic_reason) {
+      // Carry forward prior deterministic fact ledger entries across multi-round compaction
+      if (
+        message.synthetic_reason === "compaction_summary" &&
+        typeof message.content === "string" &&
+        message.content.includes("【确定性事实台账")
+      ) {
+        const lines = message.content.split(/\r?\n/);
+        for (const line of lines) {
+          const filesMatch = line.match(/^\s*-\s*已修改文件:\s*(.+)$/);
+          if (filesMatch) {
+            for (const f of filesMatch[1].split(",").map((s) => s.trim()).filter(Boolean)) {
+              const normalized = f.replace(/\\/g, "/");
+              if (!seenFiles.has(normalized)) {
+                seenFiles.add(normalized);
+                mutatedFiles.push(normalized);
+              }
+            }
+          }
+          const constraintsMatch = line.match(/^\s*-\s*关键用户约束:\s*(.+)$/);
+          if (constraintsMatch) {
+            for (const c of constraintsMatch[1].split("；").map((s) => s.trim()).filter(Boolean)) {
+              const key = c.toLowerCase();
+              if (!seenConstraints.has(key)) {
+                seenConstraints.add(key);
+                preservedConstraints.push(c);
+              }
+            }
+          }
+        }
+      }
+      const label = {
+        plan_state: "计划(plan_state)",
+        decision_ledger: "决策台账(decision_ledger)",
+        run_side_effects: "副作用台账(run_side_effects)",
+        verification_audit: "验证审计(verification_audit)",
+      }[message.synthetic_reason as string];
+      if (label && !activeStateBlocks.includes(label)) activeStateBlocks.push(label);
+    }
+  }
+
+  return {
+    mutatedFiles: mutatedFiles.slice(-20),
+    verifications: [...verifications.entries()]
+      .slice(-8)
+      .map(([command, verdict]) => ({ command: command.slice(0, 160), verdict })),
+    repeatedFailures: [...failureCounts.values()]
+      .filter((entry) => entry.count >= 2)
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 5)
+      .map((entry) => ({ tool: entry.tool, count: entry.count, signature: entry.signature.slice(0, 120) })),
+    activeStateBlocks,
+    ...(preservedConstraints.length > 0 ? { preservedConstraints: preservedConstraints.slice(-8) } : {}),
+  };
+}
+
+/** 把事实台账渲染成注入块。空台账返回空串（不占预算）。 */
+export function formatFactLedger(ledger: CompactionFactLedger): string {
+  const lines: string[] = [];
+  if (ledger.mutatedFiles.length > 0) {
+    lines.push(`- 已修改文件: ${ledger.mutatedFiles.join(", ")}`);
+  }
+  if (ledger.verifications.length > 0) {
+    const rendered = ledger.verifications.map(({ command, verdict }) => {
+      const mark = verdict === "pass" ? "✔" : verdict === "fail" ? "✘" : "?";
+      return `${mark} \`${command}\``;
+    });
+    lines.push(`- 验证记录: ${rendered.join("；")}`);
+  }
+  if (ledger.repeatedFailures.length > 0) {
+    lines.push(
+      `- 反复失败: ${ledger.repeatedFailures
+        .map(({ tool, count, signature }) => `${tool}×${count}${signature && signature !== tool ? `(${signature})` : ""}`)
+        .join(", ")}（不要用相同参数原地重试）`
+    );
+  }
+  if (ledger.activeStateBlocks.length > 0) {
+    lines.push(`- 仍生效的状态块: ${ledger.activeStateBlocks.join(", ")}`);
+  }
+  if (ledger.preservedConstraints && ledger.preservedConstraints.length > 0) {
+    lines.push(`- 关键用户约束: ${ledger.preservedConstraints.join("；")}`);
+  }
+  if (lines.length === 0) return "";
+  return `【确定性事实台账（压缩时自动抽取，未经模型改写）】\n${lines.join("\n")}`;
+}
+
+export interface CompactionRetentionReport {
+  ok: boolean;
+  retentionRate: number;
+  totalTrackedFacts: number;
+  retainedFacts: number;
+  missingMutatedFiles: string[];
+  missingVerifications: string[];
+  missingConstraints: string[];
+}
+
+/**
+ * Core 5.0: Deterministically verify that critical facts (mutated files,
+ * verification commands, and user constraints) survive context compaction.
+ */
+export function verifyCompactionRetention(
+  beforeMessages: Message[],
+  afterMessages: Message[]
+): CompactionRetentionReport {
+  const beforeLedger = buildFactLedger(beforeMessages);
+  const afterCorpus = afterMessages
+    .flatMap((m) => {
+      const parts = [String(m.content ?? "")];
+      for (const tc of m.tool_calls ?? []) {
+        const args = tc?.function?.arguments;
+        if (typeof args === "string") parts.push(args);
+        else if (args && typeof args === "object") parts.push(JSON.stringify(args));
+      }
+      return parts;
+    })
+    .join("\n")
+    .toLowerCase();
+
+  const missingMutatedFiles = beforeLedger.mutatedFiles.filter(
+    (file) => !afterCorpus.includes(file.toLowerCase())
+  );
+  const missingVerifications = beforeLedger.verifications
+    .map((v) => v.command)
+    .filter((cmd) => !afterCorpus.includes(cmd.toLowerCase()));
+  const missingConstraints = (beforeLedger.preservedConstraints ?? []).filter(
+    (clause) => !afterCorpus.includes(clause.toLowerCase())
+  );
+
+  const totalTrackedFacts =
+    beforeLedger.mutatedFiles.length +
+    beforeLedger.verifications.length +
+    (beforeLedger.preservedConstraints?.length ?? 0);
+  const missingCount =
+    missingMutatedFiles.length + missingVerifications.length + missingConstraints.length;
+  const retainedFacts = Math.max(0, totalTrackedFacts - missingCount);
+  const retentionRate = totalTrackedFacts === 0 ? 1 : retainedFacts / totalTrackedFacts;
+
+  return {
+    ok: missingCount === 0,
+    retentionRate,
+    totalTrackedFacts,
+    retainedFacts,
+    missingMutatedFiles,
+    missingVerifications,
+    missingConstraints,
+  };
+}
+
+/**
+ * 台账里还有未通过的验证记录吗？
+ *
+ * 用于反哺早停检测：如果确定性台账显示某条验证命令最后一次是 ✘，
+ * 那么此刻声称"全部完成"就是没有依据的——不管模型措辞多谨慎。
+ * 返回未通过的验证命令（供提示语引用），没有则返回空数组。
+ */
+export function unresolvedVerifications(ledger: CompactionFactLedger): string[] {
+  return ledger.verifications.filter((entry) => entry.verdict === "fail").map((entry) => entry.command);
+}
+
+/**
+ * 依据剩余预算决定压缩后保留多少条最近消息。
+ *
+ * 旧实现固定保留 6 条，但 6 条工具密集的消息可能就有 2 万 token，压缩完立刻
+ * 又超阈值，形成"压缩 → 立刻再压缩"的抖动。这里用 token 预算反推条数：
+ * 从最新往前累计，直到用完 `recentBudgetTokens` 或达到 `maxKeep`。
+ *
+ * 关键约束（对齐 Grok Build `fit_conversation_to_budget` 的
+ * `while matches!(body.get(start), Some(ToolResult)) { start += 1 }`）：
+ * 保留窗口**不能以 tool 结果开头**。否则窗口里出现一条没有对应 assistant
+ * tool_call 的 tool 消息，OpenAI 兼容接口直接 400；即便不报错，模型也会看到
+ * 一条无主的工具输出，无从判断它属于哪个请求。
+ *
+ * 修法：窗口起点落在 tool 消息上时，向前扩展直到包含声明它的 assistant 消息。
+ * 这会让实际保留量略超预算，但正确性优先——超预算的部分下一轮压缩会再处理，
+ * 而协议违例是硬失败。
+ */
+export function resolveRecentKeepByBudget(
+  messages: Message[],
+  options: { recentBudgetTokens: number; maxKeep?: number; minKeep?: number }
+): number {
+  const maxKeep = Math.max(1, options.maxKeep ?? 40);
+  const minKeep = Math.max(1, Math.min(maxKeep, options.minKeep ?? 2));
+  const budget = Math.max(1, options.recentBudgetTokens);
+  let used = 0;
+  let keep = 0;
+  for (let i = messages.length - 1; i >= 0 && keep < maxKeep; i--) {
+    const cost = estimateMessageTokens(messages[i]!);
+    if (keep >= minKeep && used + cost > budget) break;
+    used += cost;
+    keep++;
+  }
+  keep = Math.max(minKeep, keep);
+  return extendKeepToOwningToolCall(messages, keep, maxKeep);
+}
+
+/**
+ * 若保留窗口以 tool 结果开头，向前扩展直到把声明它的 assistant 消息包进来。
+ *
+ * 找不到声明者（真正的孤儿，例如上游已经坏掉的历史）时保持原样——
+ * 那是 `validateCompactedHistory` 该拦的问题，不该在这里静默吞掉。
+ */
+function extendKeepToOwningToolCall(messages: Message[], keep: number, maxKeep: number): number {
+  let next = keep;
+  while (next < messages.length && next < maxKeep) {
+    const startIndex = messages.length - next;
+    const first = messages[startIndex];
+    if (!first || first.role !== "tool") break;
+    // 向前找最近一条声明了这个 tool_call_id 的 assistant 消息。
+    let ownerIndex = -1;
+    for (let i = startIndex - 1; i >= 0; i--) {
+      const message = messages[i]!;
+      if ((message.tool_calls ?? []).some((call) => call.id === first.tool_call_id)) {
+        ownerIndex = i;
+        break;
+      }
+    }
+    if (ownerIndex < 0) break;
+    next = messages.length - ownerIndex;
+  }
+  return next;
+}
+
 export class ContextCompactor {
   private maxTokens: number;
   private model: string;
@@ -219,6 +675,102 @@ export class ContextCompactor {
   needsCompaction(messages: Message[]): boolean {
     const total = messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
     return total > this.maxTokens;
+  }
+
+  /** 当前上下文估计 token（本地估算，非 provider usage），供 /context 与压缩决策共用。 */
+  estimateTokens(messages: Message[]): number {
+    return messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
+  }
+
+  /** 当前触发阈值。 */
+  getMaxTokens(): number {
+    return this.maxTokens;
+  }
+
+  /**
+   * 按预算自动决定 recentKeep 的压缩入口。
+   *
+   * 保留窗口默认占触发阈值的 30%（可用 QLING_COMPACT_RECENT_RATIO 调整）。
+   * 这样压缩后剩余上下文大致落在阈值的 30%~60%，不会"刚压缩完立刻又触发"。
+   *
+   * 2026-11 增强：压缩后**实际**再估一次 token。如果仍然超过阈值（摘要本身很长、
+   * 或 tool chain 保护把窗口撑大了），就缩小窗口重试一次。旧实现只"猜"窗口大小，
+   * 猜错的结果是下一轮立刻又触发压缩——每轮一次模型调用，白白烧钱。
+   */
+  async compactToBudget(
+    messages: Message[],
+    options: { theme?: string; recentRatio?: number; maxKeep?: number; verifyRatio?: number } = {}
+  ): Promise<CompactResult & { recentKeep: number; beforeTokens?: number; afterTokens?: number }> {
+    const ratioRaw = Number(options.recentRatio ?? process.env.QLING_COMPACT_RECENT_RATIO);
+    const ratio = Number.isFinite(ratioRaw) && ratioRaw > 0 ? Math.min(0.8, ratioRaw) : 0.3;
+    const verifyRaw = Number(options.verifyRatio ?? process.env.QLING_COMPACT_VERIFY_RATIO);
+    // 压缩后目标水位：默认阈值的 85%（即触发点本身），留一点余量给下一轮新增消息。
+    const verifyRatio = Number.isFinite(verifyRaw) && verifyRaw > 0 ? Math.min(0.95, verifyRaw) : 0.85;
+    const beforeTokens = this.estimateTokens(messages);
+    const maxKeep = options.maxKeep;
+
+    const firstKeep = resolveRecentKeepByBudget(messages, {
+      recentBudgetTokens: Math.max(500, Math.floor(this.maxTokens * ratio)),
+      maxKeep,
+    });
+    const first = await this.compactDetailed(messages, firstKeep, { theme: options.theme });
+    if (first.status !== "compacted") {
+      return { ...first, recentKeep: firstKeep, beforeTokens, afterTokens: beforeTokens };
+    }
+    let afterTokens = this.estimateTokens(first.messages);
+    let recentKeep = firstKeep;
+    let outcome = first;
+
+    // 压缩后仍在水位线以上 → 用更小的窗口重试一次（只重试一次，避免反复调用模型）。
+    const target = Math.floor(this.maxTokens * verifyRatio);
+    if (afterTokens > target && firstKeep > 2) {
+      const retryKeep = Math.max(
+        2,
+        Math.min(firstKeep - 1, resolveRecentKeepByBudget(messages, {
+          recentBudgetTokens: Math.max(400, Math.floor((this.maxTokens * ratio) / 2)),
+          maxKeep,
+        }))
+      );
+      if (retryKeep < firstKeep) {
+        const retry = await this.compactDetailed(messages, retryKeep, { theme: options.theme });
+        if (retry.status === "compacted") {
+          const retryTokens = this.estimateTokens(retry.messages);
+          if (retryTokens < afterTokens) {
+            outcome = retry;
+            recentKeep = retryKeep;
+            afterTokens = retryTokens;
+          }
+        }
+      }
+    }
+    return { ...outcome, recentKeep, beforeTokens, afterTokens };
+  }
+
+  /**
+   * 压缩净收益门禁。
+   *
+   * 摘要本身有固定开销（提示词模板 + "本会话从上一轮继续"之类的样板文字），
+   * 当历史很短时，摘要可能**比被替换掉的内容还长**。实测过 5 条消息
+   * `8610 → 8654.25 tokens`：压缩不但没省，反而多花 44 token，还白烧一次模型调用。
+   *
+   * 判据：压缩后估算 token 必须比压缩前**实质下降**（至少省 `minSavingsRatio`），
+   * 否则视为负收益，不应用结果。唯一的例外是压缩前已经超出硬阈值
+   * （`hardLimitRatio * maxTokens`）——那种情况再亏也得压，否则下一轮直接超窗。
+   */
+  shouldApplyCompaction(
+    beforeTokens: number,
+    afterTokens: number,
+    options: { minSavingsRatio?: number; hardLimitRatio?: number } = {}
+  ): boolean {
+    const minSavingsRaw = Number(options.minSavingsRatio ?? process.env.QLING_COMPACT_MIN_SAVINGS_RATIO);
+    const minSavings = Number.isFinite(minSavingsRaw) && minSavingsRaw >= 0 ? Math.min(0.9, minSavingsRaw) : 0.05;
+    const hardRaw = Number(options.hardLimitRatio ?? process.env.QLING_COMPACT_HARD_LIMIT_RATIO);
+    const hardRatio = Number.isFinite(hardRaw) && hardRaw > 0 ? Math.min(1.5, hardRaw) : 1;
+    // 已经越过硬阈值：无论省不省都得压，否则下一轮必然超窗失败。
+    if (beforeTokens > this.maxTokens * hardRatio) return true;
+    if (afterTokens >= beforeTokens) return false;
+    const saved = (beforeTokens - afterTokens) / Math.max(1, beforeTokens);
+    return saved >= minSavings;
   }
 
   // 执行压缩：摘要旧消息 + 保留 recent
@@ -329,12 +881,36 @@ export class ContextCompactor {
     // 用 user 消息注入摘要（AgentLoop.messages 不含 system role）
     const result: Message[] = [];
 
-    if (summary || conflictNote || theme) {
+    // 确定性事实台账：不经过模型，压缩后固定注入，避免摘要丢事实后模型重复劳动。
+    const factLedger = formatFactLedger(buildFactLedger(messages));
+    // 增量摘要：如果被压缩的旧历史里已经有上一次的摘要，把它作为"更早历史"的前缀
+    // 交给模型，而不是丢掉。否则第二次压缩会忘记第一次压缩保留的内容（长任务
+    // 里这是最典型的"越压越傻"）。
+    const priorSummary = oldMsgs
+      .filter(
+        (message) =>
+          message.synthetic_reason === "compaction_summary" &&
+          message.content.startsWith("【会话记忆摘要")
+      )
+      .map((message) => message.content)
+      .join("\n\n");
+    const summaryBody = [priorSummary, summary].filter((part) => part.trim()).join("\n\n");
+
+    if (factLedger) {
+      result.push({
+        role: "user",
+        content: factLedger,
+        synthetic_reason: "compaction_summary",
+        synthetic_key: `compact-ledger-${hashMessages(messages).slice(0, 12)}`,
+      });
+    }
+
+    if (summaryBody || conflictNote || theme) {
       const themeLine = theme ? `【保留主题】${theme}\n` : "";
       result.push({
         role: "user",
         content:
-          `【会话记忆摘要（压缩后）】\n${themeLine}${summary}${
+          `【会话记忆摘要（压缩后）】\n${themeLine}${summaryBody}${
             conflictNote ? `\n\n⚠️ 冲突警告：\n${conflictNote}` : ""
           }`,
         synthetic_reason: "compaction_summary",
@@ -348,7 +924,7 @@ export class ContextCompactor {
         message.synthetic_reason === "dynamic_context" ||
         message.synthetic_reason === "state_snapshot" ||
         message.synthetic_reason === "run_side_effects" ||
-        message.synthetic_reason === "verification_audit" ||
+        message.synthetic_reason === "plan_state" || message.synthetic_reason === "decision_ledger" || message.synthetic_reason === "verification_audit" ||
         message.synthetic_reason === "interrupted_run"
     );
     for (const message of deterministic) {
@@ -761,6 +1337,13 @@ export function validateCompactionCandidate(
 ): CompactionValidation {
   if (candidate.length === 0 && original.length > 0) {
     return { ok: false, reason: "candidate is empty" };
+  }
+
+  for (const requiredReason of ["plan_state", "decision_ledger"] as const) {
+    const hadReason = original.some((m) => m.synthetic_reason === requiredReason);
+    if (hadReason && !candidate.some((m) => m.synthetic_reason === requiredReason)) {
+      return { ok: false, reason: `active ${requiredReason} was dropped` };
+    }
   }
 
   const lastRealUser = [...original]

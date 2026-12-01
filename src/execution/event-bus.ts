@@ -57,7 +57,7 @@ export class ExecutionEventBus {
     return this.emit({ ...input, sessionId: this.runSessions.get(input.runId), type: "tool_started", status: "running", stage: "tool" });
   }
 
-  completeTool(input: { runId: string; attemptId: string; toolCallId: string; tool: string; failed?: boolean; policyRedirect?: boolean }): ExecutionEvent | undefined {
+  completeTool(input: { runId: string; attemptId: string; toolCallId: string; tool: string; failed?: boolean; policyRedirect?: boolean; inputDispatchAttempted?: boolean }): ExecutionEvent | undefined {
     if (this.terminalTools.has(input.toolCallId)) return undefined;
     this.terminalTools.add(input.toolCallId);
     return this.emit({
@@ -70,6 +70,7 @@ export class ExecutionEventBus {
       status: input.failed ? "failed" : "succeeded",
       stage: "tool",
       ...(input.policyRedirect ? { policyRedirect: true } : {}),
+      ...(input.tool === "computer_use" && typeof input.inputDispatchAttempted === "boolean" ? { inputDispatchAttempted: input.inputDispatchAttempted } : {}),
     });
   }
 

@@ -33,6 +33,14 @@ export interface ContextReport {
   savedSessionCount: number;
   latestSavedSessionAt: string | null;
   compactionBudgetSource: "window" | "model" | "legacy";
+  /**
+   * 本地 token 估计与压缩触发阈值。旧版 /context 只显示字符占用，
+   * 用户看不出"离自动压缩还有多远"——而这恰恰是最该被看见的一个数。
+   */
+  localTokens?: number;
+  compactionThreshold?: number;
+  /** 本地 token 估计 / 阈值，0~1；>=1 表示下一轮就会触发压缩。 */
+  compactionPressure?: number;
 }
 
 export interface ContextReportOptions {
@@ -134,6 +142,16 @@ export async function buildContextReport(
         ? estimateContextLayers([], { systemPrompt })
         : null;
 
+  const autoCfg = resolveAutoCompactConfig(
+    env,
+    typeof agentLoop.getModel === "function" ? agentLoop.getModel() : undefined
+  );
+  const localTokens =
+    Array.isArray(messages) && messages.length > 0 && agentLoop.compactor?.estimateTokens
+      ? agentLoop.compactor.estimateTokens(messages)
+      : undefined;
+  const compactionThreshold = autoCfg.maxTokens;
+
   return {
     sessionId: stats.sessionId || agentLoop.getSessionId?.() || "-",
     turnCount: Number(stats.turnCount ?? 0),
@@ -152,10 +170,12 @@ export async function buildContextReport(
     sessionsDir: join(stateDir, "sessions"),
     savedSessionCount: savedSessions.length,
     latestSavedSessionAt: savedSessions[0]?.updatedAt ?? null,
-    compactionBudgetSource: resolveAutoCompactConfig(
-      env,
-      typeof agentLoop.getModel === "function" ? agentLoop.getModel() : undefined
-    ).budgetSource,
+    compactionBudgetSource: autoCfg.budgetSource,
+    ...(typeof localTokens === "number" ? { localTokens } : {}),
+    compactionThreshold,
+    ...(typeof localTokens === "number" && compactionThreshold > 0
+      ? { compactionPressure: Math.round((localTokens / compactionThreshold) * 1000) / 1000 }
+      : {}),
   };
 }
 
@@ -199,6 +219,17 @@ export function formatContextReport(report: ContextReport): string[] {
           ["消息数", report.messageCount],
           ["压缩次数", report.compactions],
           ["压缩阈值", `source=${report.compactionBudgetSource ?? "legacy"}`],
+          ...(typeof report.localTokens === "number" && typeof report.compactionThreshold === "number"
+            ? [[
+                "本地 token 估计",
+                `${report.localTokens.toLocaleString()} / ${report.compactionThreshold.toLocaleString()}` +
+                  (typeof report.compactionPressure === "number"
+                    ? `（${Math.round(report.compactionPressure * 100)}%${
+                        report.compactionPressure >= 1 ? " · 下一轮将自动压缩" : ""
+                      }）`
+                    : ""),
+              ] as [string, string]]
+            : []),
         ],
       },
       {

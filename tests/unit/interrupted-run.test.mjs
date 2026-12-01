@@ -96,8 +96,15 @@ test("an open run trace is interrupted once and keeps saved tool results", async
       messages,
       traceStore: store,
     });
-    assert.equal(reloadedOriginal.interrupted, false);
-    assert.equal(reminderCount(reloadedOriginal.messages), 0);
+    // The closure reached disk, but this snapshot still contains the old run.
+    assert.equal(reloadedOriginal.interrupted, true);
+    assert.equal(reloadedOriginal.activeRun, null);
+    assert.equal(reminderCount(reloadedOriginal.messages), 1);
+    const alreadyReminded = await reconcileInterruptedSession({
+      activeRun, messages: reloadedOriginal.messages, traceStore: store,
+    });
+    assert.equal(alreadyReminded.reminderAdded, false);
+    assert.equal(alreadyReminded.messages, reloadedOriginal.messages);
 
     const raw = await readFile(store.getRunPath("sess_1", "run_1"), "utf8");
     assert.equal(raw.split('"status":"interrupted"').length - 1, 1);
@@ -141,6 +148,43 @@ test("a recovering run is not marked interrupted", async () => {
   }, [
     { type: "run_started", runId: "run_1", sessionId: "sess_1", status: "running", timestamp: 10 },
   ]);
+});
+
+test("recovery uses lifecycle evidence across the entire trace and isolates run IDs", async () => {
+  await withStore(async (store) => {
+    const file = store.getRunPath(activeRun.sessionId, activeRun.runId);
+    const event = (type, overrides = {}) => JSON.stringify({
+      type, runId: activeRun.runId, sessionId: activeRun.sessionId, timestamp: 10, ...overrides,
+    }) + "\n";
+    const padding = event("attempt").repeat(5000);
+    const recover = () => reconcileInterruptedSession({ activeRun, messages: [], traceStore: store });
+    await writeFile(file, event("run_started") + event("run_completed", { status: "succeeded" }) + padding);
+    assert.equal((await recover()).interrupted, false);
+    await writeFile(file, event("run_started") + event("run_completed", { runId: "other" }) + padding);
+    const result = await recover();
+    assert.equal(result.interrupted, true);
+    assert.equal(result.activeRun, null);
+    assert.equal(reminderCount(result.messages), 1);
+    assert.equal((await store.readRun(activeRun.sessionId, activeRun.runId)).at(-1).status, "interrupted");
+  }, [{ type: "run_started", ...activeRun }]);
+});
+
+test("a failed closure write leaves the original checkpoint available for a successful retry", async () => {
+  await withStore(async (store) => {
+    const messages = toolMessages();
+    const input = { activeRun, messages };
+    await assert.rejects(reconcileInterruptedSession({
+      ...input, traceStore: {
+        getRunPath: store.getRunPath.bind(store),
+        append: async () => { throw new Error("injected write failure"); },
+      },
+    }), /injected write failure/);
+    assert.equal(reminderCount(messages), 0);
+    const result = await reconcileInterruptedSession({ ...input, traceStore: store });
+    assert.equal(result.interrupted, true);
+    assert.equal(result.activeRun, null);
+    assert.equal(reminderCount(result.messages), 1);
+  }, [{ type: "run_started", ...activeRun }]);
 });
 
 test("trace tail drops a partial first line before detecting an open run", async () => {

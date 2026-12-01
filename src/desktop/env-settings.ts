@@ -1,0 +1,180 @@
+// ============================================================
+// Qling Desktop — Secure Provider & Env Settings Helper
+// API keys are write-only from Renderer and NEVER returned in plaintext.
+// ============================================================
+
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import * as path from "node:path";
+import {
+  apiKeyRequiredForEndpoint,
+  getProviderPreset,
+  knownModelsForProvider,
+  listProviderPresets,
+  lookupModelWindow,
+} from "../providers/presets.js";
+import { isUsableApiKey, providerApiKeyEnv } from "../providers/resolve-llm.js";
+import type {
+  DesktopPermissionMode,
+  DesktopProviderPresetSummary,
+  DesktopSettingsSnapshot,
+} from "./protocol.js";
+
+export function maskSecret(raw: string | undefined): string | null {
+  const value = String(raw ?? "").trim();
+  if (!isUsableApiKey(value)) return null;
+  if (value.length <= 8) return "••••••••";
+  return `${value.slice(0, 4)}••••${value.slice(-4)}`;
+}
+
+export function buildProviderPresetsSummary(): DesktopProviderPresetSummary[] {
+  return listProviderPresets().map((preset) => {
+    const known = knownModelsForProvider(preset.provider);
+    const models = Array.from(new Set([preset.model, ...known]));
+    return {
+      id: preset.id,
+      displayName: preset.displayName,
+      provider: preset.provider,
+      endpoint: preset.endpoint,
+      model: preset.model,
+      requiresApiKey: preset.requiresApiKey,
+      contextWindow: preset.contextWindow,
+      models,
+      tags: preset.tags,
+    };
+  });
+}
+
+export function buildSanitizedSettingsSnapshot(input: {
+  provider: string;
+  model: string;
+  endpoint: string;
+  apiKey: string;
+  permissionMode: DesktopPermissionMode;
+  workspaceDir: string;
+  stateDir: string;
+  envFile: string;
+}): DesktopSettingsSnapshot {
+  const requiresApiKey = apiKeyRequiredForEndpoint(input.endpoint, input.provider);
+  const usableKey = isUsableApiKey(input.apiKey);
+  const win = lookupModelWindow(input.model);
+  return {
+    provider: input.provider,
+    model: input.model,
+    endpoint: input.endpoint,
+    hasApiKey: usableKey || !requiresApiKey,
+    apiKeyMasked: maskSecret(input.apiKey),
+    requiresApiKey,
+    contextWindow: win?.contextWindow ?? getProviderPreset(input.provider)?.contextWindow ?? null,
+    permissionMode: input.permissionMode,
+    presets: buildProviderPresetsSummary(),
+    storagePaths: {
+      workspaceDir: input.workspaceDir,
+      stateDir: input.stateDir,
+      envFile: input.envFile,
+      sessionsDir: path.join(input.stateDir, "sessions"),
+      missionsDir: path.join(input.stateDir, "missions"),
+    },
+  };
+}
+
+function escapeEnvValue(value: string): string {
+  const clean = value.replace(/[\r\n]/g, "").trim();
+  if (/[\s#"'`]/.test(clean)) {
+    return JSON.stringify(clean);
+  }
+  return clean;
+}
+
+/** Records which provider the stored generic API key belongs to. */
+const API_KEY_OWNER_KEY = "QLING_LLM_API_KEY_PROVIDER";
+
+/** Reads a single key out of an existing .env body without disturbing the rest of the file. */
+function readEnvValue(body: string, key: string): string | null {
+  const match = new RegExp(`^\\s*${key}\\s*=\\s*(.*)$`, "m").exec(body);
+  if (!match) return null;
+  const raw = match[1].trim();
+  if (raw.startsWith('"') && raw.endsWith('"')) {
+    try {
+      return JSON.parse(raw) as string;
+    } catch {
+      return raw.slice(1, -1);
+    }
+  }
+  return raw;
+}
+
+export async function persistProviderEnvFile(
+  envFilePath: string,
+  patch: {
+    provider: string;
+    model: string;
+    endpoint: string;
+    apiKey?: string;
+  }
+): Promise<void> {
+  await mkdir(path.dirname(envFilePath), { recursive: true });
+  let existing = "";
+  try {
+    existing = await readFile(envFilePath, "utf8");
+  } catch {
+    existing = "";
+  }
+
+  const updates = new Map<string, string>();
+  const removals = new Set<string>();
+  updates.set("QLING_LLM_PROVIDER", patch.provider.trim());
+  updates.set("QLING_LLM_MODEL", patch.model.trim());
+  updates.set("QLING_LLM_ENDPOINT", patch.endpoint.trim());
+
+  const trimmedKey = patch.apiKey?.trim();
+  if (trimmedKey) {
+    updates.set("QLING_LLM_API_KEY", trimmedKey);
+    const providerEnv = providerApiKeyEnv(patch.provider);
+    if (providerEnv) {
+      updates.set(providerEnv, trimmedKey);
+    }
+    updates.set(API_KEY_OWNER_KEY, patch.provider.trim());
+  } else {
+    // Blank key + changed provider: the stored generic key belonged to the previous provider, so it
+    // must not be inherited by the new one (which would send it to a different endpoint on restart).
+    const previousProvider = readEnvValue(existing, API_KEY_OWNER_KEY) ?? readEnvValue(existing, "QLING_LLM_PROVIDER");
+    const nextProvider = patch.provider.trim();
+    if (previousProvider && previousProvider !== nextProvider) {
+      for (const key of ["QLING_LLM_API_KEY", providerApiKeyEnv(previousProvider), providerApiKeyEnv(nextProvider)]) {
+        if (key) removals.add(key);
+      }
+      removals.add(API_KEY_OWNER_KEY);
+    }
+  }
+
+  const lines = existing ? existing.split(/\r?\n/) : [];
+  const written = new Set<string>();
+  const nextLines: string[] = [];
+  for (const line of lines) {
+    const match = /^\s*([A-Z0-9_]+)\s*=/.exec(line);
+    const key = match?.[1];
+    if (key && removals.has(key)) continue;
+    if (key && updates.has(key)) {
+      written.add(key);
+      nextLines.push(`${key}=${escapeEnvValue(updates.get(key)!)}`);
+      continue;
+    }
+    nextLines.push(line);
+  }
+
+  for (const [key, value] of updates.entries()) {
+    if (!written.has(key)) {
+      nextLines.push(`${key}=${escapeEnvValue(value)}`);
+    }
+  }
+
+  const finalBody = nextLines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+  const tmpPath = `${envFilePath}.${process.pid}.tmp`;
+  await writeFile(tmpPath, finalBody, { encoding: "utf8", mode: 0o600 });
+  await rename(tmpPath, envFilePath);
+
+  // Sync current process.env for immediate consistency
+  for (const [key, value] of updates.entries()) {
+    process.env[key] = value;
+  }
+}

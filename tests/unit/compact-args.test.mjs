@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { parseCompactArgs } from "../../dist/session/compact-args.js";
 
 test("parseCompactArgs defaults", () => {
-  assert.deepEqual(parseCompactArgs([]), { recentKeep: 6, theme: undefined });
+  // explicitKeep=false 表示用户没指定条数，由 token 预算自动决定保留窗口。
+  assert.deepEqual(parseCompactArgs([]), { recentKeep: 6, explicitKeep: false, theme: undefined });
 });
 
 test("parseCompactArgs keep and theme forms", () => {

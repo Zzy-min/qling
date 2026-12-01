@@ -14,6 +14,7 @@ import {
   INTERRUPTED_RUN_REMINDER,
 } from "../session/interrupted-run.js";
 import { getPackageVersion } from "../package-version.js";
+import { isInternalUserNoise, INTERNAL_CONTEXT_BLOCK } from "../session/session-title.js";
 
 export interface AcpRunOutcome {
   status: string;
@@ -29,6 +30,7 @@ export interface AcpReplayMessage {
     function?: { name?: string; arguments?: string };
   }>;
   tool_call_id?: string;
+  synthetic_reason?: string;
   synthetic_key?: string;
 }
 
@@ -696,8 +698,11 @@ export class QlingAcpServer {
     try {
       for (let index = 0; index < messages.length; index += 1) {
         const message = messages[index];
+        if (message.synthetic_reason) continue;
         const text = typeof message.content === "string" ? message.content : "";
-        if (message.role === "user" && text) {
+        if (!text.trim()) continue;
+        if (message.role === "user") {
+          if (isInternalUserNoise(text) || INTERNAL_CONTEXT_BLOCK.test(text.trim())) continue;
           await this.sendTextChunk(session, client, "user_message_chunk", text);
         } else if (message.role === "assistant") {
           if (text) await this.sendTextChunk(session, client, "agent_message_chunk", text);

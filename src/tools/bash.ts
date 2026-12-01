@@ -14,6 +14,51 @@ import { getRuntimeExecutionIdentity, getRuntimeRootsFromEnv, resolveToolPath } 
 const MAX_COMMAND_LENGTH = 5000;
 const MAX_OUTPUT_BYTES = 1024 * 1024; // 1MB per stream
 
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
+const UTF8_LENIENT_DECODER = new TextDecoder("utf-8");
+let cachedGb18030Decoder: TextDecoder | null | undefined;
+
+function getGb18030Decoder(): TextDecoder | null {
+  if (cachedGb18030Decoder !== undefined) return cachedGb18030Decoder;
+  try {
+    cachedGb18030Decoder = new TextDecoder("gb18030");
+  } catch {
+    cachedGb18030Decoder = null;
+  }
+  return cachedGb18030Decoder;
+}
+
+/**
+ * Decode raw shell stdout/stderr bytes without corrupting Windows CP936/GB18030 diagnostics.
+ * Validates strict UTF-8 first (handling trailing multi-byte splits when truncated at cap),
+ * and falls back to GB18030 on win32 when legacy console tools emit local ANSI/OEM bytes.
+ */
+export function decodeShellOutput(
+  buf: Buffer,
+  options: { platform?: NodeJS.Platform; truncated?: boolean } = {}
+): string {
+  if (buf.byteLength === 0) return "";
+  const platform = options.platform ?? process.platform;
+  try {
+    return UTF8_FATAL_DECODER.decode(buf);
+  } catch {
+    if (options.truncated && buf.byteLength > 4) {
+      for (let trim = 1; trim <= 3; trim++) {
+        try {
+          return UTF8_FATAL_DECODER.decode(buf.subarray(0, buf.byteLength - trim));
+        } catch {
+          // keep probing trailing incomplete UTF-8 sequence
+        }
+      }
+    }
+    if (platform === "win32") {
+      const gbDecoder = getGb18030Decoder();
+      if (gbDecoder) return gbDecoder.decode(buf);
+    }
+    return UTF8_LENIENT_DECODER.decode(buf);
+  }
+}
+
 export function resolveBashLaunch(input: {
   platform: NodeJS.Platform;
   runtime: string | undefined;
@@ -142,14 +187,21 @@ export const bashTool: ToolDefinition = {
   effortHint: "medium",
 };
 
-export async function runBash(args: {
-  command: string;
-  cwd?: string;
-  timeout?: number;
-  background?: boolean;
-  env_allowlist?: string[];
-  env_inject?: Record<string, string>;
-}): Promise<ToolResult> {
+export async function runBash(
+  args: {
+    command: string;
+    cwd?: string;
+    timeout?: number;
+    background?: boolean;
+    env_allowlist?: string[];
+    env_inject?: Record<string, string>;
+  },
+  context?: { signal?: AbortSignal }
+): Promise<ToolResult> {
+  const abortSignal = context?.signal;
+  if (abortSignal?.aborted) {
+    return toolError("TOOL_CANCELED", "bash command canceled before execution");
+  }
   const command = String(args.command ?? "").trim();
   if (!command) {
     return toolError("BASH_EMPTY_COMMAND", "command is required");
@@ -207,6 +259,10 @@ export async function runBash(args: {
     );
   }
 
+  if (abortSignal?.aborted) {
+    return toolError("TOOL_CANCELED", "bash command canceled before execution");
+  }
+
   if (background) {
     try {
       const { getBackgroundTaskRegistry } = await import("../runtime/background-tasks.js");
@@ -254,40 +310,94 @@ export async function runBash(args: {
 
   return new Promise((resolve) => {
     const timeout = timeoutSec * 1000;
-    const proc = spawn(launch.shell, launch.shellArgs, {
+    const isWinCmd = process.platform === "win32" && launch.shell.toLowerCase() === "cmd.exe";
+    const spawnArgs =
+      isWinCmd && launch.shellArgs.length === 2 && launch.shellArgs[0] === "/c"
+        ? ["/d", "/s", "/c", `"${launch.shellArgs[1]}"`]
+        : launch.shellArgs;
+    const proc = spawn(launch.shell, spawnArgs, {
       cwd,
       env: buildSafeEnv(args.env_allowlist ?? [], args.env_inject ?? {}),
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
+      ...(isWinCmd ? { windowsVerbatimArguments: true } : {}),
+      detached: process.platform !== "win32",
     });
 
-    let stdout = "";
-    let stderr = "";
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
     let stdoutBytes = 0;
     let stderrBytes = 0;
     let stdoutTruncated = false;
     let stderrTruncated = false;
     let settled = false;
     let timedOut = false;
+    let aborted = false;
+    let killEscalationTimer: ReturnType<typeof setTimeout> | undefined;
+    let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
 
-    const appendCapped = (
-      current: string,
+    const terminateChildTree = () => {
+      if (process.platform === "win32") {
+        // Windows: 用 taskkill 强制终止进程树
+        if (proc.pid) {
+          try {
+            execFileSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], {
+              timeout: 5000,
+              windowsHide: true,
+              stdio: "ignore",
+            });
+          } catch {
+            try {
+              proc.kill();
+            } catch {
+              // ignore already exited
+            }
+          }
+        }
+      } else {
+        const signalGroup = (sig: NodeJS.Signals) => {
+          if (proc.pid) {
+            try {
+              process.kill(-proc.pid, sig);
+              return;
+            } catch {
+              // fallback to direct child signal
+            }
+          }
+          try {
+            proc.kill(sig);
+          } catch {
+            // ignore
+          }
+        };
+        signalGroup("SIGTERM");
+        killEscalationTimer = setTimeout(() => {
+          if (!settled) {
+            signalGroup("SIGKILL");
+          }
+        }, 2000);
+        killEscalationTimer.unref?.();
+      }
+    };
+
+    const appendCappedChunk = (
+      chunks: Buffer[],
       incoming: Buffer,
       currentBytes: number
-    ): { next: string; bytes: number; truncated: boolean } => {
+    ): { bytes: number; truncated: boolean } => {
       if (currentBytes >= MAX_OUTPUT_BYTES) {
-        return { next: current, bytes: currentBytes, truncated: true };
+        return { bytes: currentBytes, truncated: true };
       }
       const remaining = MAX_OUTPUT_BYTES - currentBytes;
       if (incoming.byteLength <= remaining) {
+        chunks.push(incoming);
         return {
-          next: current + incoming.toString(),
           bytes: currentBytes + incoming.byteLength,
           truncated: false,
         };
       }
+      chunks.push(incoming.subarray(0, remaining));
       return {
-        next: current + incoming.subarray(0, remaining).toString(),
         bytes: MAX_OUTPUT_BYTES,
         truncated: true,
       };
@@ -297,8 +407,27 @@ export async function runBash(args: {
       if (settled) return;
       settled = true;
 
+      const stdout = decodeShellOutput(
+        stdoutChunks.length === 1 ? stdoutChunks[0] : Buffer.concat(stdoutChunks, stdoutBytes),
+        { truncated: stdoutTruncated }
+      );
+      const stderr = decodeShellOutput(
+        stderrChunks.length === 1 ? stderrChunks[0] : Buffer.concat(stderrChunks, stderrBytes),
+        { truncated: stderrTruncated }
+      );
       const stdoutSuffix = stdoutTruncated ? `\n[stdout truncated at ${MAX_OUTPUT_BYTES} bytes]` : "";
       const stderrSuffix = stderrTruncated ? `\n[stderr truncated at ${MAX_OUTPUT_BYTES} bytes]` : "";
+
+      // 主动取消（AbortSignal）
+      if (aborted) {
+        resolve(
+          toolError(
+            "TOOL_CANCELED",
+            `killed by abort signal\nstdout:\n${stdout}${stdoutSuffix}\nstderr:\n${stderr}${stderrSuffix}`
+          )
+        );
+        return;
+      }
 
       // 超时
       if (timedOut) {
@@ -317,57 +446,89 @@ export async function runBash(args: {
           ? `stdout:\n${stdout}${stdoutSuffix}\nstderr:\n${stderr}${stderrSuffix}`
           : `${stdout || "(no output)"}${stdoutSuffix}`;
 
-      if ((code ?? 0) !== 0) {
-        resolve(toolError("BASH_EXIT_NON_ZERO", `exit code: ${code ?? "null"}\n${combined}`));
+      if (code !== 0 || signal) {
+        resolve({ ...toolError("BASH_EXIT_NON_ZERO", `exit code: ${code ?? "null"}\n${combined}`), meta: { command, exitCode: code, signal } });
         return;
       }
 
       if (stderr.trim()) {
-        resolve(toolSuccess(combined));
+        resolve({ ...toolSuccess(combined), meta: { command, exitCode: code } });
       } else {
-        resolve(toolSuccess(combined));
+        resolve({ ...toolSuccess(combined), meta: { command, exitCode: code } });
       }
     };
 
     // 超时控制
     const timer = setTimeout(() => {
       timedOut = true;
-      if (process.platform === "win32") {
-        // Windows: 用 taskkill 强制终止进程树
-        try {
-          execFileSync("taskkill", ["/pid", String(proc.pid), "/T", "/F"], { timeout: 5000 });
-        } catch {
-          proc.kill();
-        }
-      } else {
-        proc.kill("SIGTERM");
-        setTimeout(() => {
-          if (!settled) proc.kill("SIGKILL");
-        }, 2000);
-      }
+      terminateChildTree();
     }, timeout);
 
+    const onAbort = () => {
+      if (settled || aborted) return;
+      aborted = true;
+      clearTimeout(timer);
+      terminateChildTree();
+    };
+
+    if (abortSignal) {
+      if (abortSignal.aborted) {
+        onAbort();
+      } else {
+        abortSignal.addEventListener("abort", onAbort, { once: true });
+      }
+    }
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (killEscalationTimer !== undefined) {
+        clearTimeout(killEscalationTimer);
+        killEscalationTimer = undefined;
+      }
+      if (exitDrainTimer !== undefined) {
+        clearTimeout(exitDrainTimer);
+        exitDrainTimer = undefined;
+      }
+      if (abortSignal) {
+        abortSignal.removeEventListener("abort", onAbort);
+      }
+    };
+
     proc.stdout?.on("data", (chunk: Buffer) => {
-      const next = appendCapped(stdout, chunk, stdoutBytes);
-      stdout = next.next;
+      const next = appendCappedChunk(stdoutChunks, chunk, stdoutBytes);
       stdoutBytes = next.bytes;
       stdoutTruncated ||= next.truncated;
     });
 
     proc.stderr?.on("data", (chunk: Buffer) => {
-      const next = appendCapped(stderr, chunk, stderrBytes);
-      stderr = next.next;
+      const next = appendCappedChunk(stderrChunks, chunk, stderrBytes);
       stderrBytes = next.bytes;
       stderrTruncated ||= next.truncated;
     });
 
+    // Windows GUI apps launched via `start "" <app>` inside cmd.exe can inherit
+    // stdout/stderr pipe handles after cmd.exe itself exits. Drain briefly and resolve
+    // instead of hanging until the 120s tool timeout.
+    proc.on("exit", (code, signal) => {
+      if (process.platform === "win32" && !settled && exitDrainTimer === undefined) {
+        exitDrainTimer = setTimeout(() => {
+          if (settled) return;
+          try { proc.stdout?.destroy(); } catch {}
+          try { proc.stderr?.destroy(); } catch {}
+          cleanup();
+          finish(code, signal);
+        }, 1500);
+        exitDrainTimer.unref?.();
+      }
+    });
+
     proc.on("close", (code, signal) => {
-      clearTimeout(timer);
+      cleanup();
       finish(code, signal);
     });
 
     proc.on("error", (err) => {
-      clearTimeout(timer);
+      cleanup();
       if (!settled) {
         settled = true;
         resolve(toolError("BASH_SPAWN_ERROR", `spawn error: ${err.message}`));
@@ -405,12 +566,19 @@ export function buildSafeEnv(envAllowlist: string[], envInject: Record<string, s
     "TERM",
     "LANG",
     "LC_ALL",
+    "PYTHONIOENCODING",
+    "PYTHONUTF8",
   ]);
 
   for (const [key, value] of Object.entries(process.env)) {
     if (!isProtectedToolEnvKey(key) && (key.startsWith("QLING_") || baseKeys.has(key.toUpperCase()))) {
       safe[key] = value;
     }
+  }
+
+  if (process.platform === "win32") {
+    if (!safe.PYTHONIOENCODING) safe.PYTHONIOENCODING = "utf-8";
+    if (!safe.PYTHONUTF8) safe.PYTHONUTF8 = "1";
   }
 
   for (const key of envAllowlist) {

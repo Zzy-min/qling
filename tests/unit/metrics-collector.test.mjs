@@ -93,9 +93,14 @@ describe("MetricsCollector", () => {
     for (let i = 0; i < 110; i++) {
       collector.record({ type: "turn_complete", data: { turn: i } });
     }
-    // auto-flush should have been triggered at 100
-
-    const events = await collector.query({ session_id: "session-autoflush" });
+    // `record()` starts the auto-flush but does not return its promise, so poll until the buffered
+    // events are actually on disk instead of assuming the write already landed.
+    const deadline = Date.now() + 5000;
+    let events = await collector.query({ session_id: "session-autoflush" });
+    while (events.length < 100 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      events = await collector.query({ session_id: "session-autoflush" });
+    }
     assert.ok(events.length >= 100, "auto-flush should have written at least 100 events");
   });
 

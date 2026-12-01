@@ -5,6 +5,7 @@
 
 import type { AgentConfig } from "../types.js";
 import { AgentLoop } from "../agent-loop.js";
+import type { TaskCompletionStatus } from "../execution/types.js";
 import {
   type SubAgentRole,
   buildRoleSystemPreamble,
@@ -45,7 +46,25 @@ export interface SubtaskResult {
   usage: UsageLedgerSnapshot;
   usageIsIncomplete: boolean;
   backgroundTaskId?: string;
+  /**
+   * 子代理自报的完成判定（来自 AgentLoop 的结果判定器）。
+   * success 只有在判定为 completed 且确有产出时才为 true；
+   * 这里保留原始判定，方便父代理区分"跑完了"和"跑完了但没做成"。
+   */
+  completionStatus?: TaskCompletionStatus;
+  /** success=false 时的机器可读原因 */
+  failureReason?: SubtaskFailureReason;
 }
+
+export type SubtaskFailureReason =
+  | "empty_output"
+  | "incomplete"
+  | "partially_completed"
+  | "failed"
+  | "canceled"
+  | "exhausted"
+  | "paused"
+  | "run_error";
 
 interface TimeoutController {
   setTimeout(callback: () => void, timeoutMs: number): unknown;
@@ -142,6 +161,8 @@ export class SubtaskRunner {
 
     let rawOutput = "";
     let success = false;
+    let completionStatus: TaskCompletionStatus | undefined;
+    let failureReason: SubtaskFailureReason | undefined;
     let backgroundTaskId: string | undefined;
     let backgrounded = false;
     let usage: UsageLedgerSnapshot = {
@@ -152,19 +173,28 @@ export class SubtaskRunner {
       usageIsIncomplete: true,
       incompleteReasons: ["subagent_not_started"],
     };
-    const operation = subAgent.run();
+    // 用 runDetailed() 而不是 run()：run() 只返回文本，把结果判定丢掉了，
+    // 于是"模型返回空响应"或"计划未完成"也会被当成 success=true。
+    // 父代理拿到的 ok 计数因此会虚高，聚合报告看起来成功但没有任何产出。
+    const operation = subAgent.runDetailed();
     try {
-      rawOutput = await runWithTimeout(operation, timeout);
-      success = true;
+      const outcome = await runWithTimeout(operation, timeout);
+      rawOutput = outcome.text;
+      completionStatus = outcome.status === "succeeded" ? outcome.completionStatus : undefined;
+      const verdict = classifySubtaskOutcome(outcome.status, outcome.text, completionStatus);
+      success = verdict.success;
+      failureReason = verdict.failureReason;
     } catch (err) {
       const message = (err as Error).message;
       if (message.startsWith("Subtask timeout after")) {
         const task = getBackgroundTaskRegistry().startPromise({
           label: `subagent:${role}:${config.task.slice(0, 80)}`,
           cwd: this.parentConfig.runtime?.workspaceDir ?? process.cwd(),
-          promise: operation.finally(async () => {
-            await subAgent.shutdown().catch(() => undefined);
-          }),
+          promise: operation
+            .then((outcome) => outcome.text)
+            .finally(async () => {
+              await subAgent.shutdown().catch(() => undefined);
+            }),
           onCancel: () => subAgent.shutdown(),
           timeoutMs: Math.max(timeout, 10 * 60 * 1000),
           owner: {
@@ -175,10 +205,13 @@ export class SubtaskRunner {
         backgroundTaskId = task.taskId;
         backgrounded = true;
         rawOutput = `子代理前台等待 ${timeout}ms 后转入后台；task_id=${task.taskId}`;
-        success = true;
+        // 转入后台只说明"还没结果"，不等于成功；父代理不应把它计入 ok。
+        success = false;
+        failureReason = "paused";
       } else {
         rawOutput = message;
         success = false;
+        failureReason = "run_error";
       }
     } finally {
       usage = subAgent.getUsageSnapshot();
@@ -246,7 +279,56 @@ export class SubtaskRunner {
       usage,
       usageIsIncomplete: usage.usageIsIncomplete,
       backgroundTaskId,
+      completionStatus,
+      failureReason,
     };
+  }
+}
+
+/**
+ * 判定子代理是否真的做成了事。
+ *
+ * 旧实现只要 AgentLoop 没抛异常就记 success=true，于是两类假成功会漏出去：
+ *   1. 模型返回空响应后主动暂停 —— 文本是"模型返回空响应…已暂停"，却算成功；
+ *   2. 结果判定器给出 incomplete/partially_completed —— 计划步骤没跑完，也算成功。
+ * 两者都会让父代理的 ok 计数虚高，聚合报告"全部成功"但实际零产出。
+ *
+ * 这里以 AgentLoop 的 completionStatus 为准，并用"是否有非空正文"兜底：
+ * 空输出永远不算成功，因为子代理的全部价值就是带回内容。
+ */
+export function classifySubtaskOutcome(
+  status: string,
+  text: string,
+  completionStatus?: TaskCompletionStatus
+): { success: boolean; failureReason?: SubtaskFailureReason } {
+  const body = String(text ?? "").trim();
+  if (status !== "succeeded") {
+    const reason: SubtaskFailureReason =
+      status === "canceled"
+        ? "canceled"
+        : status === "exhausted"
+          ? "exhausted"
+          : status === "paused"
+            ? "paused"
+            : "failed";
+    return { success: false, failureReason: reason };
+  }
+  if (!body) {
+    return { success: false, failureReason: "empty_output" };
+  }
+  switch (completionStatus) {
+    case "completed_verified":
+    case "completed_unverified":
+      return { success: true };
+    case "partially_completed":
+      return { success: false, failureReason: "partially_completed" };
+    case "incomplete":
+      return { success: false, failureReason: "incomplete" };
+    case "failed":
+      return { success: false, failureReason: "failed" };
+    default:
+      // 判定器没有给出结论时，有正文即视为成功（保持旧行为，避免误伤）。
+      return { success: true };
   }
 }
 

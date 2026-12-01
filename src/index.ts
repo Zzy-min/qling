@@ -40,7 +40,8 @@ import {
 } from "./cli/channel-bootstrap.js";
 import { buildToolRegistry } from "./tools/index.js";
 import { runSetup } from "./cli/setup.js";
-import { checkOnboarding } from "./onboarding/tutorial.js";
+import { prepareStartupConnection } from "./cli/first-run.js";
+import { runAuthCli } from "./cli/auth.js";
 import type { AgentConfig } from "./types.js";
 import type { Mission, MissionEvent } from "./mission/types.js";
 import { MissionManager } from "./mission/manager.js";
@@ -409,22 +410,6 @@ async function main() {
     process.exit(0);
   }
 
-  // chat/repl：尽早安静启动（只留顶栏+输入框）；Dashboard 仍可后台默认起
-  if (decision.mode === "chat" || decision.mode === "repl") {
-    const { enterBootQuietMode } = await import("./runtime/console-guard.js");
-    enterBootQuietMode();
-  }
-
-  // v0.4 / Phase 1.4 Onboarding（仅交互模式；非 TTY 跳过）
-  if (decision.mode === "chat" || decision.mode === "repl") {
-    const { hasAnyConfiguredApiKey } = await import("./providers/resolve-llm.js");
-    const needSetup = !hasAnyConfiguredApiKey(process.env);
-    await checkOnboarding({
-      stateDir: decision.global.fileStateDir,
-      needSetup,
-    });
-  }
-
   for (const warning of decision.warnings) {
     console.error(`Warning: ${warning}`);
   }
@@ -438,6 +423,25 @@ async function main() {
     return;
   }
 
+  // Resolve the actual selected connection before starting quiet mode or constructing AgentLoop.
+  const authStateDir = loaded.config.runtime.file_state_dir;
+  if (decision.mode === "login" || decision.mode === "logout" || decision.mode === "auth") {
+    process.exitCode = await runAuthCli(decision.mode, decision.subArgs, authStateDir);
+    return;
+  }
+  if (decision.mode === "setup") { await runSetup({stateDir:authStateDir}); return; }
+  const connection = await prepareStartupConnection({mode:decision.mode,json:jsonMode,
+    isTTY:Boolean(process.stdin.isTTY && process.stdout.isTTY),loaded,cli:decision.global,load:loadQlingConfig});
+  if (connection.status === "cancelled") return;
+  if (connection.status === "required") {
+    reportError("LLM_CONNECTION_REQUIRED", "当前提供商缺少可用连接；请在交互式终端运行 qling setup，并检查显式 --provider/--endpoint 参数。");
+    process.exitCode=1;return;
+  }
+  loaded=connection.loaded;
+  if (decision.mode === "chat" || decision.mode === "repl") {
+    const { enterBootQuietMode } = await import("./runtime/console-guard.js");
+    enterBootQuietMode();
+  }
   for (const warning of loaded.warnings) {
     console.error(`Warning: ${warning}`);
   }
@@ -455,14 +459,10 @@ async function main() {
   };
 
   // v0.3 Management Subcommands
-  if (decision.mode === "setup") {
-    await runSetup();
-    return;
-  }
 
   if (decision.mode === "bootstrap") {
     await runBootstrap(decision.subArgs, {
-      setupRunner: runSetup,
+      setupRunner: () => runSetup({stateDir}),
       doctorRunner: () => buildCliDoctorLines(loaded.config),
       stateDir: loaded.config.runtime.file_state_dir,
     });
@@ -1081,6 +1081,50 @@ async function main() {
         return;
       }
     }
+  }
+
+  if (decision.mode === "desktop") {
+    const repoRoot = path.resolve(DIST_DIR, "..");
+    const desktopDir = path.join(repoRoot, "desktop");
+    const electronExe = process.platform === "win32"
+      ? path.join(desktopDir, "node_modules", "electron", "dist", "electron.exe")
+      : path.join(desktopDir, "node_modules", ".bin", "electron");
+    const rendererIndex = path.join(desktopDir, "dist", "renderer", "index.html");
+    // The published npm/portable package intentionally omits `desktop/`, so a missing desktop
+    // directory means this installation can never host the runtime and the developer instructions
+    // below would be unactionable. Fail with an install-route hint instead of a broken command.
+    if (!fs.existsSync(desktopDir)) {
+      console.error("❌ 当前安装包不包含 Qling Desktop 桌面运行时（npm/便携版不含 desktop/ 目录）。");
+      console.error("请改用包含桌面端的发行包（如桌面安装版），或在源码仓库中检出后运行：npm run desktop:build");
+      process.exit(1);
+    }
+    if (!fs.existsSync(electronExe)) {
+      console.error(`❌ 未找到 Electron 桌面运行时：${electronExe}`);
+      console.error("请先在仓库目录运行：npm --prefix desktop install && node desktop/node_modules/electron/install.js");
+      process.exit(1);
+    }
+    if (!fs.existsSync(rendererIndex)) {
+      console.error(`❌ 未找到桌面前端编译产物：${rendererIndex}，请先运行 npm run desktop:build`);
+      process.exit(1);
+    }
+    const { spawn } = await import("node:child_process");
+    const workspaceArg = loaded.config.runtime.workspace_dir || process.cwd();
+    const args = [desktopDir, "--workspace", workspaceArg, ...decision.subArgs];
+    const child = spawn(electronExe, args, {
+      cwd: desktopDir,
+      detached: !decision.subArgs.includes("--smoke"),
+      stdio: decision.subArgs.includes("--smoke") ? "inherit" : "ignore",
+      env: { ...process.env, QLING_NODE_BIN: process.execPath },
+    });
+    if (decision.subArgs.includes("--smoke")) {
+      const code = await new Promise<number>((resolve) => {
+        child.once("exit", (c) => resolve(c ?? 1));
+      });
+      process.exit(code);
+    }
+    child.unref();
+    console.error(`🖥️ 已启动 Qling Desktop 原生桌面端（工作区：${workspaceArg}）`);
+    return;
   }
 
   const staticEnabled: Record<string, boolean> = {};

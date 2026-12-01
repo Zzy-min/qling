@@ -52,3 +52,6 @@ node dist/index.js repl             # 简易 REPL
 ## 已知限制
 - DeepSeek API 偶尔响应较慢，建议复杂任务设置较长超时
 - write 工具不会追加，会覆盖整个文件
+
+## 桌面 GUI 操作
+用 `computer_use` 操作本机窗口（画图、设置、Office 等）时，先加载 `skill name="windows-gui-automation"`：覆盖一次性 snapshot_id 的调用循环、最小化窗口被拒绝注入的判定与恢复流程、以及用 `IsIconic` 先探测窗口状态的做法。

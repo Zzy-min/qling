@@ -1,9 +1,11 @@
+import { loginCommand, logoutCommand, authCommand } from "./auth.js";
 import { SlashCommand } from "./types.js";
 import { helpCommand } from "./help.js";
 import { clearCommand } from "./clear.js";
 import { quitCommand } from "./quit.js";
 import { statusCommand } from "./status.js";
 import { skillCommand } from "./skill.js";
+import { refineCommand } from "./refine.js";
 import { dashboardCommand } from "./dashboard.js";
 import { configCommand } from "./config.js";
 import { detachCommand } from "./detach.js";
@@ -70,6 +72,9 @@ import { basename, join } from "path";
 
 export const COMMANDS: SlashCommand[] = [
   helpCommand,
+  loginCommand,
+  logoutCommand,
+  authCommand,
   initCommand,
   sessionsCommand,
   resumeCommand,
@@ -91,6 +96,7 @@ export const COMMANDS: SlashCommand[] = [
   commitCommand,
   copyCommand,
   skillCommand,
+  refineCommand,
   dashboardCommand,
   configCommand,
   detachCommand,

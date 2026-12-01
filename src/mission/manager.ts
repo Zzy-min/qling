@@ -6,7 +6,17 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 import { existsSync } from "fs";
-import { Mission, MissionStatus, MissionEvent } from "./types.js";
+import {
+  Mission,
+  MissionPriority,
+  MissionStatus,
+  MissionEvent,
+  MissionLifecyclePhase,
+  MissionUnknownSideEffect,
+  lifecyclePhaseToMissionStatus,
+  missionStatusToLifecyclePhase,
+} from "./types.js";
+import type { ExecutionStrategyTier, TaskCompletionStatus } from "../execution/types.js";
 import { notifyMissionLog, notifyMissionProgress } from "./progress-notify.js";
 import {
   atomicWriteJson,
@@ -16,6 +26,12 @@ import {
 
 const TERMINAL_STATUSES = new Set<MissionStatus>(["succeeded", "exhausted", "failed", "canceled"]);
 const PAUSABLE_STATUSES = new Set<MissionStatus>(["queued", "running", "blocked"]);
+const PRIORITY_WEIGHT: Record<MissionPriority, number> = {
+  critical: 4,
+  high: 3,
+  normal: 2,
+  low: 1,
+};
 
 /** Existence probe only. Callers must pass signal 0; this wrapper never chooses another signal. */
 export type MissionProcessProbe = (pid: number, signal: 0) => boolean;
@@ -58,13 +74,38 @@ export class MissionManager {
     name: string,
     description: string,
     sessionId: string,
-    options: { sourceMissionId?: string } = {}
+    options: {
+      sourceMissionId?: string;
+      strategyTier?: ExecutionStrategyTier;
+      dependsOn?: string[];
+      priority?: MissionPriority;
+      timeoutMs?: number;
+    } = {}
   ): Promise<Mission> {
+    const dependsOn = options.dependsOn
+      ? [...new Set(options.dependsOn.map((d) => d.trim()).filter(Boolean))]
+      : undefined;
+    if (dependsOn && dependsOn.length > 0) {
+      for (const depId of dependsOn) {
+        if (!this.missions.has(depId)) {
+          throw this.createMissionError(
+            "MISSION_DEPENDENCY_NOT_FOUND",
+            `dependency mission not found: ${depId}`,
+            400
+          );
+        }
+      }
+    }
     const mission: Mission = {
       id: `msn_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       name,
       description,
       status: "queued",
+      lifecyclePhase: "pending",
+      ...(options.strategyTier ? { strategyTier: options.strategyTier } : {}),
+      ...(dependsOn && dependsOn.length > 0 ? { dependsOn } : {}),
+      ...(options.priority ? { priority: options.priority } : {}),
+      ...(typeof options.timeoutMs === "number" && options.timeoutMs > 0 ? { timeoutMs: options.timeoutMs } : {}),
       sessionId,
       sourceMissionId: options.sourceMissionId,
       lastContext: [],
@@ -87,6 +128,7 @@ export class MissionManager {
       data: {
         from: null,
         to: "queued",
+        lifecyclePhase: "pending",
         reason: "mission_created",
         sourceMissionId: options.sourceMissionId ?? null,
       },
@@ -102,8 +144,17 @@ export class MissionManager {
   ): Promise<Mission> {
     const mission = this.getMissionOrThrow(id);
     const previousStatus = mission.status;
+    const previousPhase = mission.lifecyclePhase ?? missionStatusToLifecyclePhase(previousStatus, mission.completionStatus);
 
     mission.status = status;
+    if (typeof meta.completionStatus === "string") {
+      mission.completionStatus = meta.completionStatus as TaskCompletionStatus;
+    }
+    if (typeof meta.lifecyclePhase === "string") {
+      mission.lifecyclePhase = meta.lifecyclePhase as MissionLifecyclePhase;
+    } else {
+      mission.lifecyclePhase = missionStatusToLifecyclePhase(status, mission.completionStatus);
+    }
     if (status === "running") mission.ownerPid = process.pid;
     if (error) mission.error = error;
     else if (status !== "failed") delete mission.error;
@@ -120,6 +171,8 @@ export class MissionManager {
       data: {
         from: previousStatus,
         to: status,
+        fromPhase: previousPhase,
+        toPhase: mission.lifecyclePhase,
         error: error ? { ...error } : null,
         ...meta,
       },
@@ -127,6 +180,29 @@ export class MissionManager {
     // Phase 3.5: 可选 Telegram/Slack 进度推送（失败不阻断使命）
     void notifyMissionProgress(mission, previousStatus, status).catch(() => undefined);
     return mission;
+  }
+
+  async transitionLifecyclePhase(
+    id: string,
+    phase: MissionLifecyclePhase,
+    options: {
+      reason?: string;
+      completionStatus?: TaskCompletionStatus;
+      strategyTier?: ExecutionStrategyTier;
+      planProgress?: Mission["planProgress"];
+      error?: Mission["error"];
+    } = {}
+  ): Promise<Mission> {
+    const mission = this.getMissionOrThrow(id);
+    if (options.strategyTier) mission.strategyTier = options.strategyTier;
+    if (options.planProgress) mission.planProgress = { ...options.planProgress };
+    if (options.completionStatus) mission.completionStatus = options.completionStatus;
+    const mappedStatus = lifecyclePhaseToMissionStatus(phase);
+    return this.updateStatus(id, mappedStatus, options.error, {
+      lifecyclePhase: phase,
+      ...(options.completionStatus ? { completionStatus: options.completionStatus } : {}),
+      ...(options.reason ? { reason: options.reason } : {}),
+    });
   }
 
   getMission(id: string): Mission | undefined {
@@ -146,6 +222,105 @@ export class MissionManager {
       .sort((a, b) => b.createdAt - a.createdAt);
   }
 
+  /**
+   * Core 5.0: Dependency-aware, priority-ordered, concurrency-bounded scheduler.
+   * Returns queued missions whose dependencies have all succeeded and that have
+   * no unresolved unknown side effects, capped by available concurrency slots.
+   */
+  getRunnableMissions(options: { maxConcurrent?: number } = {}): Mission[] {
+    const rawMax = options.maxConcurrent;
+    const maxConcurrent =
+      typeof rawMax === "number" && Number.isFinite(rawMax) ? Math.max(1, Math.floor(rawMax)) : 4;
+    const runningCount = [...this.missions.values()].filter((m) => m.status === "running").length;
+    const availableSlots = Math.max(0, maxConcurrent - runningCount);
+    if (availableSlots === 0) return [];
+
+    const candidates = [...this.missions.values()].filter((mission) => {
+      if (mission.status !== "queued") return false;
+      if ((mission.pendingSideEffectVerifications?.length ?? 0) > 0) return false;
+      if (mission.dependsOn && mission.dependsOn.length > 0) {
+        return mission.dependsOn.every((depId) => this.missions.get(depId)?.status === "succeeded");
+      }
+      return true;
+    });
+
+    candidates.sort((a, b) => {
+      const pa = PRIORITY_WEIGHT[a.priority ?? "normal"];
+      const pb = PRIORITY_WEIGHT[b.priority ?? "normal"];
+      if (pa !== pb) return pb - pa;
+      return a.createdAt - b.createdAt;
+    });
+
+    return candidates.slice(0, availableSlots);
+  }
+
+  /**
+   * Core 5.0: Record an unverified non-idempotent side effect so crash/timeout
+   * recovery forces verification instead of blind replay.
+   */
+  async recordUnknownSideEffect(
+    id: string,
+    entry: Omit<MissionUnknownSideEffect, "recordedAt"> & { recordedAt?: number }
+  ): Promise<Mission> {
+    const mission = this.getMissionOrThrow(id);
+    const list = mission.pendingSideEffectVerifications ?? [];
+    if (!list.some((item) => item.toolCallId === entry.toolCallId)) {
+      list.push({
+        toolCallId: entry.toolCallId,
+        tool: entry.tool,
+        recordedAt: entry.recordedAt ?? Date.now(),
+        ...(entry.reason ? { reason: entry.reason } : {}),
+      });
+    }
+    mission.pendingSideEffectVerifications = list;
+    mission.updatedAt = Date.now();
+    await this.saveMission(mission);
+    await this.appendEvent({
+      missionId: id,
+      type: "log",
+      timestamp: Date.now(),
+      data: {
+        message: `unknown side effect recorded for tool ${entry.tool} (${entry.toolCallId})`,
+        toolCallId: entry.toolCallId,
+        tool: entry.tool,
+      },
+    });
+    return mission;
+  }
+
+  /**
+   * Core 5.0: Clear verified side effects once operator/state check confirms
+   * whether the external operation took effect.
+   */
+  async acknowledgeSideEffectVerification(
+    id: string,
+    toolCallIds?: string[]
+  ): Promise<Mission> {
+    const mission = this.getMissionOrThrow(id);
+    const current = mission.pendingSideEffectVerifications ?? [];
+    if (toolCallIds && toolCallIds.length > 0) {
+      const removeSet = new Set(toolCallIds);
+      mission.pendingSideEffectVerifications = current.filter((item) => !removeSet.has(item.toolCallId));
+    } else {
+      mission.pendingSideEffectVerifications = [];
+    }
+    if (mission.pendingSideEffectVerifications.length === 0) {
+      delete mission.pendingSideEffectVerifications;
+    }
+    mission.updatedAt = Date.now();
+    await this.saveMission(mission);
+    await this.appendEvent({
+      missionId: id,
+      type: "control",
+      timestamp: Date.now(),
+      data: {
+        action: "acknowledge_side_effect_verification",
+        clearedToolCallIds: toolCallIds ?? "all",
+      },
+    });
+    return mission;
+  }
+
   async updateExecutionSnapshot(
     id: string,
     snapshot: {
@@ -153,6 +328,10 @@ export class MissionManager {
       workflowRunId?: string;
       lastContext?: Mission["lastContext"];
       metrics?: Partial<Mission["metrics"]>;
+      lifecyclePhase?: MissionLifecyclePhase;
+      completionStatus?: TaskCompletionStatus;
+      strategyTier?: ExecutionStrategyTier;
+      planProgress?: Mission["planProgress"];
     }
   ): Promise<Mission> {
     const mission = this.getMissionOrThrow(id);
@@ -160,6 +339,10 @@ export class MissionManager {
     if (snapshot.workflowRunId) mission.workflowRunId = snapshot.workflowRunId;
     if (snapshot.lastContext) mission.lastContext = snapshot.lastContext.map((message) => ({ ...message }));
     if (snapshot.metrics) mission.metrics = { ...mission.metrics, ...snapshot.metrics };
+    if (snapshot.lifecyclePhase) mission.lifecyclePhase = snapshot.lifecyclePhase;
+    if (snapshot.completionStatus) mission.completionStatus = snapshot.completionStatus;
+    if (snapshot.strategyTier) mission.strategyTier = snapshot.strategyTier;
+    if (snapshot.planProgress) mission.planProgress = { ...snapshot.planProgress };
     mission.updatedAt = Date.now();
     await this.saveMission(mission);
     return mission;
@@ -183,7 +366,14 @@ export class MissionManager {
     );
     for (const mission of orphaned) {
       if (this.missions.get(mission.id)?.status !== "running") continue;
-      await this.updateStatus(mission.id, "paused", undefined, { reason: "interrupted_on_restart" });
+      if ((mission.pendingSideEffectVerifications?.length ?? 0) > 0) {
+        await this.updateStatus(mission.id, "blocked", undefined, {
+          reason: "pending_side_effect_verification",
+          lifecyclePhase: "waiting_approval",
+        });
+      } else {
+        await this.updateStatus(mission.id, "paused", undefined, { reason: "interrupted_on_restart" });
+      }
     }
   }
 
@@ -222,7 +412,15 @@ export class MissionManager {
   }
 
   async resumeMission(id: string, reason?: string): Promise<Mission> {
-    return this.applyControlTransition(id, "resume", "queued", new Set(["paused"]), reason);
+    const mission = this.getMissionOrThrow(id);
+    if ((mission.pendingSideEffectVerifications?.length ?? 0) > 0) {
+      throw this.createMissionError(
+        "MISSION_SIDE_EFFECT_UNVERIFIED",
+        `mission ${id} has ${mission.pendingSideEffectVerifications!.length} unverified side effect(s); call acknowledgeSideEffectVerification before resume`,
+        409
+      );
+    }
+    return this.applyControlTransition(id, "resume", "queued", new Set(["paused", "blocked"]), reason);
   }
 
   async cancelMission(id: string, reason?: string): Promise<Mission> {
@@ -265,6 +463,10 @@ export class MissionManager {
 
     return this.createMission(mission.name, mission.description, mission.sessionId, {
       sourceMissionId: mission.id,
+      ...(mission.strategyTier ? { strategyTier: mission.strategyTier } : {}),
+      ...(mission.dependsOn && mission.dependsOn.length > 0 ? { dependsOn: mission.dependsOn } : {}),
+      ...(mission.priority ? { priority: mission.priority } : {}),
+      ...(typeof mission.timeoutMs === "number" && mission.timeoutMs > 0 ? { timeoutMs: mission.timeoutMs } : {}),
     });
   }
 

@@ -67,14 +67,32 @@ export class RunCheckpointStore {
   }
 
   private async materialize(input: CheckpointInput): Promise<RunCheckpoint> {
-    const { diff, changedFiles, available, error, head, tree } = await this.captureDiff();
+    const { diff, changedFiles, precomputedHashes, available, error, head, tree } = await this.captureDiff();
     const workspaceDiffArtifact = diff ? (await this.artifacts.put(diff, "text/x-diff; charset=utf-8")).hash : undefined;
     const workspaceDiffFingerprint = createHash("sha256").update(diff).digest("hex");
     const changedFileHashes: Record<string, string> = {};
+    const toHash: string[] = [];
     for (const relative of changedFiles) {
-      const target = path.resolve(this.workspaceDir, relative);
-      if (path.relative(this.workspaceDir, target).startsWith("..")) continue;
-      try { changedFileHashes[relative] = createHash("sha256").update(await fs.readFile(target)).digest("hex"); } catch { changedFileHashes[relative] = "deleted"; }
+      if (precomputedHashes[relative] !== undefined) {
+        changedFileHashes[relative] = precomputedHashes[relative];
+      } else {
+        toHash.push(relative);
+      }
+    }
+    const HASH_CONCURRENCY = 16;
+    for (let i = 0; i < toHash.length; i += HASH_CONCURRENCY) {
+      const batch = toHash.slice(i, i + HASH_CONCURRENCY);
+      await Promise.all(
+        batch.map(async (relative) => {
+          const target = path.resolve(this.workspaceDir, relative);
+          if (path.relative(this.workspaceDir, target).startsWith("..")) return;
+          try {
+            changedFileHashes[relative] = createHash("sha256").update(await fs.readFile(target)).digest("hex");
+          } catch {
+            changedFileHashes[relative] = "deleted";
+          }
+        })
+      );
     }
     const checkpoint: RunCheckpoint = { ...input, ...(workspaceDiffArtifact ? { workspaceDiffArtifact } : {}), workspaceDiffFingerprint, workspaceCaptureAvailable: available, ...(error ? { workspaceCaptureError: error } : {}), ...(head ? { repositoryHead: head } : {}), ...(tree ? { repositoryTree: tree } : {}), changedFileHashes, savedAt: Date.now() };
     return checkpoint;
@@ -130,22 +148,57 @@ export class RunCheckpointStore {
     return { consistent: mismatches.length === 0, mismatches: [...new Set(mismatches)] };
   }
 
-  private async captureDiff(): Promise<{ diff: string; changedFiles: string[]; available: boolean; error?: string; head?: string; tree?: string }> {
+  private async captureDiff(): Promise<{ diff: string; changedFiles: string[]; precomputedHashes: Record<string, string>; available: boolean; error?: string; head?: string; tree?: string }> {
     try {
-      const head = (await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: this.workspaceDir, windowsHide: true, timeout: 30_000, maxBuffer: 1024 * 1024 })).stdout.trim();
-      const tree = (await execFileAsync("git", ["rev-parse", "HEAD^{tree}"], { cwd: this.workspaceDir, windowsHide: true, timeout: 30_000, maxBuffer: 1024 * 1024 })).stdout.trim();
-      const diff = await execFileAsync("git", ["diff", "--binary", "HEAD"], { cwd: this.workspaceDir, windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 });
-      const changed = await execFileAsync("git", ["diff", "--name-only", "HEAD"], { cwd: this.workspaceDir, windowsHide: true, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
-      const untracked = await execFileAsync("git", ["ls-files", "--others", "--exclude-standard"], { cwd: this.workspaceDir, windowsHide: true, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
-      const untrackedFiles = untracked.stdout.split(/\r?\n/).filter(Boolean);
-      let untrackedDiff = "";
-      for (const relative of untrackedFiles) {
-        const result = await execFileAsync("git", ["diff", "--binary", "--no-index", "--", process.platform === "win32" ? "NUL" : "/dev/null", relative], { cwd: this.workspaceDir, windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }).catch((error: NodeJS.ErrnoException & { stdout?: string }) => ({ stdout: error.stdout ?? "" }));
-        untrackedDiff += result.stdout;
+      const headRes = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: this.workspaceDir, windowsHide: true, timeout: 30_000, maxBuffer: 1024 * 1024 });
+      const head = headRes.stdout.trim();
+      const settled = await Promise.allSettled([
+        execFileAsync("git", ["rev-parse", "HEAD^{tree}"], { cwd: this.workspaceDir, windowsHide: true, timeout: 30_000, maxBuffer: 1024 * 1024 }),
+        execFileAsync("git", ["diff", "--binary", "HEAD"], { cwd: this.workspaceDir, windowsHide: true, timeout: 30_000, maxBuffer: 16 * 1024 * 1024 }),
+        execFileAsync("git", ["diff", "--name-only", "HEAD"], { cwd: this.workspaceDir, windowsHide: true, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 }),
+        execFileAsync("git", ["ls-files", "--others", "--exclude-standard"], { cwd: this.workspaceDir, windowsHide: true, timeout: 30_000, maxBuffer: 4 * 1024 * 1024 }),
+      ]);
+      for (const item of settled) {
+        if (item.status === "rejected") throw item.reason;
       }
-      return { diff: `${diff.stdout}${untrackedDiff}`, changedFiles: [...new Set([...changed.stdout.split(/\r?\n/).filter(Boolean), ...untrackedFiles])], available: true, head, tree };
+      const [treeRes, diffRes, changedRes, untrackedRes] = settled.map((item) => (item as PromiseFulfilledResult<{ stdout: string }>).value);
+      const tree = treeRes.stdout.trim();
+      const untrackedFiles = untrackedRes.stdout.split(/\r?\n/).filter(Boolean).sort();
+      const precomputedHashes: Record<string, string> = {};
+      const untrackedEntries = new Array<string>(untrackedFiles.length);
+      const CONCURRENCY = 16;
+      for (let i = 0; i < untrackedFiles.length; i += CONCURRENCY) {
+        const batch = untrackedFiles.slice(i, i + CONCURRENCY);
+        await Promise.all(
+          batch.map(async (relative, offset) => {
+            const target = path.resolve(this.workspaceDir, relative);
+            if (path.relative(this.workspaceDir, target).startsWith("..")) {
+              untrackedEntries[i + offset] = "";
+              return;
+            }
+            try {
+              const buf = await fs.readFile(target);
+              const hash = createHash("sha256").update(buf).digest("hex");
+              precomputedHashes[relative] = hash;
+              untrackedEntries[i + offset] = `--- /dev/null\n+++ b/${relative}\nsha256:${hash} bytes:${buf.byteLength}\n`;
+            } catch {
+              precomputedHashes[relative] = "deleted";
+              untrackedEntries[i + offset] = `--- /dev/null\n+++ b/${relative}\nstatus:deleted\n`;
+            }
+          })
+        );
+      }
+      const untrackedDiff = untrackedEntries.join("");
+      return {
+        diff: `${diffRes.stdout}${untrackedDiff}`,
+        changedFiles: [...new Set([...changedRes.stdout.split(/\r?\n/).filter(Boolean), ...untrackedFiles])],
+        precomputedHashes,
+        available: true,
+        head,
+        tree,
+      };
     } catch (error) {
-      return { diff: "", changedFiles: [], available: false, error: error instanceof Error ? error.message : String(error) };
+      return { diff: "", changedFiles: [], precomputedHashes: {}, available: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
 }

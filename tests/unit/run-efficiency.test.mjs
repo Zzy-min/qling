@@ -487,7 +487,10 @@ test("verification must start from the active mutation workspace fingerprint", (
   assert.notEqual(guard.getPhase(), "finalize");
   assert.equal(guard.getProgressState().latestVerificationVerdict, "blocked");
   assert.equal(guard.getProgressState().activeMutationWorkspaceFingerprint, "workspace:changed-later");
-  assert.deepEqual(guard.getActiveMutationPaths(), []);
+  // RJ-04 (result-judgment-v3) supersedes the earlier expectation: the stale pass rebases the
+  // fingerprint but must keep the known mutation scope, otherwise a non-project deliverable loses
+  // its classification exactly when the run has to re-establish the change.
+  assert.deepEqual(guard.getActiveMutationPaths(), ["a.ts"]);
 });
 
 test("a later new observation wins over repeated evidence in the same batch", () => {

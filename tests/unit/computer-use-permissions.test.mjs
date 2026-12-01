@@ -48,6 +48,13 @@ test('observation skips default ask but explicit deny still wins', async () => {
   assert.equal((await manager('ask').runPreHook(ctx({ action: 'list_windows' }))).decision, 'allow');
   assert.equal((await manager('deny').runPreHook(ctx({ action: 'list_windows' }))).decision, 'deny');
 });
+test('verify_value is allowed in Plan mode but obeys an explicit deny', async () => {
+  const args = { action: 'verify_value', pid: 123, window_id: 42, label: 'Result', value: '899' };
+  const plan = manager('ask');
+  plan.setPlanMode(true);
+  assert.equal((await plan.runPreHook(ctx(args))).decision, 'allow');
+  assert.equal((await manager('deny').runPreHook(ctx(args))).decision, 'deny');
+});
 test('dispatcher routes an Agent-owned controller, preserves call id, and closes it', async () => {
   let closed = false;
   const dispatch = createToolDispatcher({ computerUse: { execute: async () => ({ tool_call_id: '', output: 'controlled-result' }), close: async () => { closed = true; } } });

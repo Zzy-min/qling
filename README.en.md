@@ -1,19 +1,19 @@
 # Qling (轻灵)
 
-<!-- release-1.4.1-status -->
-当前版本 / Current version: **1.4.1**。GitHub、npm、公共 Scoop 已同步；[WinGet 更新](https://github.com/microsoft/winget-pkgs/pull/471445)以官方 PR 审核状态为准。
+<!-- release-1.5.0-status -->
+Source version: **1.5.0**. Published installer manifests remain at **1.4.1**; source updates do not establish a new npm, GitHub Release, or Scoop publication.
 
 
-[![Node](https://img.shields.io/badge/Node-%E2%89%A518-339933?logo=node.js&logoColor=white)](#install)
+[![Node](https://img.shields.io/badge/Node-%E2%89%A522-339933?logo=node.js&logoColor=white)](#install)
 [![GitHub Release](https://img.shields.io/github/v/release/Zzy-min/qling?label=release)](https://github.com/Zzy-min/qling/releases/latest)
 [![npm](https://img.shields.io/npm/v/@qlingzzy/qling?label=npm)](https://www.npmjs.com/package/@qlingzzy/qling)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 [中文说明](README.md) · [Install guide](docs/install.md) · [60-second demo](docs/demo.md) · [CHANGELOG](CHANGELOG.md)
 
-**A local-first AI Agent CLI workbench designed for Chinese developers and inspectable terminal workflows.**
+**A local-first AI Agent workbench (CLI / TUI / Qling Desktop) with credential-aware model routing and inspectable workflows.**
 
-Qling brings chat, tool execution, permissions, memory, recovery, background work, and runtime evidence into one terminal control surface. It does not treat “the model said it is done” as success: every run has an explicit outcome, tool calls have a timeline, failures can pause with context intact, and long-running missions can survive the terminal session.
+Qling brings chat, tool execution, permissions, memory, recovery, background work, desktop automation, and a native desktop workbench into one control surface. It does not treat “the model said it is done” as success: every run has an explicit outcome, tool calls have a timeline, domain-aware verification checks artifacts, failures can pause with context intact, and long-running missions can survive the terminal session.
 
 > Runtime state and diagnostics stay local by default. Model requests go only to the Provider you configure; with Ollama, the model can stay local too.
 
@@ -30,6 +30,10 @@ Qling brings chat, tool execution, permissions, memory, recovery, background wor
 | **Terminal-native UX** | Slash discovery, completion, multiline editing, history search, managed scrollback, and Chinese aliases. | `qling`, `/help`, `qling shortcuts` |
 | **Explainable safety** | Permission rules, guards, write sandboxing, secret redaction, and daemon authentication are visible controls. | `/permissions explain`, `/config`, `/hooks` |
 | **Controlled extensibility** | Local Markdown skills, MCP, lifecycle Hooks, signed-manifest plugins, ACP, and a Node SDK. | `/skill`, `qling mcp`, `qling acp` |
+| **Credential-aware model routing** | Inspired by Codex Router with readiness badges, grouped folding, real-time alias search, and safe cross-provider switching across modern LLMs. | `/model`, `/model list`, `qling models` |
+| **Qling Desktop Workbench** | Electron + React desktop app featuring Codex-style dual sidebars (project-grouped threads on the left, collapsible Diff Review accordion & timeline on the right), an in-app sidebar Document Viewer, and an embedded multi-tab Browser (`Ctrl+Shift+B`). | `npm run desktop`, `qling desktop` |
+| **Computer Use v3 & Live Preview** | Inline `auto_capture`, multi-step `batch` macros, non-stealing `restore_window`, and a Doubao-style live Mini PiP + canvas with virtual AI cursor and click ripples that never hijack foreground mouse control. | Desktop Mini PiP / Computer Use canvas |
+| **Result Judgment v3 & Efficiency Guard v2** | Domain-aware progress & completion gates (`coding`, `computer_use`, `research`, `document`) with OOXML/PDF/image structural verification and persisted `agent`/`plan`/`auto`/`turbo` modes. | Continuous loop, Desktop mode selector |
 
 ## Runtime shape
 
@@ -111,13 +115,19 @@ npm run bootstrap -- --with-browser
 qling setup
 ```
 
-`setup` stores non-secret Provider, model, and endpoint settings. It does not write the API key into `.env`. Prefer an OS user environment variable:
+Run `qling` in an interactive terminal: a missing connection opens an account-first wizard (ChatGPT, Grok, API key, or local model). Saving continues into chat in the same process. `qling setup` reopens it. Keys use hidden input. Qling-owned API keys and ChatGPT credentials are stored under the configured state directory's `auth/`: Windows uses current-user DPAPI; macOS/Linux use a private directory and 0600 files, not an OS keychain. Grok credentials remain in the official CLI store; Qling saves only a connection reference. Existing `.env` and advanced settings are preserved.
+
+Use `qling login [chatgpt|grok]` or `/login` to authorize again. Grok account mode requires the user-installed [official CLI](https://x.ai/cli); Qling does not install it. `qling logout [provider]` or `/logout` signs out Qling only, leaving the official Grok session intact. Detached account metadata remains selected to prevent automatic API billing fallback after restart. `qling auth status` or `/authstatus` checks local readiness without refresh or inference. Model catalogs can fail; manual models and inference remain explicitly unverified. Account mode never falls back to API billing.
+
+The default Goal Evaluator follows the current connection, including switches and logout; a dedicated evaluator service requires its own key. In account mode, memory dreams and session graph summaries use local fallbacks. Embeddings require independent `QLING_MEMORY_SEMANTIC_ENDPOINT` and `QLING_MEMORY_SEMANTIC_API_KEY` settings; vision requires an independent `QLING_VISION_PROVIDER` and `QLING_VISION_API_KEY`. These helpers never send an account reference as a bearer token or reuse retired API credentials.
+
+Pipes, non-TTY input, and `run --json` never prompt; missing credentials return `LLM_CONNECTION_REQUIRED` with setup guidance. Existing provider-specific environment variables remain supported and take precedence over stored API keys. Optional manual environment configuration:
 
 ```powershell
 [Environment]::SetEnvironmentVariable('QLING_LLM_API_KEY', '<your-key>', 'User')
 ```
 
-Then open a new terminal:
+For manual environment changes, open a new terminal. The wizard itself requires no restart. Sending a task below invokes the selected model:
 
 ```bash
 qling doctor
@@ -199,6 +209,20 @@ experimental:
 
 Headless, Mission, and ACP keep complete responses by default. Unsupported streaming falls back once without duplicating the request.
 
+## Qling Desktop Workbench
+
+```bash
+npm run desktop:build   # Build backend and desktop renderer
+npm run desktop         # Launch Qling Desktop (equivalent to qling desktop)
+npm run desktop:test    # Run desktop unit tests
+```
+
+- **Codex-style Dual Sidebars**: Left sidebar groups threads by project folder with collapse/expand, pinning, on-demand search/filtering, and pinned footer settings; right sidebar adds pill navigation, a collapsible Diff Review accordion with dual-column line numbers, a vertical timeline rail, and a visual context bar.
+- **In-App Sidebar Document Viewer**: Preview Markdown, PDF (page-by-page rendering), DOCX, PPTX, XLSX, CSV, JSON, images, and source code natively inside the sidebar, with one-click open from generated chat artifacts.
+- **Sidebar Embedded Browser & Web Search**: Press `Ctrl+Shift+B` to open an isolated multi-tab `<webview>` browser with direct web search, navigation controls, and one-click citation into the active conversation.
+- **Doubao-style Computer Use Live Visualization**: Runs background GUI actions (`auto_capture`, multi-step `batch` macros, non-focus-stealing `restore_window`) while streaming a live Mini PiP and full canvas with virtual AI cursor, click ripples, and drag trails without interfering with foreground mouse input.
+- **Persisted Modes & Turbo Mode**: Remembers `agent`, `plan`, `auto`, and `turbo` modes across restarts.
+
 ## Missions and local Dashboard
 
 ```bash
@@ -262,6 +286,8 @@ npm install
 npm run build
 npm test
 npm run test:smoke
+npm run desktop:build
+npm run desktop:test
 npm run ci:check
 ```
 

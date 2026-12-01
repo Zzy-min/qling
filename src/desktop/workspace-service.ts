@@ -1,0 +1,535 @@
+// ============================================================
+// Qling Desktop — Safe Workspace File Tree, Preview, Git Diff & Artifacts Service
+// Enforces strict workspace jail and sensitive credential file redaction.
+// ============================================================
+
+import { execFile } from "node:child_process";
+import { lstat, open, readdir, readFile, realpath, stat } from "node:fs/promises";
+import * as path from "node:path";
+import { promisify } from "node:util";
+import type {
+  DesktopArtifactSummary,
+  DesktopFileReadResult,
+  DesktopGitDiffPayload,
+  DesktopGitFileChange,
+  DesktopWorkspaceEntry,
+} from "./protocol.js";
+
+const execFileAsync = promisify(execFile);
+
+const IGNORED_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "dist",
+  "dist-portable",
+  ".next",
+  ".cache",
+  "__pycache__",
+  ".venv",
+  "venv",
+  "target",
+  "coverage",
+  ".superpowers",
+]);
+
+const SENSITIVE_NAME_PATTERNS = [
+  /^\.env(\..+)?$/i,
+  /\.(pem|key|p12|pfx|jks|keystore)$/i,
+  /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/i,
+  /(^|[._-])(secret|secrets|credential|credentials|token|tokens)\.(json|ya?ml|toml|txt|env)$/i,
+  // Files written by the managed auth service: `credential-<uuid>.json`. Their `private-file:`
+  // payload is plain base64 on macOS/Linux, so they must never reach a workspace preview.
+  /^credential-[a-f0-9-]+\.json$/i,
+  // The auth state directory itself, wherever the state dir happens to sit inside a workspace.
+  /^\.qling-auth$/i,
+];
+
+const IMAGE_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+};
+
+const EXT_LANGUAGE: Record<string, string> = {
+  ".ts": "typescript",
+  ".tsx": "tsx",
+  ".js": "javascript",
+  ".jsx": "jsx",
+  ".mjs": "javascript",
+  ".cjs": "javascript",
+  ".json": "json",
+  ".md": "markdown",
+  ".css": "css",
+  ".html": "html",
+  ".py": "python",
+  ".rs": "rust",
+  ".go": "go",
+  ".java": "java",
+  ".cs": "csharp",
+  ".sh": "bash",
+  ".ps1": "powershell",
+  ".yml": "yaml",
+  ".yaml": "yaml",
+  ".toml": "toml",
+  ".sql": "sql",
+  ".xml": "xml",
+  ".txt": "text",
+  ".log": "text",
+  ".csv": "text",
+  ".ini": "text",
+  ".cfg": "text",
+};
+
+const MAX_TEXT_BYTES = 512 * 1024;
+const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const MAX_TREE_ENTRIES = 600;
+/** Bytes needed to decide whether a file is binary before committing to a full preview read. */
+const SNIFF_BYTES = 4096;
+
+export function isSensitiveWorkspaceFile(relativePath: string): boolean {
+  const segments = relativePath.replace(/\\/g, "/").split("/").filter(Boolean);
+  for (const seg of segments) {
+    if (SENSITIVE_NAME_PATTERNS.some((re) => re.test(seg))) return true;
+  }
+  return false;
+}
+
+/** Read at most `limit` bytes from a file without loading the whole file into memory. */
+async function readPrefix(fullPath: string, limit: number): Promise<Buffer> {
+  const handle = await open(fullPath, "r");
+  try {
+    const buf = Buffer.alloc(Math.max(0, limit));
+    let offset = 0;
+    while (offset < buf.length) {
+      const { bytesRead } = await handle.read(buf, offset, buf.length - offset, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    return buf.subarray(0, offset);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Extensions we are willing to render as text even when the file is larger than the sniff window. */
+function looksLikeTextExtension(ext: string): boolean {
+  return ext === "" ? true : ext in EXT_LANGUAGE;
+}
+
+export function resolveSafeWorkspacePath(workspaceDir: string, relativePath: string): {
+  fullPath: string;
+  normalizedRel: string;
+} {
+  const root = path.resolve(workspaceDir);
+  const cleaned = String(relativePath ?? "").trim();
+  if (!cleaned || cleaned.includes("\0")) {
+    throw new Error("文件路径无效");
+  }
+  const fullPath = path.resolve(root, cleaned);
+  const rel = path.relative(root, fullPath);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error("禁止访问工作区目录之外的路径");
+  }
+  return {
+    fullPath,
+    normalizedRel: rel.replace(/\\/g, "/"),
+  };
+}
+
+function isRealPathInsideRoot(realRoot: string, realTarget: string): { inside: boolean; relPosix: string } {
+  const normRoot = process.platform === "win32" ? realRoot.toLowerCase() : realRoot;
+  const normTarget = process.platform === "win32" ? realTarget.toLowerCase() : realTarget;
+  if (normTarget === normRoot) {
+    return { inside: true, relPosix: "" };
+  }
+  const prefix = normRoot.endsWith(path.sep) ? normRoot : normRoot + path.sep;
+  if (!normTarget.startsWith(prefix)) {
+    return { inside: false, relPosix: "" };
+  }
+  const rel = realTarget.slice(realRoot.endsWith(path.sep) ? realRoot.length : realRoot.length + 1);
+  return { inside: true, relPosix: rel.replace(/\\/g, "/") };
+}
+
+export async function listWorkspaceTree(
+  workspaceDir: string,
+  options: { maxDepth?: number; query?: string } = {}
+): Promise<DesktopWorkspaceEntry[]> {
+  const root = path.resolve(workspaceDir);
+  let realRoot = root;
+  try {
+    realRoot = await realpath(root);
+  } catch {
+    return [];
+  }
+  const maxDepth = Math.min(6, Math.max(1, options.maxDepth ?? 4));
+  const query = (options.query ?? "").trim().toLowerCase();
+  let count = 0;
+
+  async function walk(dir: string, depth: number): Promise<DesktopWorkspaceEntry[]> {
+    if (depth > maxDepth || count >= MAX_TREE_ENTRIES) return [];
+    let dirents;
+    try {
+      dirents = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+    const sorted = [...dirents].sort((a, b) => {
+      if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+
+    const out: DesktopWorkspaceEntry[] = [];
+    for (const entry of sorted) {
+      if (count >= MAX_TREE_ENTRIES) break;
+      if (entry.isSymbolicLink()) continue;
+      if (entry.isDirectory() && IGNORED_DIRS.has(entry.name)) continue;
+      const fullPath = path.join(dir, entry.name);
+      let linfo;
+      let resolvedPath: string;
+      try {
+        linfo = await lstat(fullPath);
+        if (linfo.isSymbolicLink()) continue;
+        resolvedPath = await realpath(fullPath);
+      } catch {
+        continue;
+      }
+      if (!isRealPathInsideRoot(realRoot, resolvedPath).inside) continue;
+
+      const rel = path.relative(root, fullPath).replace(/\\/g, "/");
+      const sensitive = isSensitiveWorkspaceFile(rel);
+
+      if (entry.isDirectory()) {
+        const children = await walk(fullPath, depth + 1);
+        if (query && !entry.name.toLowerCase().includes(query) && children.length === 0) {
+          continue;
+        }
+        count++;
+        out.push({
+          name: entry.name,
+          relativePath: rel,
+          kind: "dir",
+          sensitive,
+          children,
+        });
+      } else if (entry.isFile()) {
+        if (query && !rel.toLowerCase().includes(query)) continue;
+        let info;
+        try {
+          info = await stat(fullPath);
+        } catch {
+          continue;
+        }
+        count++;
+        out.push({
+          name: entry.name,
+          relativePath: rel,
+          kind: "file",
+          size: info.size,
+          modifiedAt: info.mtime.toISOString(),
+          sensitive,
+        });
+      }
+    }
+    return out;
+  }
+
+  return walk(root, 1);
+}
+
+export async function readWorkspaceFileSafe(
+  workspaceDir: string,
+  relativePath: string
+): Promise<DesktopFileReadResult> {
+  const { fullPath, normalizedRel } = resolveSafeWorkspacePath(workspaceDir, relativePath);
+  const realRoot = await realpath(path.resolve(workspaceDir));
+  let realTarget: string;
+  try {
+    realTarget = await realpath(fullPath);
+  } catch {
+    throw new Error("目标文件不存在或无法访问");
+  }
+  const realCheck = isRealPathInsideRoot(realRoot, realTarget);
+  if (!realCheck.inside) {
+    throw new Error("禁止访问工作区目录之外的路径");
+  }
+  if (isSensitiveWorkspaceFile(normalizedRel) || isSensitiveWorkspaceFile(realCheck.relPosix)) {
+    throw new Error(`出于安全策略，已阻断在桌面界面预览敏感凭据文件：${normalizedRel}`);
+  }
+  const info = await stat(realTarget);
+  if (!info.isFile()) {
+    throw new Error("目标不是常规文件");
+  }
+  const ext = path.extname(fullPath).toLowerCase();
+  const language = EXT_LANGUAGE[ext] ?? "text";
+
+  if (IMAGE_MIME[ext]) {
+    if (info.size > MAX_IMAGE_BYTES) {
+      return {
+        relativePath: normalizedRel,
+        fullPath,
+        kind: "binary",
+        language,
+        size: info.size,
+        truncated: true,
+        content: `图片体积 ${(info.size / 1024 / 1024).toFixed(2)} MB 超过预览上限（4 MB）。`,
+      };
+    }
+    const buf = await readFile(realTarget);
+    return {
+      relativePath: normalizedRel,
+      fullPath: realTarget,
+      kind: "image",
+      language,
+      size: info.size,
+      truncated: false,
+      dataUrl: `data:${IMAGE_MIME[ext]};base64,${buf.toString("base64")}`,
+    };
+  }
+
+  // Read only a bounded prefix: a multi-gigabyte log or binary must never be pulled into host
+  // memory just to decide whether it is previewable. The binary sniff needs 4 KiB; the text
+  // preview needs MAX_TEXT_BYTES. Extra bytes only decide `truncated`.
+  const sniffLimit = Math.min(info.size, SNIFF_BYTES);
+  const readLimit = looksLikeTextExtension(ext) ? Math.min(info.size, MAX_TEXT_BYTES + 1) : sniffLimit;
+  const rawBuf = await readPrefix(realTarget, Math.max(readLimit, sniffLimit));
+  const sample = rawBuf.subarray(0, Math.min(rawBuf.length, SNIFF_BYTES));
+  const looksBinary = sample.includes(0);
+  if (looksBinary) {
+    return {
+      relativePath: normalizedRel,
+      fullPath,
+      kind: "binary",
+      language,
+      size: info.size,
+      truncated: false,
+      content: `二进制文件（${info.size} bytes），不支持文本预览。`,
+    };
+  }
+  if (!looksLikeTextExtension(ext) && info.size > SNIFF_BYTES) {
+    // Unknown extension that is not obviously text: never stream it wholesale into the preview.
+    return {
+      relativePath: normalizedRel,
+      fullPath,
+      kind: "binary",
+      language,
+      size: info.size,
+      truncated: false,
+      content: `二进制文件（${info.size} bytes），不支持文本预览。`,
+    };
+  }
+
+  const truncated = info.size > MAX_TEXT_BYTES;
+  const text = (truncated ? rawBuf.subarray(0, MAX_TEXT_BYTES) : rawBuf).toString("utf8");
+  return {
+    relativePath: normalizedRel,
+    fullPath,
+    kind: ext === ".md" || ext === ".markdown" ? "markdown" : "text",
+    language,
+    size: info.size,
+    truncated,
+    content: text,
+  };
+}
+
+async function runGit(cwd: string, args: string[]): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync("git", args, {
+      cwd,
+      timeout: 6000,
+      maxBuffer: 4 * 1024 * 1024,
+      windowsHide: true,
+    });
+    return stdout;
+  } catch {
+    return null;
+  }
+}
+
+export async function getGitBranch(workspaceDir: string): Promise<string | null> {
+  const out = await runGit(workspaceDir, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  const trimmed = out?.trim();
+  return trimmed || null;
+}
+
+function countDiffLines(diffText: string): { additions: number; deletions: number } {
+  let additions = 0;
+  let deletions = 0;
+  for (const line of diffText.split(/\r?\n/)) {
+    if (line.startsWith("+++") || line.startsWith("---")) continue;
+    if (line.startsWith("+")) additions++;
+    else if (line.startsWith("-")) deletions++;
+  }
+  return { additions, deletions };
+}
+
+function splitCombinedGitDiff(rawDiff: string): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!rawDiff.trim()) return map;
+  const chunks = rawDiff.split(/^diff --git /m).filter(Boolean);
+  for (const chunk of chunks) {
+    const full = "diff --git " + chunk;
+    const firstLine = full.slice(0, full.indexOf("\n"));
+    const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(firstLine.trim());
+    if (match) {
+      const targetPath = match[2].replace(/^"|"$/g, "").replace(/\\/g, "/");
+      map.set(targetPath, full.trimEnd());
+    }
+  }
+  return map;
+}
+
+export async function getWorkspaceGitDiff(workspaceDir: string): Promise<DesktopGitDiffPayload> {
+  const root = path.resolve(workspaceDir);
+  const branch = await getGitBranch(root);
+  if (!branch) {
+    return { isGitRepo: false, branch: null, files: [], diffByPath: {} };
+  }
+
+  const [porcelain, unstagedRaw, stagedRaw] = await Promise.all([
+    runGit(root, ["status", "--porcelain=v1", "-uall"]),
+    runGit(root, ["diff", "--no-color"]),
+    runGit(root, ["diff", "--cached", "--no-color"]),
+  ]);
+  if (porcelain === null) {
+    return { isGitRepo: true, branch, files: [], diffByPath: {} };
+  }
+
+  const unstagedMap = splitCombinedGitDiff(unstagedRaw ?? "");
+  const stagedMap = splitCombinedGitDiff(stagedRaw ?? "");
+
+  const files: DesktopGitFileChange[] = [];
+  const diffByPath: Record<string, string> = {};
+  const lines = porcelain.split(/\r?\n/).filter(Boolean).slice(0, 120);
+
+  for (const line of lines) {
+    const x = line[0] ?? " ";
+    const y = line[1] ?? " ";
+    let relPath = line.slice(3).trim();
+    if (relPath.includes(" -> ")) {
+      relPath = relPath.split(" -> ").pop()!.trim();
+    }
+    relPath = relPath.replace(/^"|"$/g, "").replace(/\\/g, "/");
+    if (!relPath || isSensitiveWorkspaceFile(relPath)) continue;
+
+    let status: DesktopGitFileChange["status"] = "modified";
+    if (x === "?" && y === "?") status = "untracked";
+    else if (x === "A" || y === "A") status = "added";
+    else if (x === "D" || y === "D") status = "deleted";
+    else if (x === "R" || y === "R") status = "renamed";
+    const staged = x !== " " && x !== "?";
+
+    let diffText = "";
+    if (status === "untracked") {
+      if (files.length < 25) {
+        try {
+          const preview = await readWorkspaceFileSafe(root, relPath);
+          if (preview.content && preview.kind !== "binary") {
+            const previewLines = preview.content.split(/\r?\n/).slice(0, 120);
+            diffText = [
+              `--- /dev/null`,
+              `+++ b/${relPath}`,
+              `@@ -0,0 +1,${previewLines.length} @@`,
+              ...previewLines.map((l) => `+${l}`),
+            ].join("\n");
+          }
+        } catch {
+          diffText = "";
+        }
+      }
+    } else {
+      const stagedPart = stagedMap.get(relPath) ?? "";
+      const unstagedPart = unstagedMap.get(relPath) ?? "";
+      diffText = [stagedPart, unstagedPart].filter(Boolean).join("\n\n");
+    }
+
+    if (diffText.length > 120_000) {
+      diffText = diffText.slice(0, 120_000) + "\n… [Diff 内容过长，已截断]";
+    }
+    const counts = countDiffLines(diffText);
+    files.push({
+      relativePath: relPath,
+      status,
+      staged,
+      additions: counts.additions,
+      deletions: counts.deletions,
+    });
+    if (diffText) {
+      diffByPath[relPath] = diffText;
+    }
+  }
+
+  return { isGitRepo: true, branch, files, diffByPath };
+}
+
+export async function listWorkspaceArtifacts(
+  workspaceDir: string,
+  stateDir: string
+): Promise<DesktopArtifactSummary[]> {
+  const root = path.resolve(workspaceDir);
+  const items: DesktopArtifactSummary[] = [];
+
+  async function scanDocsDir(dir: string, depth: number): Promise<void> {
+    if (depth > 4 || items.length >= 60) return;
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (items.length >= 60) break;
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        await scanDocsDir(fullPath, depth + 1);
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase();
+        if (![".md", ".txt", ".json", ".png", ".jpg", ".svg"].includes(ext)) continue;
+        const rel = path.relative(root, fullPath).replace(/\\/g, "/");
+        if (isSensitiveWorkspaceFile(rel)) continue;
+        try {
+          const info = await stat(fullPath);
+          items.push({
+            id: `doc:${rel}`,
+            title: entry.name,
+            relativePath: rel,
+            fullPath,
+            category: IMAGE_MIME[ext] ? "image" : rel.includes("reviews") ? "report" : "doc",
+            size: info.size,
+            updatedAt: info.mtime.toISOString(),
+          });
+        } catch {
+          // ignore unreadable
+        }
+      }
+    }
+  }
+
+  await scanDocsDir(path.join(root, "docs"), 1);
+
+  const shaDir = path.join(stateDir, "artifacts", "sha256");
+  try {
+    const entries = await readdir(shaDir, { withFileTypes: true });
+    for (const entry of entries.slice(0, 30)) {
+      if (!entry.isFile()) continue;
+      const fullPath = path.join(shaDir, entry.name);
+      const info = await stat(fullPath);
+      const ext = path.extname(entry.name).toLowerCase();
+      items.push({
+        id: `artifact:${entry.name}`,
+        title: entry.name,
+        relativePath: `artifacts/sha256/${entry.name}`,
+        fullPath,
+        category: IMAGE_MIME[ext] ? "image" : "artifact",
+        size: info.size,
+        updatedAt: info.mtime.toISOString(),
+      });
+    }
+  } catch {
+    // artifacts dir optional
+  }
+
+  return items.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+}

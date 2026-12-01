@@ -19,6 +19,30 @@ export interface ToolCall {
   arguments: Record<string, unknown>;
 }
 
+export type TaskExecutionDomain =
+  | "coding"
+  | "computer_use"
+  | "research"
+  | "document"
+  | "general";
+
+export type ToolProgressActionKind = "observe" | "mutate" | "verify" | "plan";
+
+export interface ToolProgressMeta {
+  domain?: TaskExecutionDomain;
+  actionKind?: ToolProgressActionKind;
+  /** Objective external state fingerprint (GUI frame+UIA hash, browser url+DOM hash, workspace fingerprint, etc.). */
+  stateFingerprint?: string;
+  /** Explicit external state change observed by the tool itself. */
+  stateChanged?: boolean;
+  /** Stable entity identity for non-mutating observations (file range, URL, query, image+prompt hash). */
+  entityKey?: string;
+  /** Deterministic verification verdict when actionKind === "verify". */
+  verificationVerdict?: "pass" | "fail" | "blocked";
+  /** Completed plan/todo milestone count for macro progress tracking. */
+  completedMilestones?: number;
+}
+
 export interface ToolResult {
   tool_call_id: string;
   output: string;
@@ -29,12 +53,28 @@ export interface ToolResult {
     retriable?: boolean;
     category?: "validation" | "permission" | "network" | "io" | "runtime" | "guard";
   };
-  meta?: Record<string, unknown>;
+  /** Standardized Core 5.0 side-effect outcome status for safe recovery. */
+  sideEffectStatus?: "none" | "committed" | "unknown";
+  /** Whether an automated retry is safe without risking duplicate side effects. */
+  retryable?: boolean;
+  /** Marks output originating from untrusted external data planes (web/browser/MCP). */
+  untrusted?: boolean;
+  /** Execution wall-clock duration in milliseconds. */
+  durationMs?: number;
+  /** Concise single-line summary of the tool result for observation/telemetry. */
+  summary?: string;
+  /** References to offloaded or produced artifacts (e.g., artifact://sha256/...). */
+  artifactRefs?: string[];
+  /** Optional structured payload returned alongside text output. */
+  structuredData?: Record<string, unknown>;
+  meta?: Record<string, unknown> & { progress?: ToolProgressMeta };
 }
 
 export interface Message {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
+  /** User-visible text when a UI appends private file context to the model input. */
+  display_text?: string;
   /** Provider reasoning retained for subsequent tool-enabled requests. */
   reasoning_content?: string;
   tool_calls?: RawToolCall[];
@@ -56,6 +96,8 @@ export type SyntheticReason =
   | "date_reminder"
   | "state_snapshot"
   | "run_side_effects"
+  | "plan_state"
+  | "decision_ledger"
   | "history_repair"
   | "interrupted_run";
 
@@ -72,6 +114,9 @@ export interface AgentConfig {
   iterationPolicy?: "fixed" | "continuous";
   /** Optional hard model-response budget in continuous mode; 0 means no turn-count cap. */
   maxModelTurns?: number;
+  /** Turn the terminal result evaluator off for hosts that own completion (SDK/tests). */
+  enforceResultEvaluation?: boolean;
+  allowReasoningFallback?: boolean;
   tools: ToolDefinition[];
   // v2 新增
   sections?: PromptSectionRegistry;

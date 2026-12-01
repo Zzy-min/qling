@@ -1,10 +1,57 @@
-import { isAbsolute } from "node:path";
+import { existsSync } from "node:fs";
+import path, { isAbsolute } from "node:path";
 import { stat } from "node:fs/promises";
 import { MCPClient } from "../mcp/client.js";
 import type { MCPToolDefinition } from "../mcp/types.js";
 import type { ComputerUseDriver, DriverResult } from "./controller.js";
 
-const DRIVER_TOOLS = new Set(["list_windows", "get_window_state", "click", "double_click", "scroll", "type_text", "press_key", "hotkey", "set_value"]);
+const DRIVER_TOOLS = new Set(["list_windows", "get_window_state", "click", "double_click", "drag", "scroll", "type_text", "press_key", "hotkey", "set_value"]);
+
+export function resolveDefaultCuaDriverPath(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): string | null {
+  const explicitKeys = [
+    env.QLING_COMPUTER_USE_DRIVER_PATH,
+    env.QLING_COMPUTER_USE_DRIVER,
+    env.CUA_DRIVER_PATH,
+  ];
+  for (const raw of explicitKeys) {
+    const candidate = String(raw ?? "").trim();
+    if (candidate && isAbsolute(candidate) && existsSync(candidate)) {
+      return candidate;
+    }
+  }
+
+  const exeName = platform === "win32" ? "cua-driver.exe" : "cua-driver";
+  const pathEnv = String(env.PATH ?? env.Path ?? "");
+  if (pathEnv) {
+    for (const rawDir of pathEnv.split(path.delimiter)) {
+      const dir = rawDir.trim().replace(/^"|"$/g, "");
+      if (!dir) continue;
+      const candidate = path.join(dir, exeName);
+      if (isAbsolute(candidate) && existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+
+  if (platform === "win32") {
+    const localAppData = env.LOCALAPPDATA || "";
+    const userProfile = env.USERPROFILE || "";
+    const candidates = [
+      localAppData ? path.join(localAppData, "Programs", "Cua", "cua-driver", "bin", "cua-driver.exe") : "",
+      localAppData ? path.join(localAppData, "Qling", "cua-driver.exe") : "",
+      userProfile ? path.join(userProfile, ".qling", "bin", "cua-driver.exe") : "",
+      path.join(process.cwd(), "cua-driver.exe"),
+    ].filter(Boolean);
+    for (const candidate of candidates) {
+      if (isAbsolute(candidate) && existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
 export function computerDriverEnvironment(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const allowed = new Set(["PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "HOME", "USERPROFILE", "TMP", "TEMP", "LANG", "LC_ALL", "DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"]);
   const result: Record<string, string> = {};
@@ -44,15 +91,38 @@ export class CuaMcpDriver implements ComputerUseDriver {
     }
   }
   async call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<DriverResult> {
+    let driverArgs = args;
+    if (
+      ["click", "double_click", "right_click", "scroll", "press_key", "hotkey", "type_text"].includes(name) &&
+      args.element_index === undefined &&
+      Object.hasOwn(args, "snapshot_id")
+    ) {
+      const { snapshot_id: _omitted, ...rest } = args;
+      driverArgs = rest;
+    }
     const definition = this.schemas.get(name);
     const props = definition?.inputSchema.properties as Record<string, Record<string, unknown>> | undefined;
     const required = definition?.inputSchema.required;
-    const unsupported = !DRIVER_TOOLS.has(name) || !definition || !props ||
-      Object.keys(args).some(key => !Object.hasOwn(props, key) || (Array.isArray(props[key].enum) && !props[key].enum.includes(args[key]))) ||
-      (Array.isArray(required) && required.some(key => typeof key !== "string" || !Object.hasOwn(args, key)));
-    if (unsupported) return { isError: true, structuredContent: { ok: false, code: "CAPABILITY_UNSUPPORTED" } };
+    const unexpected = !props ? [] : Object.keys(driverArgs).filter(key => !Object.hasOwn(props, key) || (Array.isArray(props[key].enum) && !props[key].enum.includes(driverArgs[key])));
+    const missing = Array.isArray(required) ? required.filter(key => typeof key !== "string" || !Object.hasOwn(driverArgs, key)) : [];
+    const unsupported = !DRIVER_TOOLS.has(name) || !definition || !props || unexpected.length > 0 || missing.length > 0;
+    if (unsupported) {
+      const details = [
+        unexpected.length > 0 ? `unsupported args [${unexpected.join(", ")}]` : "",
+        missing.length > 0 ? `missing required args [${missing.join(", ")}]` : "",
+        !definition || !DRIVER_TOOLS.has(name) ? `tool '${name}' unavailable` : "",
+      ].filter(Boolean).join("; ");
+      return {
+        isError: true,
+        structuredContent: {
+          ok: false,
+          code: "CAPABILITY_UNSUPPORTED",
+          ...(details ? { message: details } : {}),
+        },
+      };
+    }
     if (!this.client) throw new Error("Computer driver is disconnected");
-    try { return await this.client.callToolRaw(name, args, signal); }
+    try { return await this.client.callToolRaw(name, driverArgs, signal); }
     catch (error) { await this.close(); throw error; }
   }
   async close(): Promise<void> {

@@ -1,9 +1,10 @@
 // ============================================================
-// 轻灵 - Mission Types (v0.5)
-// 使命级任务模型：支持异步脱离、队列管理与全局状态追踪
+// 轻灵 - Mission Types (v0.5+)
+// 使命级任务模型：支持异步脱离、队列管理、细粒度生命周期状态机与结果判定追踪
 // ============================================================
 
 import { Message, ToolCall, ToolResult } from "../types.js";
+import type { ExecutionStrategyTier, TaskCompletionStatus } from "../execution/types.js";
 import { WorkflowCheckpoint } from "../workflow-types.js";
 
 export type MissionStatus =
@@ -16,16 +17,109 @@ export type MissionStatus =
   | "failed"
   | "canceled";
 
+/**
+ * 阶段三.3：细粒度任务生命周期状态机
+ * 覆盖 Pending、Planning、Running、Verifying、Replanning、WaitingApproval、
+ * Completed、PartiallyCompleted、Failed、Cancelled。
+ */
+export type MissionLifecyclePhase =
+  | "pending"
+  | "planning"
+  | "running"
+  | "verifying"
+  | "replanning"
+  | "waiting_approval"
+  | "completed"
+  | "partially_completed"
+  | "failed"
+  | "canceled";
+
+export function lifecyclePhaseToMissionStatus(phase: MissionLifecyclePhase): MissionStatus {
+  switch (phase) {
+    case "pending":
+      return "queued";
+    case "planning":
+    case "running":
+    case "verifying":
+    case "replanning":
+      return "running";
+    case "waiting_approval":
+      return "blocked";
+    case "completed":
+      return "succeeded";
+    case "partially_completed":
+      return "paused";
+    case "failed":
+      return "failed";
+    case "canceled":
+      return "canceled";
+  }
+}
+
+export function missionStatusToLifecyclePhase(
+  status: MissionStatus,
+  completionStatus?: TaskCompletionStatus
+): MissionLifecyclePhase {
+  if (completionStatus === "partially_completed") return "partially_completed";
+  switch (status) {
+    case "queued":
+      return "pending";
+    case "running":
+      return "running";
+    case "blocked":
+      return "waiting_approval";
+    case "paused":
+    case "exhausted":
+      return "partially_completed";
+    case "succeeded":
+      return "completed";
+    case "failed":
+      return "failed";
+    case "canceled":
+      return "canceled";
+  }
+}
+
+export type MissionPriority = "low" | "normal" | "high" | "critical";
+
+export interface MissionUnknownSideEffect {
+  toolCallId: string;
+  tool: string;
+  recordedAt: number;
+  reason?: string;
+}
+
 export interface Mission {
   id: string;
   name: string;
   description: string;
   status: MissionStatus;
+  /** 细粒度生命周期阶段（与 status 保持前后端一致） */
+  lifecyclePhase?: MissionLifecyclePhase;
+  /** 独立结果判定状态 */
+  completionStatus?: TaskCompletionStatus;
+  /** 动态推理策略层级 */
+  strategyTier?: ExecutionStrategyTier;
+  /** 关联的结构化计划进度 */
+  planProgress?: {
+    planId?: string;
+    completedSteps: number;
+    totalSteps: number;
+    replanCount: number;
+  };
 
   /** 关联的会话与工作流信息 */
   sessionId: string;
   workflowRunId?: string;
   sourceMissionId?: string;
+  /** Core 5.0: 任务依赖的父 Mission ID 列表（全部 succeeded 后才可调度） */
+  dependsOn?: string[];
+  /** Core 5.0: 调度优先级（默认 normal） */
+  priority?: MissionPriority;
+  /** Core 5.0: 任务级超时预算（毫秒） */
+  timeoutMs?: number;
+  /** Core 5.0: 存在未知结果的非幂等副作用，恢复前需人工/状态核实 */
+  pendingSideEffectVerifications?: MissionUnknownSideEffect[];
 
   /** 执行上下文快照 */
   lastContext: Message[];

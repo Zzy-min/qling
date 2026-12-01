@@ -1,0 +1,777 @@
+/* ============================================================
+ * Qling Desktop — In-App Sidebar Document Viewer Styles
+ * Matches Warm Obsidian / Warm Alabaster tokens with clean flat hairlines.
+ * ============================================================ */
+
+.doc-viewer-pane {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg-sidebar);
+  color: var(--text-primary);
+}
+
+.doc-viewer-empty {
+  padding: 20px 16px;
+  gap: 18px;
+  overflow-y: auto;
+}
+
+.doc-empty-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 16px;
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--bg-surface);
+}
+
+.doc-empty-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.doc-empty-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.doc-recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.doc-recent-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.doc-recent-item:hover {
+  background: var(--bg-surface-hover);
+  border-color: var(--border-subtle);
+}
+
+.doc-recent-name {
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.doc-recent-path {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+/* ─── Header ─── */
+.doc-viewer-header {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-sidebar);
+  flex-shrink: 0;
+}
+
+.doc-viewer-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.doc-format-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-default);
+  flex-shrink: 0;
+}
+
+.doc-format-badge.fmt-markdown {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+
+.doc-format-badge.fmt-pdf {
+  background: var(--status-err-soft);
+  color: var(--status-err);
+  border-color: rgba(248, 113, 113, 0.3);
+}
+
+.doc-format-badge.fmt-docx {
+  background: var(--status-info-soft);
+  color: var(--status-info);
+  border-color: rgba(96, 165, 250, 0.3);
+}
+
+.doc-format-badge.fmt-pptx {
+  background: var(--status-warn-soft);
+  color: var(--status-warn);
+  border-color: rgba(245, 158, 11, 0.3);
+}
+
+.doc-format-badge.fmt-xlsx,
+.doc-format-badge.fmt-csv {
+  background: var(--status-ok-soft);
+  color: var(--status-ok);
+  border-color: rgba(74, 222, 128, 0.3);
+}
+
+.doc-viewer-title-meta {
+  flex: 1;
+  min-width: 0;
+}
+
+.doc-viewer-filename {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-viewer-subpath {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-viewer-actions-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.doc-viewer-action-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.doc-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out);
+}
+
+.doc-icon-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}
+
+.doc-icon-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-border);
+}
+
+.doc-recent-select {
+  height: 24px;
+  max-width: 140px;
+  padding: 0 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 11px;
+}
+
+/* ─── Canvas & Controls ─── */
+.doc-viewer-content {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.doc-canvas-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  outline: none;
+}
+
+.doc-controls-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.doc-controls-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.doc-ctrl-btn {
+  height: 24px !important;
+  padding: 0 8px !important;
+  font-size: 11px !important;
+}
+
+.doc-ctrl-readout {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  min-width: 42px;
+  text-align: center;
+}
+
+.doc-ctrl-meta {
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.doc-inline-search {
+  height: 24px;
+  width: 148px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-size: 11.5px;
+}
+
+.doc-inline-search:focus {
+  outline: none;
+  border-color: var(--accent-border);
+}
+
+.doc-warn-badge {
+  font-size: 10.5px;
+  color: var(--status-warn);
+  background: var(--status-warn-soft);
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+}
+
+.doc-warning-strip {
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--status-warn);
+  background: var(--status-warn-soft);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.doc-toc-drawer {
+  max-height: 180px;
+  overflow-y: auto;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.doc-search-hits {
+  max-height: 150px;
+  overflow-y: auto;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.doc-scroll-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px;
+}
+
+.doc-paper-surface {
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-app);
+  border: 1px solid var(--border-subtle);
+  line-height: 1.65;
+}
+
+.doc-wrap-lines .code-line-text {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.doc-raw-pre {
+  margin: 0;
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow: auto;
+}
+
+.doc-raw-pre.wrap {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ─── Image Stage ─── */
+.doc-image-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background-color: var(--bg-code);
+  background-image:
+    linear-gradient(45deg, rgba(128, 128, 128, 0.08) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(128, 128, 128, 0.08) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(128, 128, 128, 0.08) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(128, 128, 128, 0.08) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+
+.doc-image-el.fit {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  border-radius: var(--radius-xs);
+  box-shadow: var(--shadow-sm);
+}
+
+.doc-image-el.zoomed {
+  display: block;
+  border-radius: var(--radius-xs);
+  box-shadow: var(--shadow-sm);
+}
+
+/* ─── PDF Stage ─── */
+.doc-pdf-stage {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.doc-pdf-page-img {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-xs);
+  background: #ffffff;
+  box-shadow: var(--shadow-md);
+  border: 1px solid var(--border-default);
+}
+
+.doc-pdf-loading-pill {
+  position: sticky;
+  bottom: 8px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.doc-degraded-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--status-warn-soft);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+/* ─── Structured AST (DOCX / PDF Outline) ─── */
+.doc-structured-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.doc-ast-h {
+  margin: 10px 0 2px;
+  color: var(--text-primary);
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.doc-ast-h1 {
+  font-size: 17px;
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 4px;
+}
+
+.doc-ast-h2 {
+  font-size: 14.5px;
+}
+
+.doc-ast-h3,
+.doc-ast-h4 {
+  font-size: 13px;
+}
+
+.doc-ast-p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+}
+
+.doc-page-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+
+.doc-page-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  color: var(--text-tertiary);
+  font-size: 10.5px;
+  font-family: var(--font-mono);
+}
+
+.doc-page-divider::before,
+.doc-page-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--border-subtle);
+}
+
+.doc-figure-placeholder {
+  padding: 10px 12px;
+  border-radius: var(--radius-xs);
+  border: 1px dashed var(--border-default);
+  background: var(--bg-surface);
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+/* ─── PPTX Slide Deck ─── */
+.doc-pptx-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.doc-slide-canvas {
+  aspect-ratio: 16 / 9;
+  min-height: 220px;
+  padding: 18px 22px;
+  border-radius: var(--radius-md);
+  background: var(--bg-app);
+  border: 1px solid var(--border-default);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: auto;
+}
+
+.doc-slide-badge {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.doc-slide-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.doc-slide-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.doc-slide-para {
+  margin: 0;
+  white-space: pre-wrap;
+  color: var(--text-secondary);
+}
+
+.doc-slide-strip {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.doc-slide-thumb {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 108px;
+  max-width: 140px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.doc-slide-thumb:hover {
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+
+.doc-slide-thumb.active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--text-primary);
+}
+
+.doc-slide-thumb-no {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-tertiary);
+}
+
+.doc-slide-thumb-title {
+  width: 100%;
+  font-size: 11px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-pptx-outline {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.doc-outline-slide-section {
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.doc-outline-slide-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+/* ─── Tables (CSV / XLSX) ─── */
+.doc-table-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  margin-bottom: 6px;
+}
+
+.doc-table-wrap {
+  max-height: 100%;
+  overflow: auto;
+}
+
+.doc-data-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--bg-elevated);
+  z-index: 1;
+}
+
+.doc-row-idx-col {
+  width: 36px;
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  user-select: none;
+}
+
+/* ─── Loading & Fallback ─── */
+.doc-loading-state {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.doc-fallback-stage {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  padding: 28px 20px;
+  gap: 8px;
+}
+
+.doc-fallback-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: var(--radius-md);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+}
+
+.doc-fallback-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.doc-fallback-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.doc-fallback-reason {
+  margin: 4px 0 8px;
+  max-width: 340px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.doc-fallback-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+/* ─── Deliverable Pill on ToolCallCard ─── */
+.tool-deliverable-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-out);
+}
+
+.tool-deliverable-pill:hover {
+  background: rgba(217, 119, 87, 0.22);
+}
+
+/* ─── Narrow-viewport slide-over drawer support ─── */
+.inspector-drawer-backdrop {
+  position: fixed;
+  inset: var(--titlebar-h) 0 var(--statusbar-h) 0;
+  background: rgba(0, 0, 0, 0.42);
+  z-index: 38;
+}
+
+.inspector-pane.drawer-mode {
+  position: fixed;
+  top: var(--titlebar-h);
+  right: 0;
+  bottom: var(--statusbar-h);
+  width: min(520px, 92vw) !important;
+  z-index: 40;
+  box-shadow: var(--shadow-lg);
+}

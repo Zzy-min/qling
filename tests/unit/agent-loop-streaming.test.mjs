@@ -6,6 +6,31 @@ import { join } from "node:path";
 
 import { AgentLoop } from "../../dist/agent-loop.js";
 
+test("shutdown waits for queued run trace writes and detaches the listener", async () => {
+  await withAgent(false, async (agent) => {
+    let release;
+    const pending = new Promise(resolve => { release = resolve; });
+    let writes = 0;
+    agent.runTraceStore.append = async () => { writes++; await pending; };
+    const performShutdown = agent.performShutdown.bind(agent);
+    let teardown;
+    const teardownDone = new Promise(resolve => { teardown = resolve; });
+    agent.performShutdown = async () => {
+      try { await performShutdown(); } finally { teardown(); }
+    };
+    agent.executionEventBus.startRun({ runId: "trace-test", sessionId: "trace-test" });
+    const stopping = agent.shutdown();
+    try {
+      await teardownDone;
+      const returned = await Promise.race([stopping.then(() => true), new Promise(resolve => setImmediate(() => resolve(false)))]);
+      assert.equal(returned, false);
+    } finally { release(); }
+    await stopping;
+    agent.executionEventBus.startRun({ runId: "after-close", sessionId: "trace-test" });
+    assert.equal(writes, 1);
+  });
+});
+
 async function withAgent(streaming, run) {
   const stateDir = await mkdtemp(join(tmpdir(), "qling-agent-stream-"));
   const previous = {

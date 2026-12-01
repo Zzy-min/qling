@@ -20,11 +20,18 @@ for (const [error, expected] of fixtures) {
   assert.equal(classifyFailure(error).category, expected);
 }
 
-// Same fingerprint without progress -> pause
+// Same fingerprint without progress: 先换策略，策略用尽后才 pause。
+// verification_failed 有 2 条策略（targeted_verification_repair / narrow_verification_scope），
+// 所以第 1、2 次都应 recover（第 2 次换到另一条策略），第 3 次才熔断。
 const controller = new RecoveryController();
 controller.startRun({ runId: "eval_run", sessionId: "eval_session", originalTask: "deterministic fixture" });
 const failure = { category: "verification_failed", message: "tests failed", fingerprint: "same" };
-assert.equal(controller.recordFailure(failure, { diffHash: "a", failingTests: ["one"] }).action, "recover");
+const first = controller.recordFailure(failure, { diffHash: "a", failingTests: ["one"] });
+assert.equal(first.action, "recover");
+assert.equal(first.recommendedStrategy, "targeted_verification_repair");
+const second = controller.recordFailure(failure, { diffHash: "a", failingTests: ["one"] });
+assert.equal(second.action, "recover", "同一失败点还有没试过的策略时继续恢复，而不是立刻转人工");
+assert.equal(second.recommendedStrategy, "narrow_verification_scope", "第二次必须换一条没试过的策略");
 assert.equal(controller.recordFailure(failure, { diffHash: "a", failingTests: ["one"] }).action, "pause");
 
 // Progress between same fingerprint failures still allows recover with next strategy
@@ -58,10 +65,12 @@ assert.equal(ctx.recordFailure(
   { category: "context_exhausted", message: "context exhausted", fingerprint: "ctx" },
   {}
 ).recommendedStrategy, "compact_context_once");
+// 第二次上下文耗尽：压缩策略已经用过，reason 明确说明"压缩机会已用尽"，
+// 而不是笼统的 no_recovery_strategy —— 这样上层能给出更准确的处置建议。
 assert.equal(ctx.recordFailure(
   { category: "context_exhausted", message: "context exhausted", fingerprint: "ctx2" },
   { changed: true }
-).reason, "no_recovery_strategy");
+).reason, "context_compaction_exhausted");
 
 // User next strategy after pause
 const planner = new RecoveryStrategyPlanner();
@@ -79,8 +88,15 @@ args.recordFailure(
   { category: "invalid_tool_arguments", message: "invalid arguments", fingerprint: "args" },
   {}
 );
+// 两条策略都试完（第 3 次同指纹失败）才转人工暂停。
+assert.equal(args.getRecoveryState().status, "recovering", "第二条策略还没跑，不应提前转人工");
+args.recordFailure(
+  { category: "invalid_tool_arguments", message: "invalid arguments", fingerprint: "args" },
+  {}
+);
 assert.equal(args.getRecoveryState().status, "paused");
-assert.equal(args.applyAction("next").currentStrategy, "return_tool_schema");
+// 策略全部用尽后 next 必须给出明确错误，而不是静默返回一条已试过的策略。
+assert.throws(() => args.applyAction("next"), /no remaining recovery strategy/);
 assert.equal(args.applyAction("cancel").status, "canceled");
 
 // Trajectory replay metrics from redacted JSONL-like events (no prompt/tool body)

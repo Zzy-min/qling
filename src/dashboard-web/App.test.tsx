@@ -9,6 +9,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   Object.defineProperty(window, "innerWidth", { configurable: true, writable: true, value: 1024 });
   window.history.replaceState(null, "", "/");
+  delete document.documentElement.dataset.theme;
 });
 
 const snapshot: DashboardSnapshot = {
@@ -272,4 +273,80 @@ test("cancel requires explicit confirmation before posting the action", async ()
   await user.click(within(pane).getByRole("button", { name: "取消" }));
   await user.click(within(pane).getByRole("button", { name: "确认取消任务" }));
   await waitFor(() => expect(cancelPosted).toBe(true));
+});
+
+test("toggles light/dark theme and collapses session rail", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(snapshot), { status: 200 })));
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText("扫描依赖边界");
+
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  await user.click(screen.getByRole("button", { name: "切换主题" }));
+  expect(document.documentElement.dataset.theme).toBe("light");
+
+  const workbench = document.querySelector(".workbench");
+  expect(workbench).toHaveAttribute("data-rail", "open");
+  await user.click(screen.getByRole("button", { name: "折叠会话栏" }));
+  expect(workbench).toHaveAttribute("data-rail", "collapsed");
+  expect(screen.getByRole("button", { name: "展开会话栏" })).toBeInTheDocument();
+});
+
+test("opens permissions, artifacts, and system diagnostic drawers with real API data", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === "/api/permissions") {
+      return new Response(JSON.stringify({
+        defaultMode: "ask",
+        rules: [{ toolPattern: "bash*", decision: "ask", reason: "高风险命令需人工审批" }],
+      }), { status: 200 });
+    }
+    if (url === "/api/workspace/artifacts") {
+      return new Response(JSON.stringify({
+        artifacts: [{
+          name: "design-spec.md",
+          relativePath: "docs/superpowers/specs/design-spec.md",
+          category: "spec",
+          bytes: 1024,
+          updatedAt: Date.now(),
+          preview: "# Design Spec Preview",
+        }],
+      }), { status: 200 });
+    }
+    if (url === "/api/system/overview") {
+      return new Response(JSON.stringify({
+        status: "ok",
+        nodeVersion: "v22.23.3",
+        platform: "win32",
+        arch: "x64",
+        uptimeSec: 42,
+        memoryRssMb: 96,
+        daemonHealthy: false,
+        permissionMode: "ask",
+        sessionId: "session-test",
+        turnCount: 3,
+        sessionTokens: 2048,
+        contextLimit: null,
+        permissions: { defaultMode: "ask", rules: [] },
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify(snapshot), { status: 200 });
+  }));
+
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText("扫描依赖边界");
+
+  await user.click(screen.getByRole("button", { name: "授权与安全" }));
+  expect(await screen.findByText("bash*")).toBeInTheDocument();
+  expect(screen.getByText("高风险命令需人工审批")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "文件与成果" }));
+  expect(await screen.findByText("design-spec.md")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "预览内容" }));
+  expect(screen.getByText("# Design Spec Preview")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "系统诊断" }));
+  expect(await screen.findByText("v22.23.3")).toBeInTheDocument();
+  expect(screen.getByText("96 MB")).toBeInTheDocument();
 });

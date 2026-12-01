@@ -4,7 +4,9 @@
 // ============================================================
 
 import * as http from "http";
+import { fileURLToPath } from "url";
 import { MissionManager } from "./mission/manager.js";
+import type { Mission, MissionPriority } from "./mission/types.js";
 import { AgentLoop } from "./agent-loop.js";
 import { loadQlingConfig, applyConfigToProcessEnv } from "./config.js";
 import * as path from "path";
@@ -26,6 +28,139 @@ import {
 
 const HOME_DIR = os.homedir();
 const DEFAULT_STATE_DIR = path.join(HOME_DIR, ".qling");
+const VALID_MISSION_PRIORITIES = new Set<MissionPriority>(["low", "normal", "high", "critical"]);
+
+function createDaemonValidationError(message: string): Error & { statusCode: number; code: string } {
+  const err = new Error(message) as Error & { statusCode: number; code: string };
+  err.statusCode = 400;
+  err.code = "INVALID_MISSION_OPTIONS";
+  return err;
+}
+
+export function parseMissionCreateOptions(data: Record<string, unknown>): {
+  dependsOn?: string[];
+  priority?: MissionPriority;
+  timeoutMs?: number;
+} {
+  const options: {
+    dependsOn?: string[];
+    priority?: MissionPriority;
+    timeoutMs?: number;
+  } = {};
+
+  if (data.dependsOn !== undefined) {
+    if (
+      !Array.isArray(data.dependsOn) ||
+      !data.dependsOn.every((item) => typeof item === "string" && item.trim().length > 0)
+    ) {
+      throw createDaemonValidationError("dependsOn must be an array of non-empty mission ID strings");
+    }
+    options.dependsOn = data.dependsOn.map((item) => item.trim());
+  }
+
+  if (data.priority !== undefined) {
+    if (typeof data.priority !== "string" || !VALID_MISSION_PRIORITIES.has(data.priority as MissionPriority)) {
+      throw createDaemonValidationError("priority must be one of: low, normal, high, critical");
+    }
+    options.priority = data.priority as MissionPriority;
+  }
+
+  if (data.timeoutMs !== undefined) {
+    if (typeof data.timeoutMs !== "number" || !Number.isFinite(data.timeoutMs) || Math.floor(data.timeoutMs) < 1) {
+      throw createDaemonValidationError("timeoutMs must be a positive finite number (>= 1)");
+    }
+    options.timeoutMs = Math.floor(data.timeoutMs);
+  }
+
+  return options;
+}
+
+export interface DaemonMissionSchedulerOptions {
+  manager: MissionManager;
+  maxConcurrent?: number;
+  executeMission: (mission: Mission, payload: Record<string, unknown>) => Promise<void>;
+}
+
+/**
+ * Core 5.0: Bounded, dependency-aware, priority-ordered mission runtime scheduler.
+ * Dispatches through MissionManager.getRunnableMissions() on submit, resume, retry,
+ * and automatic follow-up on mission completion.
+ */
+export class DaemonMissionScheduler {
+  private readonly manager: MissionManager;
+  private readonly maxConcurrent: number;
+  private readonly executeMission: (mission: Mission, payload: Record<string, unknown>) => Promise<void>;
+  private readonly pendingPayloads = new Map<string, Record<string, unknown>>();
+  private readonly inFlight = new Set<string>();
+  private readonly activePromises = new Map<string, Promise<void>>();
+
+  constructor(options: DaemonMissionSchedulerOptions) {
+    this.manager = options.manager;
+    const raw = options.maxConcurrent;
+    this.maxConcurrent =
+      typeof raw === "number" && Number.isFinite(raw) ? Math.max(1, Math.floor(raw)) : 4;
+    this.executeMission = options.executeMission;
+  }
+
+  enqueue(missionId: string, payload: Record<string, unknown> = {}): Mission[] {
+    this.pendingPayloads.set(missionId, payload);
+    return this.schedule();
+  }
+
+  dropPendingPayload(missionId: string): void {
+    this.pendingPayloads.delete(missionId);
+  }
+
+  schedule(): Mission[] {
+    const runningInManager = this.manager
+      .listMissions()
+      .filter((m) => m.status === "running")
+      .map((m) => m.id);
+    const occupied = new Set<string>([...runningInManager, ...this.inFlight]);
+    const availableSlots = Math.max(0, this.maxConcurrent - occupied.size);
+    if (availableSlots === 0) return [];
+
+    const runnable = this.manager
+      .getRunnableMissions({ maxConcurrent: this.maxConcurrent })
+      .filter((m) => !this.inFlight.has(m.id))
+      .slice(0, availableSlots);
+
+    for (const mission of runnable) {
+      this.inFlight.add(mission.id);
+      const payload = this.pendingPayloads.get(mission.id) ?? {
+        name: mission.name,
+        description: mission.description,
+        sessionId: mission.sessionId,
+      };
+      this.pendingPayloads.delete(mission.id);
+      const runPromise = Promise.resolve()
+        .then(() => this.executeMission(mission, payload))
+        .catch((err) => {
+          console.error(
+            `[qlingd] scheduler runner error for ${mission.id}: ${err instanceof Error ? err.message : String(err)}`
+          );
+        })
+        .finally(() => {
+          this.inFlight.delete(mission.id);
+          this.activePromises.delete(mission.id);
+          this.schedule();
+        });
+      this.activePromises.set(mission.id, runPromise);
+    }
+
+    return runnable;
+  }
+
+  getInFlightIds(): string[] {
+    return [...this.inFlight];
+  }
+
+  async waitForIdle(): Promise<void> {
+    while (this.activePromises.size > 0) {
+      await Promise.allSettled([...this.activePromises.values()]);
+    }
+  }
+}
 
 function loadEnv() {
   // 1. 项目配置
@@ -72,6 +207,14 @@ async function main() {
   const bodyLimit = resolveDaemonBodyLimit();
   const bearerToken = authEnabled ? await getOrCreateDaemonToken(stateDir) : "";
   const activeMissionAgents = new Map<string, AgentLoop>();
+  const rawMaxConcurrent = Number(process.env.QLING_DAEMON_MAX_CONCURRENT_MISSIONS);
+  const missionScheduler = new DaemonMissionScheduler({
+    manager,
+    maxConcurrent:
+      Number.isFinite(rawMaxConcurrent) && rawMaxConcurrent > 0 ? Math.floor(rawMaxConcurrent) : 4,
+    executeMission: (mission, payload) =>
+      executeMissionInBackground(mission.id, manager, stateDir, payload, activeMissionAgents),
+  });
   if (!authEnabled) {
     console.error("[qlingd] SECURITY WARNING: daemon authentication is disabled for loopback compatibility");
   }
@@ -111,11 +254,22 @@ async function main() {
       // 2. 提交新使命
       if (url.pathname === "/missions" && req.method === "POST") {
         const data = await readJsonBody(req, bodyLimit);
-        const mission = await manager.createMission(data.name, data.description, data.sessionId);
-        await manager.appendLog(mission.id, "使命已提交到后台队列", { source: "daemon" });
+        const createOptions = parseMissionCreateOptions(data);
+        const mission = await manager.createMission(
+          data.name,
+          data.description,
+          data.sessionId,
+          createOptions
+        );
+        await manager.appendLog(mission.id, "使命已提交到后台队列", {
+          source: "daemon",
+          ...(createOptions.priority ? { priority: createOptions.priority } : {}),
+          ...(createOptions.dependsOn ? { dependsOn: createOptions.dependsOn } : {}),
+          ...(createOptions.timeoutMs ? { timeoutMs: createOptions.timeoutMs } : {}),
+        });
 
-        // 异步启动任务执行 (Detach) - 传入全量数据以支持状态恢复
-        executeMissionInBackground(mission.id, manager, stateDir, data, activeMissionAgents);
+        // 异步通过有界依赖/优先级调度器触发执行（不绕过 getRunnableMissions）
+        missionScheduler.enqueue(mission.id, data);
 
         res.end(JSON.stringify({ ok: true, missionId: mission.id }));
         return;
@@ -158,18 +312,20 @@ async function main() {
           }
           if (action === "resume") {
             const mission = await manager.resumeMission(id, "daemon_api");
-            executeMissionInBackground(mission.id, manager, stateDir, {
+            missionScheduler.enqueue(mission.id, {
               name: mission.name,
               description: mission.description,
               sessionId: mission.sessionId,
               resume: true,
-            }, activeMissionAgents);
+            });
             res.end(JSON.stringify({ ok: true, mission }));
             return;
           }
           if (action === "cancel") {
             const mission = await manager.cancelMission(id, "daemon_api");
+            missionScheduler.dropPendingPayload(id);
             activeMissionAgents.get(id)?.cancelActiveRun();
+            missionScheduler.schedule();
             res.end(JSON.stringify({ ok: true, mission }));
             return;
           }
@@ -179,11 +335,11 @@ async function main() {
               source: "daemon",
               sourceMissionId: id,
             });
-            executeMissionInBackground(retried.id, manager, stateDir, {
+            missionScheduler.enqueue(retried.id, {
               name: retried.name,
               description: retried.description,
               sessionId: retried.sessionId,
-            }, activeMissionAgents);
+            });
             res.end(JSON.stringify({ ok: true, missionId: retried.id }));
             return;
           }
@@ -301,6 +457,7 @@ async function executeMissionInBackground(
   const mission = manager.getMission(id);
   if (!mission) return;
   let agent: AgentLoop | null = null;
+  let missionTimedOut = false;
 
   try {
     if (mission.status === "paused" || mission.status === "canceled") {
@@ -312,7 +469,7 @@ async function executeMissionInBackground(
     await manager.appendLog(id, "使命开始执行", { source: "daemon" });
 
     // 重新加载配置
-    const { config: loadedConfig } = await loadQlingConfig({});
+    const { config: loadedConfig, llmSources } = await loadQlingConfig({});
     const { buildToolRegistry } = await import("./tools/index.js");
 
     const staticEnabled: Record<string, boolean> = {};
@@ -322,7 +479,8 @@ async function executeMissionInBackground(
     const tools = buildToolRegistry({ staticEnabled });
 
     const agentConfig: any = {
-      apiKey: loadedConfig.llm.api_key || process.env.QLING_LLM_API_KEY || "",
+      apiKey: loadedConfig.llm.api_key,
+      llmSources,
       provider: loadedConfig.llm.provider,
       endpoint: loadedConfig.llm.endpoint,
       model: loadedConfig.llm.model,
@@ -359,7 +517,34 @@ async function executeMissionInBackground(
        agent.addUserMessage(mission.description);
     }
 
-    const outcome = await agent.runDetailed();
+    let runSettled = false;
+    let missionTimer: ReturnType<typeof setTimeout> | undefined;
+    let cancelRetryTimer: ReturnType<typeof setInterval> | undefined;
+    if (typeof mission.timeoutMs === "number" && Number.isFinite(mission.timeoutMs) && mission.timeoutMs > 0) {
+      missionTimer = setTimeout(() => {
+        missionTimedOut = true;
+        if (!agent?.cancelActiveRun() && !runSettled) {
+          cancelRetryTimer = setInterval(() => {
+            if (runSettled || agent?.cancelActiveRun()) {
+              if (cancelRetryTimer !== undefined) {
+                clearInterval(cancelRetryTimer);
+                cancelRetryTimer = undefined;
+              }
+            }
+          }, 20);
+          cancelRetryTimer.unref?.();
+        }
+      }, mission.timeoutMs);
+    }
+
+    let outcome;
+    try {
+      outcome = await agent.runDetailed();
+    } finally {
+      runSettled = true;
+      if (missionTimer !== undefined) clearTimeout(missionTimer);
+      if (cancelRetryTimer !== undefined) clearInterval(cancelRetryTimer);
+    }
     const stats = agent.getSessionStats();
     if (outcome.status === "paused") await agent.checkpointSession();
     await manager.updateExecutionSnapshot(id, {
@@ -378,7 +563,13 @@ async function executeMissionInBackground(
       return;
     }
 
-    if (outcome.status === "succeeded") {
+    if (missionTimedOut) {
+      await manager.appendLog(id, `使命执行超时 (${mission.timeoutMs}ms)`, { source: "daemon", runId: outcome.runId });
+      await manager.updateStatus(id, "failed", {
+        message: `mission timed out after ${mission.timeoutMs}ms`,
+        code: "MISSION_TIMEOUT",
+      });
+    } else if (outcome.status === "succeeded") {
       await manager.appendLog(id, "使命执行成功", { source: "daemon", resultPreview: outcome.text.slice(0, 120) });
       await manager.updateStatus(id, "succeeded");
       console.log(`[qlingd] 使命 ${id} 执行成功。`);
@@ -404,12 +595,20 @@ async function executeMissionInBackground(
     }
 
   } catch (err) {
-    await manager.updateStatus(id, "failed", {
-      message: (err as Error).message,
-      code: "DAEMON_EXEC_FAILED"
-    });
-    await manager.appendLog(id, `使命执行失败: ${(err as Error).message}`, { source: "daemon" });
-    console.error(`[qlingd] 使命 ${id} 执行失败: ${(err as Error).message}`);
+    if (missionTimedOut) {
+      await manager.appendLog(id, `使命执行超时 (${mission.timeoutMs}ms)`, { source: "daemon" });
+      await manager.updateStatus(id, "failed", {
+        message: `mission timed out after ${mission.timeoutMs}ms`,
+        code: "MISSION_TIMEOUT",
+      });
+    } else {
+      await manager.updateStatus(id, "failed", {
+        message: (err as Error).message,
+        code: "DAEMON_EXEC_FAILED"
+      });
+      await manager.appendLog(id, `使命执行失败: ${(err as Error).message}`, { source: "daemon" });
+      console.error(`[qlingd] 使命 ${id} 执行失败: ${(err as Error).message}`);
+    }
   } finally {
     if (agent && activeMissionAgents.get(id) === agent) activeMissionAgents.delete(id);
     if (agent) await agent.shutdown().catch(() => undefined);
@@ -445,7 +644,25 @@ function matchSessionRoute(
   };
 }
 
-main().catch((error) => {
-  console.error(`[qlingd] fatal: ${error instanceof Error ? error.message : String(error)}`);
-  process.exitCode = 1;
-});
+function isDirectEntry(): boolean {
+  if (!process.argv[1]) return false;
+  const resolveCanonical = (target: string) => {
+    try {
+      return fs.realpathSync(target);
+    } catch {
+      return path.resolve(target);
+    }
+  };
+  const selfPath = resolveCanonical(fileURLToPath(import.meta.url));
+  const entryPath = resolveCanonical(process.argv[1]);
+  return process.platform === "win32"
+    ? selfPath.toLowerCase() === entryPath.toLowerCase()
+    : selfPath === entryPath;
+}
+
+if (isDirectEntry()) {
+  main().catch((error) => {
+    console.error(`[qlingd] fatal: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 1;
+  });
+}

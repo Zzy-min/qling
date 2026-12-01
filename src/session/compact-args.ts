@@ -5,6 +5,8 @@
 export interface CompactCommandOptions {
   /** 压缩后保留的最近消息条数（含 tool chain 保护扩展） */
   recentKeep: number;
+  /** 用户是否显式指定了保留条数（否则由 token 预算自动决定）。 */
+  explicitKeep?: boolean;
   /** 摘要时优先保留的主题 / 关键词 */
   theme?: string;
 }
@@ -74,6 +76,7 @@ export function parseCompactArgs(args: string[] = []): CompactCommandOptions {
   const theme = themeParts.join(" ").trim();
   return {
     recentKeep,
+    explicitKeep: keepSet,
     theme: theme || undefined,
   };
 }

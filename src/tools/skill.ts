@@ -12,6 +12,7 @@ import { ToolDefinition, ToolResult } from "../types.js";
 import { isWorkspaceTrusted, resolveQlingHome } from "../guard/workspace-trust.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 import { listSkills, searchSkills, parseSkillFile } from "../skills/registry.js";
+import { markSkillReadInReview } from "../skills/skill-manager.js";
 import {
   formatSkillScanBlockMessage,
   scanSkillContent,
@@ -278,6 +279,7 @@ export async function runSkill(args: { name?: string; query?: string }): Promise
 
   try {
     const content = await readFile(filePath, "utf-8");
+    markSkillReadInReview(filePath);
     const scan = scanSkillContent(content);
     if (!scan.ok) {
       return toolError(

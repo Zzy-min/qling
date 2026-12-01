@@ -90,16 +90,45 @@ test("progress detector requires diff tests or todo evidence to change", () => {
 });
 
 test("recovery controller pauses after two identical no-progress failures", () => {
-  const controller = new RecoveryController({ sameFingerprintLimit: 2, strategyAttemptLimit: 4 });
+  // strategyAttemptLimit 默认 4；这里显式设为 2，让"同一指纹无进展"成为先触发的熔断条件。
+  const controller = new RecoveryController({ sameFingerprintLimit: 2, strategyAttemptLimit: 2 });
   controller.startRun({ runId: "run_same", sessionId: "session_1", originalTask: "fix" });
   const failure = { category: "tool_execution", tool: "bash", message: "build failed", fingerprint: "same" };
   const progress = { diffHash: "a", failingTests: ["build"], completedTodos: 0 };
 
   assert.equal(controller.recordFailure(failure, progress).action, "recover");
+  assert.equal(controller.recordFailure(failure, progress).action, "recover");
   const stopped = controller.recordFailure(failure, progress);
   assert.equal(stopped.action, "pause");
-  assert.equal(stopped.category, "no_progress");
-  assert.equal(controller.getRecoveryState().remainingStrategyAttempts, 2);
+  // 先触发的是"策略预算用尽"熔断（它先于无进展判定），两者都属"停止自动重试"。
+  assert.equal(stopped.reason, "strategy_budget_exhausted");
+  assert.equal(controller.getRecoveryState().remainingStrategyAttempts, 0);
+});
+
+test("same fingerprint retries with a different strategy before pausing", () => {
+  // 行为变更（2026-11）：同一失败点还有**没试过**的恢复策略时，先换策略继续，
+  // 而不是立刻熔断。只有策略候选耗尽才转人工。
+  const controller = new RecoveryController({ sameFingerprintLimit: 2, strategyAttemptLimit: 8 });
+  controller.startRun({ runId: "run_rotate", sessionId: "session_1", originalTask: "fix" });
+  const failure = { category: "tool_execution", tool: "bash", message: "build failed", fingerprint: "same" };
+  const progress = { diffHash: "a", failingTests: ["build"], completedTodos: 0 };
+
+  const first = controller.recordFailure(failure, progress);
+  assert.equal(first.recommendedStrategy, "inspect_tool_error");
+  const second = controller.recordFailure(failure, progress);
+  assert.equal(second.action, "recover");
+  assert.equal(second.reason, "same_failure_new_strategy");
+  assert.equal(second.recommendedStrategy, "retry_tool_once");
+  assert.equal(controller.getRecoveryState().status, "recovering");
+
+  const third = controller.recordFailure(failure, progress);
+  assert.equal(third.recommendedStrategy, "narrow_tool_scope");
+  const fourth = controller.recordFailure(failure, progress);
+  assert.equal(fourth.recommendedStrategy, "return_tool_diagnostics");
+  const fifth = controller.recordFailure(failure, progress);
+  assert.equal(fifth.action, "pause");
+  // 四条策略全部用尽后，暂停原因明确指向"没有更多策略"，而不是笼统的预算耗尽。
+  assert.equal(fifth.reason, "no_recovery_strategy");
 });
 
 test("recovery controller clears successful runs and terminalizes failures", () => {
@@ -131,8 +160,14 @@ test("recovery controller enforces four total strategy attempts", () => {
     { category: "tool_execution", message: "failure 4", fingerprint: "fp_4" },
     { diffHash: "4", failingTests: ["t4"], completedTodos: 4 }
   );
-  assert.equal(fourth.action, "pause");
-  assert.equal(fourth.reason, "strategy_budget_exhausted");
+  assert.equal(fourth.action, "recover");
+  // 第 N 次失败仍给出第 N 条策略；第 N+1 次才熔断（预算语义：先给策略，再判预算）。
+  const fifth = controller.recordFailure(
+    { category: "tool_execution", message: "failure 5", fingerprint: "fp_5" },
+    { diffHash: "5", failingTests: ["t5"], completedTodos: 5 }
+  );
+  assert.equal(fifth.action, "pause");
+  assert.equal(fifth.reason, "strategy_budget_exhausted");
 });
 
 test("recovery strategy planner selects deterministic category-specific strategies", () => {
@@ -153,7 +188,8 @@ test("recovery strategy planner selects deterministic category-specific strategi
 });
 
 test("recovery controller exposes current strategy and next selects a different strategy", () => {
-  const controller = new RecoveryController();
+  // 策略候选耗尽（strategyAttemptLimit=1）后暂停，用户可用 next 手动推进到下一条策略。
+  const controller = new RecoveryController({ strategyAttemptLimit: 1 });
   controller.startRun({ runId: "run_strategy", sessionId: "session_1", originalTask: "fix" });
   const decision = controller.recordFailure(
     { category: "verification_failed", message: "tests failed", fingerprint: "verify_1" },
@@ -191,7 +227,7 @@ test("recovery retry preserves strategy while edit and cancel terminate recovery
   assert.equal(controller.getRecoveryState().status, "paused");
 
   // tool_not_found path: recover once then force pause via same fingerprint
-  const tools = new RecoveryController();
+  const tools = new RecoveryController({ strategyAttemptLimit: 1 });
   tools.startRun({ runId: "run_tools", sessionId: "session_1", originalTask: "fix" });
   tools.recordFailure(
     { category: "tool_not_found", message: "command not found", fingerprint: "missing_1" },
@@ -233,7 +269,8 @@ test("context exhaustion offers compaction only once then pauses", () => {
   assert.equal(controller.recordFailure(failure, {}).recommendedStrategy, "compact_context_once");
   const stopped = controller.recordFailure(failure, { changed: true });
   assert.equal(stopped.action, "pause");
-  assert.equal(stopped.reason, "no_recovery_strategy");
+  // 压缩策略只有一条候选，用尽后给出明确的"压缩已用尽"原因（而不是笼统的 no_recovery_strategy）。
+  assert.equal(stopped.reason, "context_compaction_exhausted");
 });
 
 test("recovery actions require paused state except cancel", () => {
@@ -246,7 +283,7 @@ test("recovery actions require paused state except cancel", () => {
 });
 
 test("invalid args strategies advance on next after pause", () => {
-  const controller = new RecoveryController();
+  const controller = new RecoveryController({ strategyAttemptLimit: 1 });
   controller.startRun({ runId: "run_args", sessionId: "session_1", originalTask: "fix" });
   const first = controller.recordFailure(
     { category: "invalid_tool_arguments", message: "invalid arguments", fingerprint: "args_1" },

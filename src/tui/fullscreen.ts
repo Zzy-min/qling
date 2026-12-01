@@ -204,6 +204,7 @@ function stripAnsi(value: string): string {
 function sanitizeLine(value: string): string {
   return value
     .replace(/\r/g, "")
+    .replace(/\n+/g, " ")
     .replace(/\t/g, "    ")
     // 保留 SGR 颜色，剔除光标移动/清屏等会破坏行宽计算的 CSI
     .replace(/\x1b\[(?![\d;]*[mG])[0-?]*[ -\/]*[@-~]/g, "")
@@ -1299,7 +1300,7 @@ handleMouse(event: FullscreenMouseEvent): boolean {
     const bodyWidth = Math.max(20, width - 6);
     const userIcon = this.iconMode === "nerd" ? "" : "❯";
     const assistantIcon = this.iconMode === "nerd" ? "󰚩" : "✦";
-    if (entry.kind === "user") return [fg(TUI_COLORS.secondary, `${userIcon}  You`), ...entry.text.split("\n").map((line) => `    ${line}`), ""];
+    if (entry.kind === "user") return [fg(TUI_COLORS.secondary, `${userIcon}  You`), ...entry.text.split(/\r\n?|\n/).map((line) => `    ${line}`), ""];
     if (entry.kind === "assistant") {
       const label = entry.streaming ? `${assistantIcon}  轻灵  ·  流式` : `${assistantIcon}  轻灵`;
       return [paint.primary(label), ...formatMarkdownForTerminal(entry.text, { width: bodyWidth }).map((line) => `    ${line}`), ""];
@@ -1361,8 +1362,9 @@ handleMouse(event: FullscreenMouseEvent): boolean {
               ? "执行命令"
               : "工具调用";
       const right = entry.status === "running" ? "进行中…" : duration(entry.durationMs);
-      const plainBase = `  ${icon}  ${action}    ${entry.command}`;
-      const styledBase = `  ${entry.status === "error" ? paint.error(icon) : entry.status === "success" ? paint.success(icon) : paint.magenta(icon)}  ${paint.bright(action)}    ${paint.dim(entry.command)}`;
+      const compactCommand = entry.command.replace(/\s*(?:\r\n?|\n)\s*/g, " ↵ ").trim();
+      const plainBase = `  ${icon}  ${action}    ${compactCommand}`;
+      const styledBase = `  ${entry.status === "error" ? paint.error(icon) : entry.status === "success" ? paint.success(icon) : paint.magenta(icon)}  ${paint.bright(action)}    ${paint.dim(compactCommand)}`;
       const room = width - stringWidth(plainBase) - stringWidth(right) - 1;
       const line = right && room > 1
         ? `${styledBase}${" ".repeat(room)}${paint.dim(right)}`
@@ -1382,7 +1384,7 @@ handleMouse(event: FullscreenMouseEvent): boolean {
           lines.push(paint.success(summaryLines[0] ?? ""));
           lines.push(...summaryLines.slice(1).map((value) => paint.dim(value)));
         } else {
-          const outputLines = entry.output.split("\n");
+          const outputLines = entry.output.split(/\r\n?|\n/);
           const visible = this.expandToolOutput
             ? outputLines
             : entry.status === "error"

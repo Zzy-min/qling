@@ -34,6 +34,7 @@ const OUT_DIR = join(ROOT, "dist-portable");
 const STAGE = join(OUT_DIR, "qling-win-x64");
 const ZIP_PATH = join(OUT_DIR, "qling-win-x64.zip");
 const skipNode = process.argv.includes("--skip-node");
+const useHostNode = process.argv.includes("--use-host-node");
 
 const pkg = JSON.parse(await readFile(join(ROOT, "package.json"), "utf8"));
 const version = pkg.version;
@@ -94,13 +95,44 @@ runChecked(
   "rebuild staged better-sqlite3"
 );
 
+const stagedAddon = join(stagedPackage, "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node");
+if (!existsSync(stagedAddon)) {
+  console.warn("[portable] npm rebuild skipped better-sqlite3 addon (e.g. npm allowScripts policy); resolving native binary…");
+  const prebuildCli = join(stagedPackage, "node_modules", "prebuild-install", "bin.js");
+  const sqliteDir = join(stagedPackage, "node_modules", "better-sqlite3");
+  if (existsSync(prebuildCli)) {
+    spawnSync(process.execPath, [prebuildCli], { cwd: sqliteDir, stdio: "inherit" });
+  }
+  const hostAddon = join(ROOT, "node_modules", "better-sqlite3", "build", "Release", "better_sqlite3.node");
+  if (!existsSync(stagedAddon) && existsSync(hostAddon)) {
+    await mkdir(dirname(stagedAddon), { recursive: true });
+    await copyFile(hostAddon, stagedAddon);
+    console.log("[portable] copied host ABI-matched better_sqlite3.node into staged package");
+  }
+}
+if (!existsSync(stagedAddon)) {
+  console.error(`[portable] fatal: native addon missing after stage build: ${stagedAddon}`);
+  process.exit(1);
+}
+runChecked(
+  process.execPath,
+  ["-e", "const Database = require('./node_modules/better-sqlite3'); const db = new Database(':memory:'); db.prepare('SELECT 1 AS ok').get(); db.close();"],
+  stagedPackage,
+  "verify staged better-sqlite3 native binding"
+);
+
 // 2) Bundle Node runtime
 const runtimeDir = join(STAGE, "runtime");
 await mkdir(runtimeDir, { recursive: true });
 let bundledNode = false;
 let nodeNote = "System Node.js >= 18 on PATH";
 
-if (!skipNode && process.platform === "win32") {
+if (!skipNode && useHostNode && process.platform === "win32") {
+  await copyFile(process.execPath, join(runtimeDir, "node.exe"));
+  bundledNode = true;
+  nodeNote = `Bundled Host Node ${nodeVersion} (runtime\\node.exe)`;
+  console.log(`[portable] bundled host node.exe from ${process.execPath}`);
+} else if (!skipNode && process.platform === "win32") {
   const cacheDir = join(OUT_DIR, ".node-cache");
   await mkdir(cacheDir, { recursive: true });
   const nodeZipPath = join(cacheDir, `${nodeDistName}.zip`);
@@ -194,8 +226,13 @@ if (cscResult.status !== 0 || !existsSync(launcherExe)) {
 }
 console.log(`[portable] compiled qling.exe via ${csc}`);
 
-runChecked(launcherExe, ["--version"], STAGE, "verify portable launcher version");
-runChecked(launcherExe, ["doctor"], STAGE, "verify portable launcher doctor");
+if (bundledNode) {
+  runChecked(launcherExe, ["--version"], STAGE, "verify portable launcher version");
+  runChecked(launcherExe, ["doctor"], STAGE, "verify portable launcher doctor");
+} else if (process.platform === "win32") {
+  runChecked("cmd.exe", ["/c", join(STAGE, "qling.cmd"), "--version"], STAGE, "verify portable cmd launcher version");
+  runChecked("cmd.exe", ["/c", join(STAGE, "qling.cmd"), "doctor"], STAGE, "verify portable cmd launcher doctor");
+}
 
 const readme = `Qling ${version} — Windows portable layout
 ========================================

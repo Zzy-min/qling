@@ -15,6 +15,7 @@ export type ModelErrorKind =
 export interface ModelErrorClassification {
   kind: ModelErrorKind;
   retryable: boolean;
+  nonReplayable?: boolean;
   retryAfterMs?: number;
   status?: number;
   requestId?: string;
@@ -159,6 +160,9 @@ export function classifyModelError(error: unknown): ModelErrorClassification {
   if (isCanceledError(error)) {
     return { ...base, kind: "canceled", retryable: false };
   }
+  if (record?.nonReplayable === true) {
+    return { ...base, kind: "stream_interrupted", retryable: false, nonReplayable: true };
+  }
   if (/context_length_exceeded|context_length|maximum context|too many tokens|context length/.test(blob)) {
     return { ...base, kind: "context_length", retryable: false };
   }
@@ -181,6 +185,12 @@ export function classifyModelError(error: unknown): ModelErrorClassification {
     || /upstream stream error|stream interrupted|stream ended before|stream idle/.test(blob)
   ) {
     return { ...base, kind: "stream_interrupted", retryable: true };
+  }
+  if (/insufficient_quota|quota_exceeded|usage_limit_reached|billing_hard_limit|subscription_(?:quota|limit|exhausted)|credits_exhausted/.test(blob)) {
+    return { ...base, kind: "bad_request", retryable: false };
+  }
+  if (record?.retriable === false) {
+    return { ...base, kind: "bad_request", retryable: false };
   }
   if (status === 429 || /rate[_ ]limit|too many requests/.test(blob)) {
     return { ...base, kind: "rate_limited", retryable: true, status: status ?? 429 };
@@ -235,7 +245,7 @@ function readStreamIdleMs(raw: string | undefined): number {
 
 /**
  * Defaults apply only when the variable is missing or not a number.
- * `QLING_LLM_MAX_RETRIES` is still forced to 3 by config.ts when the CLI boots;
+ * `QLING_LLM_MAX_RETRIES` is set to 10 by config.ts by default when the CLI boots;
  * direct AgentLoop/SDK construction without that env uses 5.
  */
 export function resolveModelRetryPolicy(env: NodeJS.ProcessEnv = process.env): ModelRetryPolicy {
@@ -290,6 +300,7 @@ export class ModelRetryError extends Error {
   readonly code?: string;
   readonly requestId?: string;
   readonly retriable: boolean;
+  readonly nonReplayable?: boolean;
   readonly retryAfterMs?: number;
 
   constructor(options: {
@@ -302,6 +313,7 @@ export class ModelRetryError extends Error {
     code?: string;
     requestId?: string;
     retriable: boolean;
+    nonReplayable?: boolean;
     retryAfterMs?: number;
   }) {
     super(options.message);
@@ -314,6 +326,7 @@ export class ModelRetryError extends Error {
     this.code = options.code;
     this.requestId = options.requestId;
     this.retriable = options.retriable;
+    this.nonReplayable = options.nonReplayable;
     this.retryAfterMs = options.retryAfterMs;
   }
 }
@@ -415,7 +428,8 @@ export async function callModelWithRetry<T>(options: CallModelWithRetryOptions<T
       status: lastClassification.status,
       code: lastClassification.code ?? kind,
       requestId: lastClassification.requestId,
-      retriable: RETRYABLE_KINDS.has(kind),
+      retriable: RETRYABLE_KINDS.has(kind) && lastClassification.retryable,
+      nonReplayable: lastClassification.nonReplayable,
       retryAfterMs: lastClassification.retryAfterMs,
     });
   };

@@ -18,7 +18,7 @@ function writeWithProcess(command: string, args: string[], text: string): Promis
       if (code === 0) resolve();
       else reject(new Error(stderr.trim() || `${command} exited with ${code}`));
     });
-    child.stdin.end(text);
+    child.stdin.end(text, "utf8");
   });
 }
 
@@ -26,7 +26,12 @@ export async function writeClipboardText(text: string): Promise<void> {
   if (process.platform === "win32") {
     await writeWithProcess(
       "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", "Set-Clipboard -Value ([Console]::In.ReadToEnd())"],
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+      ],
       text
     );
     return;
@@ -59,7 +64,12 @@ export async function readClipboardText(): Promise<string> {
   if (process.platform === "win32") {
     const { stdout } = await execFileAsync(
       "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard -Raw"],
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
+      ],
       { encoding: "utf8", timeout: 3_000, windowsHide: true }
     );
     return String(stdout ?? "");

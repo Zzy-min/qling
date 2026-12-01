@@ -1,16 +1,20 @@
 import * as http from "node:http";
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
+import * as path from "node:path";
 
 import type { AgentLoop } from "./agent-loop.js";
 import { buildDashboardTasks } from "./dashboard/model.js";
 import { DASHBOARD_HTML } from "./dashboard/page.js";
 import type {
+  DashboardArtifactItem,
   DashboardControlResult,
   DashboardSnapshot,
+  DashboardSystemOverview,
   DashboardTask,
   DashboardTaskDetail,
   DashboardTaskKind,
+  DashboardToolTraceItem,
 } from "./dashboard/types.js";
 import type { MetricsCollector } from "./metrics/collector.js";
 import type { Mission } from "./mission/types.js";
@@ -280,6 +284,20 @@ export class DashboardServer {
         });
         return;
       }
+      if (url.pathname === "/api/system/overview" && req.method === "GET") {
+        sendJson(res, 200, this.buildSystemOverview());
+        return;
+      }
+      if (url.pathname === "/api/workspace/artifacts" && req.method === "GET") {
+        sendJson(res, 200, { artifacts: await this.listWorkspaceArtifacts() });
+        return;
+      }
+      if (url.pathname.startsWith("/api/sessions/") && url.pathname.endsWith("/trace") && req.method === "GET") {
+        const parts = url.pathname.split("/").filter(Boolean);
+        const sessionId = parts.length === 4 ? decodeURIComponent(parts[2]) : this.getSessionId();
+        sendJson(res, 200, { sessionId, items: await this.buildSessionTrace(sessionId) });
+        return;
+      }
       if (url.pathname === "/api/control/pause" && req.method === "POST") {
         this.options.agentLoop.emit("control_signal", "pause");
         sendJson(res, 200, { ok: true, action: "pause", status: "pausing" });
@@ -543,6 +561,131 @@ export class DashboardServer {
       rules: config.guard?.permissions?.rules || [],
       env: process.env,
     });
+  }
+
+  private buildSystemOverview(): DashboardSystemOverview {
+    const perms = this.permissionsReport();
+    const stats = (this.options.agentLoop as any).getSessionStats?.() ?? null;
+    const memRss = Math.round(process.memoryUsage().rss / (1024 * 1024));
+    return {
+      status: "ok",
+      nodeVersion: process.version,
+      platform: process.platform,
+      arch: process.arch,
+      uptimeSec: Math.floor(process.uptime()),
+      memoryRssMb: memRss,
+      daemonHealthy: this.daemonHealthy,
+      permissionMode: this.getPermissionMode(),
+      sessionId: stats?.sessionId ?? this.getSessionId(),
+      turnCount: Number(stats?.turnCount ?? (this.options.agentLoop as any).turnCount ?? 0),
+      sessionTokens: Number(stats?.tokens ?? 0),
+      contextLimit: null,
+      permissions: {
+        defaultMode: perms.defaultMode,
+        rules: perms.rules,
+      },
+    };
+  }
+
+  private async listWorkspaceArtifacts(): Promise<DashboardArtifactItem[]> {
+    const items: DashboardArtifactItem[] = [];
+    const workspaceDir = (this.options.agentLoop as any).getWorkspaceDir?.() ?? process.cwd();
+    const docsRoots: Array<{ dir: string; category: DashboardArtifactItem["category"] }> = [
+      { dir: path.join(workspaceDir, "docs", "superpowers", "specs"), category: "spec" },
+      { dir: path.join(workspaceDir, "docs", "superpowers", "reviews"), category: "report" },
+      { dir: path.join(workspaceDir, "docs", "agent-study", "reports"), category: "report" },
+      { dir: path.join(this.getStateDir(), "artifacts", "sha256"), category: "artifact" },
+    ];
+
+    for (const root of docsRoots) {
+      const entries = await readdir(root.dir, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (!entry.isFile()) continue;
+        if (entry.name.startsWith(".env") || /secret|token|key/i.test(entry.name)) continue;
+        const ext = path.extname(entry.name).toLowerCase();
+        if (![".md", ".txt", ".json", ".png"].includes(ext)) continue;
+        const full = path.join(root.dir, entry.name);
+        const st = await stat(full).catch(() => null);
+        if (!st) continue;
+        let preview: string | undefined;
+        if (ext !== ".png" && st.size <= 128 * 1024) {
+          const text = await readFile(full, "utf8").catch(() => "");
+          if (text) preview = text.slice(0, 600);
+        }
+        const rel = path.relative(workspaceDir, full);
+        items.push({
+          name: entry.name,
+          relativePath: rel && !rel.startsWith("..") ? rel.replace(/\\/g, "/") : `state/artifacts/sha256/${entry.name}`,
+          category: root.category,
+          bytes: st.size,
+          updatedAt: Math.round(st.mtimeMs),
+          ...(preview ? { preview } : {}),
+        });
+      }
+    }
+
+    return items.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 20);
+  }
+
+  private async buildSessionTrace(sessionId: string): Promise<DashboardToolTraceItem[]> {
+    const trace = await this.options.agentLoop.getRecentRunTrace?.(sessionId).catch(() => []) ?? [];
+    if (trace.length > 0) {
+      return trace.slice(-40).map((ev, index) => {
+        const type = String(ev.type || "event");
+        const role: DashboardToolTraceItem["role"] =
+          /plan/i.test(type) || /plan/i.test(String(ev.stage ?? "")) || /plan/i.test(String(ev.decisionStage ?? ""))
+            ? "plan"
+            : /tool/i.test(type) || ev.tool
+              ? /fail|error/i.test(type) || ev.status === "failed"
+                ? "error"
+                : ev.durationMs !== undefined
+                  ? "tool_result"
+                  : "tool_call"
+              : /verdict|complete/i.test(type) || ev.completionStatus
+                ? "verdict"
+                : /error|fail/i.test(type)
+                  ? "error"
+                  : "event";
+        const status: DashboardToolTraceItem["status"] =
+          ev.status === "failed" || /fail|error/i.test(type)
+            ? "failed"
+            : ev.policyRedirect || /deny|block/i.test(type)
+              ? "blocked"
+              : ev.status === "running" || /start|running/i.test(type)
+                ? "running"
+                : ev.durationMs !== undefined || /finish|succeed|complete/i.test(type)
+                  ? "succeeded"
+                  : undefined;
+        const summaryParts = [
+          ev.stage ? `阶段=${ev.stage}` : "",
+          ev.tool ? `工具=${ev.tool}` : "",
+          ev.toolTarget ? `目标=${ev.toolTarget}` : "",
+          ev.recoveryAction ? `恢复=${ev.recoveryAction}` : "",
+          ev.completionStatus ? `判定=${ev.completionStatus}` : "",
+        ].filter(Boolean);
+        return {
+          id: ev.eventId || `${ev.timestamp}:${index}`,
+          timestamp: Number(ev.timestamp) || Date.now(),
+          role,
+          title: ev.tool ? `${type} (${ev.tool})` : type,
+          ...(ev.tool ? { toolName: ev.tool } : {}),
+          ...(status ? { status } : {}),
+          ...(ev.durationMs !== undefined ? { durationMs: ev.durationMs } : {}),
+          summary: summaryParts.join(" · ") || type,
+          detail: JSON.stringify(ev),
+        };
+      });
+    }
+
+    const recent = await this.options.collector.queryRecent({ limit: 25 }).catch(() => ({ events: [] }));
+    return recent.events.map((ev, index) => ({
+      id: `${ev.ts}:${index}`,
+      timestamp: ev.ts,
+      role: /error|fail/i.test(ev.type) ? "error" : /tool/i.test(ev.type) ? "tool_result" : "event",
+      title: ev.type,
+      summary: Object.entries(ev.data).slice(0, 3).map(([k, v]) => `${k}=${String(v).slice(0, 60)}`).join(" · ") || ev.type,
+      detail: JSON.stringify(ev.data),
+    }));
   }
 
   private getStateDir(): string {

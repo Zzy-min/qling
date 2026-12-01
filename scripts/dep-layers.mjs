@@ -37,6 +37,7 @@ export function layerOf(rel) {
     p.startsWith("persistence/") ||
     p.startsWith("utils/") ||
     p.startsWith("i18n/") ||
+    p.startsWith("auth/") ||
     p.startsWith("providers/")
   ) {
     return "foundation";
@@ -90,6 +91,7 @@ export function layerOf(rel) {
     p === "daemon.ts" ||
     p === "dashboard-server.ts" ||
     p.startsWith("dashboard/") ||
+    p.startsWith("desktop/") ||
     p.endsWith("-report.ts") ||
     p === "doctor.ts" ||
     p === "statusline.ts" ||

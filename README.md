@@ -1,7 +1,7 @@
 # 轻灵 Qling
 
-<!-- release-1.4.1-status -->
-当前版本 / Current version: **1.4.1**。GitHub、npm、公共 Scoop 已同步；[WinGet 更新](https://github.com/microsoft/winget-pkgs/pull/471445)以官方 PR 审核状态为准。
+<!-- release-1.5.0-status -->
+源码版本：**1.5.0**；仓库保留的已发布安装包清单为 **1.4.1**。源码更新不代表 npm、GitHub Release 或 Scoop 已发布新版本。
 
 
 [![Node](https://img.shields.io/badge/Node-%E2%89%A522-339933?logo=node.js&logoColor=white)](#安装)
@@ -11,9 +11,9 @@
 
 [English](README.en.md) · [安装指南](docs/install.md) · [60 秒演示](docs/demo.md) · [CHANGELOG](CHANGELOG.md)
 
-**面向中文开发者的本地优先 AI Agent CLI 工作台。**
+**面向中文开发者的本地优先 AI Agent 工作台（CLI / TUI / Qling Desktop），内置全生态大模型凭据感知路由。**
 
-轻灵把聊天、工具执行、权限、记忆、恢复、后台任务和运行证据收进一个终端控制面。它不把“模型说完成了”当作完成：每次运行都有明确终态，工具调用有时间线，失败可以暂停并保留上下文，长任务可以在终端关闭后继续。
+轻灵把多模型智能路由、聊天、工具执行、权限、记忆、恢复、后台任务、桌面可视化自动化与原生桌面端工作台收进统一控制面。它不把“模型说完成了”当作完成：每次运行都有明确终态、工具时间线和分域结果验收，失败可以暂停并保留上下文，长任务可以在终端关闭后继续。
 
 > 状态和诊断默认留在本机；模型请求只发送给你明确配置的 Provider。使用 Ollama 时，模型也可以运行在本机。
 
@@ -32,6 +32,10 @@
 | **中文终端原生** | 中文帮助与别名、slash 命令面板、补全、多行编辑、历史搜索和 managed scrollback。 | `qling`、`/help`、`qling 快捷键` |
 | **安全边界可解释** | 权限策略、guard、写入沙箱、密钥脱敏和本地 Daemon 鉴权不是隐藏开关。 | `/permissions explain`、`/config`、`/hooks` |
 | **扩展但不失控** | 支持本地 Markdown skills、MCP、生命周期 Hooks、签名清单插件、ACP 和 SDK。 | `/skill`、`qling mcp`、`qling acp` |
+| **全生态模型感知路由** | 对标 Codex Router 架构，支持凭据感知就绪徽标、分组折叠、实时别名搜索与跨厂商安全切换；全面纳管国内外最新现役旗舰。 | `/model`、`/model list`、`qling models` |
+| **Codex 风格桌面工作台** | Electron + React 原生桌面端，提供 Codex 同款左右双侧边栏（左侧项目线程分组、右侧 Diff 审查手风琴与时间线）、内置文档阅读器与内置网页浏览器（`Ctrl+Shift+B`）。 | `npm run desktop`、`qling desktop` |
+| **Computer Use v3 后台可视化执行** | 动作内联截屏、多步 `batch` 宏与非抢焦窗口恢复，搭配豆包式后台实时画中画与虚拟 AI 光标回显，不干扰前台鼠标。 | Desktop 画中画 / Computer Use 画布 |
+| **分域结果判定 v3 与效率守卫 v2** | 按 `coding` / `computer_use` / `research` / `document` 分域核验完工证据（含 OOXML/PDF/图片结构完整性校验），支持 `agent`/`plan`/`auto`/`turbo` 模式自动记忆。 | 连续任务循环、Desktop 模式切换 |
 
 ## 它是怎样工作的
 
@@ -115,28 +119,71 @@ npm run bootstrap -- --with-browser
 qling setup
 ```
 
-`setup` 保存 Provider、Model、Endpoint 等非敏感配置，不把 API key 写入 `.env`。推荐将密钥放入系统用户环境变量：
+直接运行 `qling`：交互式终端缺少当前连接时，自动选择 ChatGPT 账号、Grok 账号、API Key 或本地模型。保存后在同一进程进入对话；`qling setup` 可重新配置。API Key 隐藏输入，非敏感连接档案和凭据引用保存在状态目录的 `auth/`，Qling 保存的 API Key 和 ChatGPT 凭据在 Windows 使用当前用户 DPAPI 加密，macOS/Linux 使用私有目录和 0600 文件权限保护（并非系统钥匙串加密）；Grok 凭据由官方 CLI 存储和管理，Qling 仅保存连接引用。现有 `.env` 和高级设置不会被替换。
+
+`qling login [chatgpt|grok]` / `/login` 重新授权；`qling logout [provider]` / `/logout` 只退出 Qling 连接，不退出 Grok 官方 CLI 的全局会话；保留已退出的账号选择元数据，防止重启后自动改用 API 计费。Grok 账号需自行安装 [官方 Grok Build CLI](https://x.ai/cli)，Qling 不会自动安装。`qling auth status` / `/authstatus` 只检查本地状态，不刷新或发送模型请求。账号目录失败时可手填模型并标记尚未验证；登录成功不代表订阅权限或推理已验证。
+
+默认 Goal Evaluator 跟随当前连接，切换和退出立即生效；独立评估服务必须配置自己的 Key。账号模式下，梦想整理和会话图谱摘要使用本地降级；语义向量需独立的 `QLING_MEMORY_SEMANTIC_ENDPOINT` 和 `QLING_MEMORY_SEMANTIC_API_KEY`，视觉需独立的 `QLING_VISION_PROVIDER` 和 `QLING_VISION_API_KEY`。这些辅助路径不会复用旧连接的 Key 或把账号引用当作 token 发送。
+
+无 TTY、管道和 `run --json` 不弹向导；缺连接返回 `LLM_CONNECTION_REQUIRED` 和 `qling setup` 指引。已有环境变量仍兼容，供应商变量优先于档案中的 API Key；账号模式不会回退到 API 计费。也可手动设置环境变量：
 
 ```powershell
 [Environment]::SetEnvironmentVariable('QLING_LLM_API_KEY', '<your-key>', 'User')
 ```
 
-配置优先级：默认值 < 工作目录 `qling.config.{yaml,yml,json}` 或 `--config` < `QLING_LLM_*` 环境变量 < CLI `--provider/--model/--endpoint/--api-key` < 当前进程里的 `/model` 会话切换（会话切换不写回配置文件）。
+未选择新连接档案时的配置优先级：默认值 < 工作目录 `qling.config.{yaml,yml,json}` 或 `--config` < `QLING_LLM_*` 环境变量 < CLI `--provider/--model/--endpoint/--api-key` < 当前进程里的 `/model` 会话切换（会话切换不写回配置文件）。
 
 只给 `--provider` 或 `QLING_LLM_PROVIDER`、且 endpoint/model 仍是默认值时，会用该 provider 的预设补齐 endpoint 和 model。`QLING_LLM_API_KEY` 只属于启动时的 provider，不会在切换供应商后继续当成新供应商的密钥。各供应商使用自己的环境变量：
 
-| Provider | 环境变量 |
-| --- | --- |
-| deepseek | `DEEPSEEK_API_KEY` |
-| openai | `OPENAI_API_KEY` |
-| dashscope | `DASHSCOPE_API_KEY` |
-| moonshot (kimi) | `MOONSHOT_API_KEY` |
-| zhipu | `ZHIPU_API_KEY` |
-| minimax | `MINIMAX_API_KEY` |
-| mimo | `MIMO_API_KEY` |
-| siliconflow | `SILICONFLOW_API_KEY` |
+| Provider | 环境变量 | 说明 / 特性 |
+| --- | --- | --- |
+| deepseek | `DEEPSEEK_API_KEY` | 官方现役旗舰（`deepseek-flash`、`deepseek-v4-pro`） |
+| dashscope | `DASHSCOPE_API_KEY` | 阿里云百炼全系列（Qwen 3.8/3.7/3.6/3.5、Qwen-Coder） |
+| zhipu | `ZHIPU_API_KEY` | 智谱清言（GLM-5.3、GLM-5.2、GLM-4.7 等） |
+| moonshot (kimi) | `MOONSHOT_API_KEY` | 月之暗面（Kimi k3.1-pro、k3、k2.7 等） |
+| minimax | `MINIMAX_API_KEY` | MiniMax（M3.1-flash、M3、M2.7） |
+| mimo | `MIMO_API_KEY` | 小米 MiMo（v2.6-pro、v2.6-flash 等） |
+| siliconflow | `SILICONFLOW_API_KEY` | 硅基流动云端算力底座（DeepSeek/Qwen 等开箱即用） |
+| mistral | `MISTRAL_API_KEY` | Mistral AI / Vibe Code 密钥专项支持（每月 $150 专项额度池） |
+| openai | `OPENAI_API_KEY` | OpenAI 官方系列（GPT-6、o4-mini、o3、o1、GPT-4o） |
+| anthropic | `ANTHROPIC_API_KEY` | Anthropic Claude 5.x 全系列（Opus 5.5、Sonnet 5.5、Haiku 5.5） |
+| gemini | `GEMINI_API_KEY` | Google Gemini 全系列（Gemini 4 Argon、Gemini 3.8 Flash 等） |
+| xai | `XAI_API_KEY` | xAI API（Grok 4、Grok 2 等） |
+| openrouter | `OPENROUTER_API_KEY` | OpenRouter 全球聚合接入 |
+| ollama | *(免Key)* | 本地离线大模型引擎（默认 `http://localhost:11434/v1`） |
+| chatgpt / grok-account | *(CLI/OAuth会话)* | 官方账号直连（Grok 会话已自动补齐客户端版本校验防 426） |
 
-`/model use <preset>` 切到另一家且没有对应 key 时会拒绝切换，不会把上一把 key 发到新 endpoint。`/model` 与 `/model list` 只显示当前服务商的预设、已知模型和当前模型。`qling models` 与 `/model list --remote` 只用当前服务商的 endpoint 和 Key 请求 `GET {endpoint}/models`（5 秒超时；失败或空列表则回退到该服务商预设，不打印 key）。`qling models --all` 才列出全部预设模型，且不会向其他服务商发请求或读取其他 Key。
+### 交互式模型选择器与智能路由 (`/model`)
+
+轻灵内置了借鉴 Codex Router 架构的多层级凭据感知模型选择器：
+
+- **凭据感知徽标 (Credential-Aware)**：
+  - `★ 当前`：当前会话激活的模型与提供商；
+  - `✓ 已就绪`：环境变量已配齐对应 API Key，可直接无缝切换；
+  - `⚡ 免Key`：本地模型（Ollama 等）或无需鉴权的端点；
+  - `🔒 账号`：ChatGPT / Grok 官方 CLI 托管会话；
+  - `○ 需配Key`：尚未配置密钥，选择器会明确提示缺少哪个具体变量（例如提示需配置 `MOONSHOT_API_KEY`）。
+- **多层级分类与 Section 折叠**：
+  - 按国内推荐厂商、国际主流大模型、本地引擎与账号直连清晰分类展示，并标注每个分类下的模型数量。
+- **实时键入过滤与别名快速定位**：
+  - 在 TUI 模式下输入 `/model` 打开浮层，支持直接敲字实时搜索过滤；
+  - 内置厂商缩写字典（键入 `ds`、`qwen`、`kimi`、`claude`、`gpt`、`glm`、`grok` 均可瞬间定位对应厂商与模型）。
+- **上下文感知与安全隔离**：
+  - 自动展示模型的上下文窗口规格（例如 `1M ctx · 131k out`）；
+  - 严格遵循单一服务商密钥安全隔离原则：`/model use <preset>` 切到另一家且没有对应 key 时会拒绝切换，绝不把上一把 key 发到新端点；
+  - 默认情况下仅列出当前服务商的预设与已知模型，仅当显式运行 `qling models --all` 或 `/model list --all` 时才列出全部预设模型，且绝不会向其他服务商发请求或读取其他 Key。
+
+常用子命令：
+
+```text
+/model                  # 在 TUI 中打开交互式多层级模型选择器（无 TUI 时打印分组清单）
+/model list [--all]     # 列出全部厂商模型与凭据就绪状态（默认列出全部，--current 仅查看当前厂商）
+/model list --remote    # live 探测当前厂商的远程 /models 接口并列出最新模型
+/model status           # 查看当前生效的模型、厂商、上下文窗口及建议
+/model use <preset>     # 快速切换提供商底座（如 /model use qwen，/model use deepseek）
+/model <model_name>     # 快速切换当前提供商下的具体模型名称
+/model help             # 查看完整模型操作帮助
+```
 
 新开终端后运行：
 
@@ -266,6 +313,20 @@ experimental:
 
 也可设置 `QLING_EXPERIMENTAL_STREAMING_CHAT=true`。Headless、Mission 和 ACP 默认继续使用完整响应；不支持流式的 Provider 会单次回退，不重复请求。
 
+## Qling Desktop 桌面工作台
+
+```bash
+npm run desktop:build   # 构建后端与桌面端渲染器
+npm run desktop         # 启动 Qling Desktop（等价于 qling desktop）
+npm run desktop:test    # 运行桌面端单元测试
+```
+
+- **Codex 风格双侧边栏**：左侧按项目目录折叠分组线程，支持置顶、按需搜索与多维筛选以及底部固定设置入口；右侧提供胶囊导航、可折叠代码变更 Diff 审查手风琴（双列行号）、垂直导轨时间线与可视化上下文用量条。
+- **侧边栏内置文档阅读器**：支持直接在应用内预览 Markdown、PDF（按页渲染）、DOCX、PPTX、XLSX、CSV、JSON、图片与代码文件，对话产出的文档可一键在侧边栏打开。
+- **侧边栏内置浏览器与网页直搜**：按 `Ctrl+Shift+B` 打开多标签隔离 `<webview>` 浏览器，支持关键词直搜、前进/后退/刷新与一键引用当前网页摘要到对话上下文。
+- **豆包式 Computer Use 后台实时可视化**：后台执行 GUI 操作时（内联截屏、多步 `batch` 宏、非抢焦窗口恢复）通过可折叠画中画（Mini PiP）与全幅画布实时回显虚拟光标、点击涟漪和拖拽轨迹，不抢占前台鼠标焦点。
+- **模式自动记忆与 Turbo 模式**：支持 `agent` / `plan` / `auto` / `turbo` 模式自动持久化记忆，重启后恢复上次工作模式。
+
 ## 长任务与本地 Dashboard
 
 ```bash
@@ -392,11 +453,15 @@ qling 日志 <id>
 ## 项目结构
 
 ```text
+desktop/                 Electron + React 原生桌面工作台（Codex 双侧边栏、文档阅读器、内置浏览器、CUA 画布）
 src/
   agent-loop.ts          SDK 兼容入口与 Agent 生命周期
   agent/                 主循环、工具编排、压缩与子任务
   cli/                   CLI 契约、setup、headless JSON
   commands/              slash 命令
+  computer-use/          桌面视觉自动化引擎 v3（batch 宏、非抢焦恢复与实时画布事件流）
+  desktop/               桌面端桥接服务、文档预览服务与 Computer Use 服务
+  documents/             文档解析、OOXML/PDF 结构完整性校验与渲染支持
   execution/             事件、失败分类、恢复与 RunOutcome
   guard/                 权限、过滤、速率限制与审计
   mcp/                   MCP registry、transport 与 tool catalog
@@ -421,6 +486,8 @@ npm install
 npm run build
 npm test
 npm run test:smoke
+npm run desktop:build
+npm run desktop:test
 npm run ci:check
 ```
 
