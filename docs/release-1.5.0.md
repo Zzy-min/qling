@@ -28,18 +28,49 @@ validate-packaging OK (source 1.5.0; published installer 1.4.1; mode source)
 - 智能模型选择器与凭据感知路由（对标 Codex Router），以及 `agent` / `plan` / `auto` / `turbo` 模式自动记忆。
 - 全厂商最新模型目录更新；Mistral AI / Vibe Code 专项支持；Grok 账号代理链路修复。
 
-## 发布前待办
+## 发布进度
 
-按 [1.4.1 发布记录](release-1.4.1.md) 的既有流程逐项执行，不要跳步：
+本地构建与清单准备**已完成**，剩余步骤需要真实发布凭据与人工决策。
 
-1. **门禁**：`npm run ci:check` 全绿（含 Dashboard 测试、构建、入口一致性、单元、冒烟、核心评测、打包校验、依赖分层）。
-2. **版本对齐**：把 `packaging/scoop/qling.json`、`packaging/scoop-bucket/qling.json` 与 `packaging/winget/manifests/Zzy-min/qling/1.5.0/` 更新到 1.5.0，并写入真实 ZIP 的 SHA-256。
-3. **便携包**：`npm run build:portable-win`，校验内嵌 Node 版本与 `qling doctor` 输出。
-4. **Git tag 与 GitHub Release**：`v1.5.0`，附 Windows ZIP、npm TGZ、`SHA256SUMS` 与构建元数据。
-5. **npm**：发布 `@qlingzzy/qling@1.5.0`，确认 `dist-tags.latest` 指向 1.5.0。
-6. **Scoop**：`npm run sync:scoop-bucket` 后提交到公共 bucket，核对 version / URL / SHA-256。
-7. **WinGet**：`npm run sync:winget-sha` 后提交新 manifest PR，等待官方审核合并。
-8. **文档回填**：更新 `README.md` / `README.en.md` 的“分发状态”表与 `docs/install.md` 的渠道表，并把本文件改名或标注为已发布记录。
+| 步骤 | 状态 | 证据 |
+|---|---|---|
+| 1. 门禁 `npm run ci:check` | ✅ 完成 | exit 0；2127 单元 / 76 冒烟 / 9 项核心评测全过 |
+| 2. 版本对齐（scoop ×2 + winget ×4） | ✅ 完成 | 三处清单均为 `1.5.0`，SHA-256 已写入真实 ZIP 值 |
+| 3. 便携包构建 | ✅ 完成 | `dist-portable/qling-win-x64.zip`，59 388 878 字节 |
+| 4. Git tag + GitHub Release | ⛔ 待执行 | 需要可用 GitHub 凭据 |
+| 5. npm 发布 | ⛔ 待执行 | 当前 token 已失效（`npm whoami` 返回 401） |
+| 6. Scoop 公共 bucket | ⛔ 待执行 | 需先完成步骤 4（URL 指向 Release 产物） |
+| 7. WinGet manifest PR | ⛔ 待执行 | 同上 |
+| 8. 文档回填 | ⚠️ 部分 | 分发状态表已按“未发布”如实记录，发布后需再改 |
+
+### 便携包实测
+
+```text
+size            59 388 878 字节
+sha256          ec4168a4de12937cab5a242c2e95165c9d7aa488e2d170a3c1ea17de36ce8109
+qling.exe       qling/1.5.0
+runtime/node.exe v22.23.3
+qling doctor    pass=15 warn=11 fail=0
+```
+
+`validate-packaging` 在 source 与 release 两种模式下均通过：
+
+```text
+validate-packaging OK (source 1.5.0; published installer 1.5.0; mode release)
+```
+
+### 待执行步骤的阻塞原因
+
+- **npm**：`~/.npmrc` 中的 `//registry.npmjs.org/:_authToken` 已失效，`npm whoami --registry=https://registry.npmjs.org/` 返回 `E401`。需要重新登录后再发布。注意 `.npmrc` 的 `registry` 仍指向 npmmirror 镜像，发布时必须显式加 `--registry=https://registry.npmjs.org/`。
+- **GitHub Release / Scoop / WinGet**：本机 `gh` CLI 已卸载，且 git 中原本指向 `gh.exe` 的 credential helper 已失效（现已回落到 `manager`）。打 tag 与建 Release 需要恢复 GitHub 凭据。
+
+### 恢复发布后的顺序
+
+1. 刷新生效 GitHub 凭据 → `git tag v1.5.0 && git push origin v1.5.0`，创建 Release 并上传 `dist-portable/qling-win-x64.zip` 与 `SHA256SUMS`。
+2. 重新登录 npm → `npm publish --registry=https://registry.npmjs.org/`，确认 `dist-tags.latest` 为 1.5.0。
+3. `npm run sync:scoop-bucket` → 提交到公共 bucket。
+4. `npm run sync:winget-sha` → 提交 manifest PR 到 `microsoft/winget-pkgs`。
+5. 回填 `README.md`、`README.en.md`、`docs/install.md` 的渠道表，并把本文件的「发布进度」全量改为 ✅。
 
 ## 保留边界
 

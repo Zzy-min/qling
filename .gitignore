@@ -22,6 +22,14 @@ archive_worktree_data/
 # Temp / debug files
 *.ps1
 test.txt
+_scratch/
+.tmp-*/
+pptw*/*
+qling_tmp/
+/qling/
+*.pptx
+probe-run.log
+harness_repair.log
 
 # OS files
 .DS_Store
