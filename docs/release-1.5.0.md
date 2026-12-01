@@ -30,83 +30,87 @@ validate-packaging OK (source 1.5.0; published installer 1.4.1; mode source)
 
 ## 发布进度
 
-本地构建、清单准备与产物打包**已全部完成**。剩余的推送与渠道发布交由维护者手动执行。
+`1.5.0` 已发布到 GitHub Release 与公共 Scoop bucket。npm 与 WinGet 仍待推进。
 
 | 步骤 | 状态 | 证据 |
 |---|---|---|
-| 1. 门禁 `npm run ci:check` | ✅ 完成 | exit 0；2127 单元 / 76 冒烟 / 9 项核心评测全过 |
-| 2. 版本对齐（scoop ×2 + winget ×4） | ✅ 完成 | 三处清单均为 `1.5.0`，SHA-256 已写入真实 ZIP 值 |
-| 3. 便携包构建 | ✅ 完成 | `dist-portable/qling-win-x64.zip`，59 388 878 字节 |
+| 1. 门禁 `npm run ci:check` | ✅ 完成 | exit 0；2128 单元 / 76 冒烟全过 |
+| 2. 版本对齐（scoop ×2 + winget ×4） | ✅ 完成 | 全部 `1.5.0`，SHA-256 为重建后真实 ZIP 值 |
+| 3. 便携包构建 | ✅ 完成 | 59 389 776 字节，实测 `qling/1.5.0` |
 | 4. 产物打包（ZIP + TGZ + SHA256SUMS） | ✅ 完成 | 见下方「发布产物」 |
-| 5. 推送到 `origin/main` | ⛔ 待手动执行 | 提交 `18b24e6` 已在本地，未推送 |
-| 6. Git tag + GitHub Release | ⛔ 待手动执行 | 需先完成步骤 5 |
-| 7. npm 发布 | ⛔ 待手动执行 | 当前 token 已失效（`npm whoami` 返回 401） |
-| 8. Scoop 公共 bucket | ⛔ 待手动执行 | 需先完成步骤 6（URL 指向 Release 产物） |
-| 9. WinGet manifest PR | ⛔ 待手动执行 | 同上 |
-| 10. 文档回填 | ⚠️ 部分 | 分发状态表已按“未发布”如实记录，发布后需再改 |
+| 5. 推送 `main` | ✅ 完成 | 远端 CI run 46672438428 双平台 success |
+| 6. Git tag + GitHub Release | ✅ 完成 | [`v1.5.0`](https://github.com/Zzy-min/qling/releases/tag/v1.5.0)，四个资产均已上传并校验 |
+| 7. Scoop 公共 bucket | ✅ 完成 | `Zzy-min/scoop-qling` 已是 `1.5.0`，hash 与 Release ZIP 一致 |
+| 8. WinGet manifest PR | ⏳ 审核中 | [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170)，CLA 已过 |
+| 9. npm 发布 | ⛔ 待执行 | 需先 `npm login`（当前 token 401） |
+| 10. 文档回填 | ✅ 完成 | README ×2 与 `docs/install.md` 已按真实渠道状态更新 |
 
 ### 发布产物
 
-全部位于 `dist-portable/`（已在 `.gitignore` 中排除 `*.tgz` 与 `dist-portable/`）：
+全部位于 `dist-portable/`（`.gitignore` 已排除 `*.tgz` 与 `dist-portable/`）：
 
 | 文件 | 大小 | SHA-256 |
 |---|---|---|
-| `qling-win-x64.zip` | 59 388 878 | `ec4168a4de12937cab5a242c2e95165c9d7aa488e2d170a3c1ea17de36ce8109` |
-| `qlingzzy-qling-1.5.0.tgz` | 1 337 333 | `9b33c09ae3d99978eb99b2850c913357d86797e8b73e5e6da304916b9f6d445e` |
-| `SHA256SUMS` | — | 上述两条摘要 |
+| `qling-win-x64.zip` | 59 389 776 | `a7bc99b7a1923ae01f6b07efc46a8a7b90f737a37e5d2a621bc9ac6e4d3a64c7` |
+| `qlingzzy-qling-1.5.0.tgz` | 1 338 114 | `9d0d9e4ef32aefe01e1e9ace325849a471a818be6903765a7224d4d6eea71520` |
+| `SHA256SUMS` | 174 | 上述两条摘要 |
 | `portable-meta.json` | 329 | 构建元数据（版本、Node 版本、时间戳） |
+
+两个资产均已从 Release 下载回来重算哈希并与 `SHA256SUMS` 比对，结果一致。
+
+### 首次发布后发现的进程崩溃修复
+
+首次构建并发布后，远端 CI 在 `ffa104a` 与 `170a48e` 两次失败，根因相同：
+
+```text
+ENOENT: no such file or directory, scandir '/tmp/qling-fi-*/sessions'
+  at SessionRegistry.list → DesktopSessionSupervisor.listSessions → broadcastSessionList
+```
+
+`broadcastSessionList` 在三处用裸 `void` 调度（审批请求、审批结果、`chat.run_started`）。它读会话目录，目录不可读时 promise 拒绝，裸 `void` 让该拒绝成为未处理拒绝，可直接终止进程。
+
+修复（提交 `41b6678`）：
+
+- 所有非 await 调用改走 `scheduleSessionListBroadcast()`，内部附加 `catch`。
+- 新增 `listSessionsSafely()`，广播路径在 fs 报错时降级为空列表；显式 `session.list` RPC 仍用 `listSessions()` 如实报错。
+
+回归测试把 `<stateDir>/sessions` 换成普通文件，使 `SessionRegistry.list` 确定性失败（EEXIST/ENOTDIR），再驱动 `chat.send` 断言无 `unhandledRejection`。已验证该测试在修复前失败、修复后通过。
+
+因为 ZIP 字节变了，所有清单哈希随之重写（提交 `2363a5c`），Release 资产、Scoop bucket 与 WinGet PR 都已按新值更新。
 
 ### 便携包实测
 
 ```text
-size             59 388 878 字节
-sha256           ec4168a4de12937cab5a242c2e95165c9d7aa488e2d170a3c1ea17de36ce8109
+size             59 389 776 字节
+sha256           a7bc99b7a1923ae01f6b07efc46a8a7b90f737a37e5d2a621bc9ac6e4d3a64c7
 qling.exe        qling/1.5.0
 runtime/node.exe v22.23.3
 qling doctor     pass=15 warn=11 fail=0
 npm TGZ 内容     不含 package/desktop/（符合 files 白名单预期）
 ```
 
-`validate-packaging` 在 source 与 release 两种模式下均通过：
+`validate-packaging` 在 source 与 release 两种模式下均通过，`winget validate` 通过：
 
 ```text
 validate-packaging OK (source 1.5.0; published installer 1.5.0; mode release)
+winget validate: 清单验证成功
 ```
 
-### 阻塞原因（已知环境问题）
+### 剩余两项的环境问题
 
-- **git 推送**：`git credential-manager` 中没有缓存 GitHub 凭据，推送会弹窗等待交互授权；在非交互环境下会永久挂起。`GCM_INTERACTIVE=never` 时直接报 `Cannot prompt because user interactivity has been disabled`。执行 `git push` 时需在弹出的窗口完成一次浏览器授权。
-- **npm**：`~/.npmrc` 中的 `//registry.npmjs.org/:_authToken` 已失效，`npm whoami --registry=https://registry.npmjs.org/` 返回 `E401`。需重新 `npm login`。注意 `.npmrc` 的 `registry` 指向 npmmirror 镜像，发布时必须显式加 `--registry=https://registry.npmjs.org/`。
-- **GitHub Release / Scoop / WinGet**：本机 `gh` CLI 已卸载。原 `credential.https://github.com.helper` 指向已不存在的 `gh.exe`，已被移除并回落到系统级 `manager`。如需用 CLI 操作，先重新安装 `gh` 并 `gh auth login`。
+- **git 推送**：`git credential-manager` 中无缓存 GitHub 凭据时会弹窗等待交互，非交互环境下永久挂起。现已改为让 git 使用 `gh auth git-credential`（`gh` 2.106.0，凭据存 keyring），推送不再弹窗。
+- **npm**：`~/.npmrc` 的 `//registry.npmjs.org/:_authToken` 已失效，`npm whoami` 返回 `E401`，需 `npm login`。`.npmrc` 的 `registry` 指向 npmmirror 镜像，发布必须显式加 `--registry=https://registry.npmjs.org/`。
 
-### 手动执行顺序
+### 剩余步骤
 
 ```bash
-# 1. 推送（会弹窗授权一次）
-git push origin main
-
-# 2. 打 tag 并建 Release，上传 ZIP / TGZ / SHA256SUMS
-git tag v1.5.0
-git push origin v1.5.0
-gh release create v1.5.0 \
-  dist-portable/qling-win-x64.zip \
-  dist-portable/qlingzzy-qling-1.5.0.tgz \
-  dist-portable/SHA256SUMS \
-  dist-portable/portable-meta.json \
-  --title "Qling 1.5.0" --notes-file CHANGELOG.md
-
-# 3. npm（先 npm login；必须显式指定 registry）
+# npm（先 npm login）
 npm publish --registry=https://registry.npmjs.org/
 npm view @qlingzzy/qling dist-tags --registry=https://registry.npmjs.org/
 
-# 4. Scoop
-npm run sync:scoop-bucket    # 然后提交到 Zzy-min/scoop-qling
-
-# 5. WinGet
-npm run sync:winget-sha      # 然后向 microsoft/winget-pkgs 提 manifest PR
+# WinGet PR 已在审核队列，合并后把 README 与 docs/install.md 的 WinGet 行改为 1.5.0
 ```
 
-最后回填 `README.md`、`README.en.md`、`docs/install.md` 的渠道表，并把上表的 ⛔ 全部改为 ✅。
 
 
 ## 保留边界
