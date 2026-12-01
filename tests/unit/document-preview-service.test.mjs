@@ -15,9 +15,20 @@ function resolvePython() {
   if (process.env.QLING_PYTHON_PATH && existsSync(process.env.QLING_PYTHON_PATH)) {
     return process.env.QLING_PYTHON_PATH;
   }
-  const winDefault = "C:\\Users\\Lenovo\\AppData\\Local\\Programs\\Python\\Python312\\python.exe";
-  if (process.platform === "win32" && existsSync(winDefault)) return winDefault;
-  return "python";
+  // Prefer whatever `python`/`python3` is on PATH so this works on any machine and on CI runners;
+  // only fall back to a per-user install when PATH has nothing usable.
+  for (const candidate of process.platform === "win32"
+    ? ["python", "python3", path.join(process.env.LOCALAPPDATA ?? "", "Programs", "Python", "Python312", "python.exe")]
+    : ["python3", "python"]) {
+    if (!candidate) continue;
+    try {
+      execFileSync(candidate, ["-c", "import sys"], { stdio: "ignore" });
+      return candidate;
+    } catch {
+      // try the next candidate
+    }
+  }
+  return process.platform === "win32" ? "python" : "python3";
 }
 
 describe("document-preview-service", () => {

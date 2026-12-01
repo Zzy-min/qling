@@ -1,4 +1,4 @@
-﻿import test from "node:test";
+import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -40,7 +40,7 @@ import { buildFactLedger, unresolvedVerifications } from "../../dist/context-com
 import { HookManager } from "../../dist/pipeline/hooks.js";
 import { guardConfigFromEnv } from "../../dist/config.js";
 import { bashTool } from "../../dist/tools/bash.js";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 test("RC-01: decodeShellOutput decodes Windows GB18030/CP936 stderr cleanly without U+FFFD mojibake and preserves UTF-8", () => {
   // Real CP936 bytes for "系统找不到指定的路径。\r\n"
@@ -168,9 +168,23 @@ test("RC-B: runBash on Windows preserves double quotes cleanly without escaping 
   assert.equal(echoRes.is_error, undefined, String(echoRes.error ?? echoRes.output ?? ""));
   assert.match(String(echoRes.output ?? ""), /"HELLO_WORLD"/);
 
-  const pyRes = await runBash({ command: 'python -c "import sys; print(\'QUOTED_OK\', sys.version_info[0])"' });
+  // This asserts quote handling, not that a `python` alias exists on PATH (runners often only
+  // ship `python3` or a versioned install). Pick whichever interpreter actually runs.
+  const pythonCmd = (() => {
+    for (const candidate of ["python", "python3"]) {
+      try {
+        const probe = spawnSync(candidate, ["--version"], { encoding: "utf8" });
+        if (probe.status === 0) return candidate;
+      } catch {
+        // try the next candidate
+      }
+    }
+    return null;
+  })();
+  if (!pythonCmd) return;
+  const pyRes = await runBash({ command: `${pythonCmd} -c "import sys; print('QUOTED_OK', sys.version_info[0])"` });
   assert.equal(pyRes.is_error, undefined, String(pyRes.error ?? pyRes.output ?? ""));
-  assert.match(String(pyRes.output ?? ""), /QUOTED_OK\s+3/);
+  assert.match(String(pyRes.output ?? ""), /QUOTED_OK\s+\d/);
 });
 
 test("RC-A: isNonProjectDeliverablePath & ecosystem relevance prevent post-write npm test freeze on scratch/non-Node scripts", async () => {
