@@ -56,6 +56,13 @@ const BLOCKED_WORKSPACE_ENV_KEYS = new Set([
 export interface LoadHostEnvOptions {
   targetEnv?: Record<string, string | undefined>;
   isTrusted?: boolean;
+  /**
+   * Previous workspace's injected keys. When switching projects in a running host, the values that
+   * workspace supplied must be cleared, otherwise a new project silently inherits stale settings.
+   */
+  previousInjectedKeys?: readonly string[];
+  /** Collects the keys this call injected, so the caller can undo them on the next switch. */
+  injectedKeys?: Set<string>;
 }
 
 export function loadHostEnvFiles(
@@ -64,11 +71,31 @@ export function loadHostEnvFiles(
   options: LoadHostEnvOptions = {}
 ): void {
   const target = options.targetEnv ?? process.env;
+
+  // Clear values the previous workspace contributed before applying the new project's files.
+  for (const key of options.previousInjectedKeys ?? []) {
+    switch (key) {
+      // Env files cannot supply these anyway (BLOCKED_WORKSPACE_ENV_KEYS), so never clear them.
+      case "PATH": case "NODE_OPTIONS": case "NODE_TLS_REJECT_UNAUTHORIZED":
+      case "QLING_FILE_STATE_DIR":
+        continue;
+      default:
+        delete target[key];
+    }
+  }
+
+  const record = (key: string) => {
+    options.injectedKeys?.add(key);
+  };
+
   const stateEnvPath = path.join(stateDir, ".env");
   if (fs.existsSync(stateEnvPath)) {
     const parsed = dotenv.parse(fs.readFileSync(stateEnvPath, "utf8"));
     for (const [k, v] of Object.entries(parsed)) {
-      if (target[k] === undefined) target[k] = v;
+      if (target[k] === undefined) {
+        target[k] = v;
+        record(k);
+      }
     }
   }
 
@@ -80,7 +107,10 @@ export function loadHostEnvFiles(
     const parsed = dotenv.parse(fs.readFileSync(wsEnvPath, "utf8"));
     for (const [k, v] of Object.entries(parsed)) {
       if (BLOCKED_WORKSPACE_ENV_KEYS.has(k.toUpperCase())) continue;
-      if (target[k] === undefined) target[k] = v;
+      if (target[k] === undefined) {
+        target[k] = v;
+        record(k);
+      }
     }
   }
 }

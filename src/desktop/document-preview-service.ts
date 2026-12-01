@@ -4,7 +4,7 @@
 // Reuses src/documents/parser.ts + scripts/doc_engine.py (zero new native deps).
 // ============================================================
 
-import { readFile, realpath, stat } from "node:fs/promises";
+import { open, readFile, realpath, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { parseDocument, runDocEngineCommand } from "../documents/parser.js";
 import type { DocumentAST, DocumentNode } from "../documents/types.js";
@@ -155,6 +155,29 @@ const MAX_TEXT_BYTES = 512 * 1024;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_SHEET_PREVIEW_ROWS = 500;
 const PDF_PAGE_CACHE_LIMIT = 24;
+
+/**
+ * Read at most `limit` bytes so previewing a huge log or binary cannot exhaust host memory.
+ * Reads in chunks until EOF or the limit, so short files still return their full content.
+ */
+async function readFilePrefix(fullPath: string, limit: number): Promise<Buffer> {
+  const handle = await open(fullPath, "r");
+  try {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkSize = Math.min(64 * 1024, limit);
+    for (; total < limit;) {
+      const chunk = Buffer.allocUnsafe(Math.min(chunkSize, limit - total));
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, total);
+      if (bytesRead <= 0) break;
+      chunks.push(chunk.subarray(0, bytesRead));
+      total += bytesRead;
+    }
+    return Buffer.concat(chunks, total);
+  } finally {
+    await handle.close();
+  }
+}
 
 const pdfPageCache = new Map<string, DesktopPdfPageRenderResult>();
 
@@ -539,7 +562,10 @@ export async function previewDesktopDocument(
   }
 
   // Text / Markdown / JSON / CSV / Code
-  const rawBuf = await readFile(realTarget);
+  // Read only a bounded prefix: a multi-gigabyte log must not be loaded into the host just to be
+  // truncated afterwards. The sniff window and the text window are both covered by this read.
+  const readLimit = Math.max(MAX_TEXT_BYTES, 4096);
+  const rawBuf = await readFilePrefix(realTarget, readLimit);
   const sample = rawBuf.subarray(0, Math.min(rawBuf.length, 4096));
   if (sample.includes(0)) {
     return {
@@ -550,7 +576,7 @@ export async function previewDesktopDocument(
     };
   }
 
-  const truncated = rawBuf.length > MAX_TEXT_BYTES;
+  const truncated = info.size > MAX_TEXT_BYTES;
   const content = (truncated ? rawBuf.subarray(0, MAX_TEXT_BYTES) : rawBuf).toString("utf8");
 
   if (extension === ".md" || extension === ".markdown") {

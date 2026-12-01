@@ -78,6 +78,38 @@ test("F-02 Repro (P1 Security): Desktop host loadHostEnvFiles blocks untrusted w
   }
 });
 
+test("workspace switch retracts the previous project's env values", async () => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling10-switch-state-"));
+  const wsA = await fs.mkdtemp(path.join(os.tmpdir(), "qling10-switch-a-"));
+  const wsB = await fs.mkdtemp(path.join(os.tmpdir(), "qling10-switch-b-"));
+  try {
+    await fs.writeFile(path.join(wsA, ".env"), "PROJECT_SCOPED_VAR=from_a\nONLY_IN_A=1\n", "utf8");
+    await fs.writeFile(path.join(wsB, ".env"), "PROJECT_SCOPED_VAR=from_b\n", "utf8");
+
+    // First load: as if the host started on project A.
+    const env = {};
+    const injectedA = new Set();
+    desktopHost.loadHostEnvFiles(wsA, stateDir, { targetEnv: env, isTrusted: true, injectedKeys: injectedA });
+    assert.equal(env.PROJECT_SCOPED_VAR, "from_a");
+    assert.equal(env.ONLY_IN_A, "1");
+
+    // Switch to B: A's values must not linger, B's must apply.
+    const injectedB = new Set();
+    desktopHost.loadHostEnvFiles(wsB, stateDir, {
+      targetEnv: env,
+      isTrusted: true,
+      previousInjectedKeys: [...injectedA],
+      injectedKeys: injectedB,
+    });
+    assert.equal(env.PROJECT_SCOPED_VAR, "from_b");
+    assert.equal(env.ONLY_IN_A, undefined, "previous project's exclusive key must be cleared");
+  } finally {
+    await fs.rm(stateDir, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(wsA, { recursive: true, force: true }).catch(() => {});
+    await fs.rm(wsB, { recursive: true, force: true }).catch(() => {});
+  }
+});
+
 test("F-03 Repro (P1 Security): Electron main.cjs enforces frame authorization on all IPC handlers and blocks UNC paths in reveal-in-folder", async () => {
   const mainCjs = await fs.readFile(path.resolve("desktop/electron/main.cjs"), "utf8");
 

@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "async_hooks";
 import { existsSync } from "fs";
-import { mkdir, readFile, rename, unlink, writeFile } from "fs/promises";
-import { dirname, join, normalize, resolve, sep } from "path";
+import { mkdir, readFile, realpath, rename, unlink, writeFile } from "fs/promises";
+import { dirname, join, normalize, relative, resolve, sep } from "path";
 import { resolveQlingHome } from "../guard/workspace-trust.js";
 import { clearSkillCache } from "./registry.js";
 import { formatSkillScanBlockMessage, scanSkillContent } from "./security-scan.js";
@@ -111,6 +111,63 @@ function resolveSupportSubpath(skillDir: string, rawSubpath: string): string | n
   const root = resolve(skillDir);
   if (target !== root && !target.startsWith(root + sep)) return null;
   return target;
+}
+
+/**
+ * Resolve a support-file path against the *physical* skill root.
+ *
+ * A lexical `path.resolve` check is not enough: `references/` may be a symlink pointing outside the
+ * skill directory, and `atomicWriteText` would follow it. Symlinks are resolved for the skill root,
+ * for the deepest existing ancestor of the destination, and for the destination itself, so a write
+ * can only ever land inside the canonical skill directory.
+ */
+async function resolvePhysicalSupportSubpath(
+  skillDir: string,
+  rawSubpath: string,
+): Promise<{ ok: true; target: string } | { ok: false; reason: string }> {
+  const lexical = resolveSupportSubpath(skillDir, rawSubpath);
+  if (!lexical) return { ok: false, reason: "非法技能子路径" };
+
+  let physicalRoot: string;
+  try {
+    physicalRoot = await realpath(resolve(skillDir));
+  } catch {
+    // The skill dir may not exist yet; anchor on its nearest existing ancestor.
+    const anchor = await deepestExistingAncestor(resolve(skillDir));
+    physicalRoot = anchor ? await realpath(anchor).catch(() => anchor) : resolve(skillDir);
+  }
+
+  const insideRoot = (candidate: string): boolean =>
+    candidate === physicalRoot || candidate.startsWith(physicalRoot + sep);
+
+  // Check the parent that will actually receive the file, then the destination if it exists.
+  const parent = dirname(lexical);
+  const existingParent = await deepestExistingAncestor(parent);
+  if (existingParent) {
+    const realParent = await realpath(existingParent).catch(() => existingParent);
+    if (!insideRoot(realParent) && !(physicalRoot + sep).startsWith(realParent + sep)) {
+      return { ok: false, reason: "技能支持文件路径经由符号链接逃逸到技能目录之外" };
+    }
+    // Resolve the remaining (not yet existing) segments relative to the real parent.
+    const remainder = relative(existingParent, lexical).replace(/\\/g, "/");
+    const projected = remainder ? resolve(realParent, remainder) : realParent;
+    if (!insideRoot(projected)) {
+      return { ok: false, reason: "技能支持文件路径经由符号链接逃逸到技能目录之外" };
+    }
+    return { ok: true, target: projected };
+  }
+
+  return { ok: true, target: lexical };
+}
+
+async function deepestExistingAncestor(start: string): Promise<string | null> {
+  let current = resolve(start);
+  for (; ;) {
+    if (existsSync(current)) return current;
+    const parent = dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
 }
 
 function ensureSkillFrontmatter(name: string, content: string, description?: string): string {
@@ -301,16 +358,19 @@ export async function manageSkill(
     }
     const existingSkill = findExistingSkillFile(name, searchDirs);
     const skillDir = existingSkill ? dirname(existingSkill) : join(userSkillsRoot, name);
-    const targetPath = resolveSupportSubpath(skillDir, filePath);
-    if (!targetPath) {
+    const supportPath = await resolvePhysicalSupportSubpath(skillDir, filePath);
+    if (!supportPath.ok) {
       return {
         ok: false,
         action,
         name,
-        code: "SKILL_INVALID_SUBPATH",
-        message: `Invalid file_path "${filePath}". Must start with references/, templates/, or scripts/ without '..'.`,
+        code: supportPath.reason.includes("符号链接") ? "SKILL_PATH_ESCAPE" : "SKILL_INVALID_SUBPATH",
+        message: supportPath.reason.includes("符号链接")
+          ? supportPath.reason
+          : `Invalid file_path "${filePath}". Must start with references/, templates/, or scripts/ without '..'.`,
       };
     }
+    const targetPath = supportPath.target;
     if (existsSync(targetPath) && isInSkillReviewContext() && !hasSkillReadInReview(targetPath)) {
       return {
         ok: false,

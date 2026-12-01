@@ -1,13 +1,63 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync, symlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import {
   manageSkill,
   runWithSkillReviewContext,
   markSkillReadInReview,
 } from "../../dist/skills/skill-manager.js";
+
+test("manageSkill refuses to write support files through a symlinked directory", async () => {
+  const tmpHome = mkdtempSync(join(tmpdir(), "qling-skill-symlink-"));
+  const outside = mkdtempSync(join(tmpdir(), "qling-skill-outside-"));
+  try {
+    const created = await manageSkill(
+      {
+        action: "create",
+        name: "symlinked-refs",
+        description: "Skill whose references dir escapes",
+        content: "## Steps\n1. Do the thing.\n",
+      },
+      { homeDir: tmpHome },
+    );
+    assert.equal(created.ok, true);
+
+    // Point references/ outside the skill dir: a lexical path check would happily accept this.
+    const skillDir = dirname(created.path);
+    symlinkSync(outside, join(skillDir, "references"), "dir");
+
+    const escape = await manageSkill(
+      {
+        action: "write_file",
+        name: "symlinked-refs",
+        file_path: "references/pwned.md",
+        content: "# pwned\n",
+      },
+      { homeDir: tmpHome },
+    );
+    assert.equal(escape.ok, false);
+    assert.equal(escape.code, "SKILL_PATH_ESCAPE");
+    assert.equal(existsSync(join(outside, "pwned.md")), false);
+
+    // A legitimate sibling path inside the skill dir still works.
+    mkdirSync(join(skillDir, "scripts"), { recursive: true });
+    const legit = await manageSkill(
+      {
+        action: "write_file",
+        name: "symlinked-refs",
+        file_path: "scripts/helper.md",
+        content: "# helper\n",
+      },
+      { homeDir: tmpHome },
+    );
+    assert.equal(legit.ok, true);
+  } finally {
+    rmSync(tmpHome, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  }
+});
 
 test("manageSkill create, write_file, and path traversal guard", async () => {
   const tmpHome = mkdtempSync(join(tmpdir(), "qling-skill-mgr-"));

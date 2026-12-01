@@ -12,6 +12,7 @@ import axios from "axios";
 
 import { AgentLoop, type LlmSessionPatch } from "../agent-loop.js";
 import { applyConfigToProcessEnv, loadQlingConfig, type QlingConfig } from "../config.js";
+import { loadHostEnvFiles } from "./host.js";
 import { buildDoctorReport } from "../doctor.js";
 import type { ExecutionEvent, RecoveryState, RunOutcome } from "../execution/types.js";
 import { listMcpPresets } from "../mcp/presets.js";
@@ -365,6 +366,8 @@ function parseToolResultPayload(name: string, output: string): {
 
 export class DesktopSessionSupervisor {
   private workspaceDir: string;
+  /** Environment keys the active workspace contributed, so a project switch can retract them. */
+  private injectedEnvKeys = new Set<string>();
   private readonly stateDir: string;
   private readonly envFile: string;
   private readonly onPushEvent: (event: DesktopPushEvent) => void;
@@ -1447,6 +1450,14 @@ export class DesktopSessionSupervisor {
           throw new Error("目标工作区目录不存在");
         }
         this.workspaceDir = path.resolve(nextDir);
+        // The host only loaded .env files once at startup, so a project switch must refresh them:
+        // drop what the previous workspace injected, then apply the new project's trusted values.
+        const injected = new Set<string>();
+        loadHostEnvFiles(this.workspaceDir, this.stateDir, {
+          previousInjectedKeys: [...this.injectedEnvKeys],
+          injectedKeys: injected,
+        });
+        this.injectedEnvKeys = injected;
         const branch = await getGitBranch(this.workspaceDir);
         const fresh = await this.createNewSession(this.workspaceDir);
         this.onPushEvent({

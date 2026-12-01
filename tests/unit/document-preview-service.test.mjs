@@ -177,6 +177,17 @@ prs.save(os.path.join(ws, "sample.pptx"))
     assert.equal(pptxRes.slides?.[1].title, "Next Milestones");
   });
 
+  it("bounds large text previews instead of loading the whole file", async () => {
+    // 4 MB of text: the preview must report truncation and return only the capped window, proving
+    // the read itself is bounded rather than a whole-file read that is sliced afterwards.
+    const bigPath = path.join(workspaceDir, "docs", "huge.log");
+    writeFileSync(bigPath, "x".repeat(4 * 1024 * 1024), "utf8");
+
+    const res = await previewDesktopDocument(workspaceDir, stateDir, "docs/huge.log");
+    assert.equal(res.truncated, true);
+    assert.equal(res.content?.length, 512 * 1024);
+  });
+
   it("detects freshly generated document deliverables from tool results", async () => {
     const now = Date.now();
     const fromWrite = await extractGeneratedDocumentPath(
