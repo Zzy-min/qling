@@ -191,6 +191,8 @@ export class ComputerUseController {
   private duplicateStreak = 0;
   private prevUiaHash = "";
   private prevWindowListHash = "";
+  /** True once the in-flight batch dispatched at least one input step; read on its failure path. */
+  private batchDispatchedAny = false;
   private readonly artifacts: ContentAddressedArtifactStore;
 
   constructor(private readonly options: {
@@ -366,7 +368,18 @@ export class ComputerUseController {
       }
       if (action === "capture") this.snapshot = null;
       if (action === "batch") {
-        return await this.executeBatch(args, owner, signal);
+        // A batch can dispatch several input steps before it fails. Its dispatch state therefore has
+        // to travel on the failure path too: a throw from executeBatch would otherwise leave the
+        // caller's `dispatched` false and report `inputDispatchAttempted:false` for GUI side effects
+        // that really happened, letting recovery replay a partially applied batch.
+        try {
+          return await this.executeBatch(args, owner, signal);
+        } catch (error) {
+          dispatched = this.batchDispatchedAny;
+          throw error;
+        } finally {
+          this.batchDispatchedAny = false;
+        }
       }
       const snapshotBefore = this.snapshot;
       const target = input ? this.inputArguments(args) : {};
@@ -788,6 +801,7 @@ export class ComputerUseController {
     const stepResults: Array<Record<string, unknown>> = [];
     let allOk = true;
     let dispatchedAny = false;
+    this.batchDispatchedAny = false;
 
     for (let i = 0; i < compiled.length; i++) {
       if (this.closed) throw new Refusal("COMPUTER_USE_CLOSED");
@@ -837,6 +851,7 @@ export class ComputerUseController {
         item.driverArgs.snapshot_id = freshNativeId;
       }
       dispatchedAny = true;
+      this.batchDispatchedAny = true;
       const result = await this.options.driver.call(item.tool, item.driverArgs, signal);
       const data = payload(result);
       const unavailable = data.code === "background_unavailable" || data.reason_code === "background_unavailable" || data.verdict === "background_unavailable";

@@ -239,6 +239,48 @@ function createFakeAgent(sessionId, workspaceDir, stateDir, behavior = {}) {
   };
 }
 
+test("workspace-service redacts managed auth credential files and bounds large previews", async () => {
+  const tmpDir = await mkdtemp(path.join(os.tmpdir(), "qling-desktop-secrets-"));
+  try {
+    // Managed auth writes `credential-<uuid>.json` next to `connections.json`. When the state dir
+    // sits inside the workspace these must never surface in the tree or a preview.
+    const authDir = path.join(tmpDir, ".qling", "auth");
+    await mkdir(authDir, { recursive: true });
+    const credentialName = "credential-0f8e6f0a-1111-4c2d-9a3b-7d5e2b1c9f44.json";
+    await writeFile(path.join(authDir, credentialName), JSON.stringify({ payload: "private-file:eyJzZWNyZXQiOiJza" }), "utf8");
+
+    assert.equal(isSensitiveWorkspaceFile(credentialName), true);
+    assert.equal(isSensitiveWorkspaceFile(`.qling/auth/${credentialName}`), true);
+    assert.equal(isSensitiveWorkspaceFile(".qling-auth"), true);
+    assert.equal(isSensitiveWorkspaceFile("credential-notes.md"), false);
+    await assert.rejects(
+      () => readWorkspaceFileSafe(tmpDir, `.qling/auth/${credentialName}`),
+      /敏感凭据文件/,
+    );
+    const tree = await listWorkspaceTree(tmpDir);
+    const flatten = (entries) => entries.flatMap((e) => [e, ...(e.children ? flatten(e.children) : [])]);
+    const credentialNode = flatten(tree).find((e) => e.name === credentialName);
+    assert.equal(credentialNode?.sensitive, true);
+
+    // A large text file must be previewed from a bounded prefix instead of the whole file.
+    const bigPath = path.join(tmpDir, "big.log");
+    await writeFile(bigPath, "x".repeat(2 * 1024 * 1024), "utf8");
+    const big = await readWorkspaceFileSafe(tmpDir, "big.log");
+    assert.equal(big.kind, "text");
+    assert.equal(big.truncated, true);
+    assert.equal(big.size, 2 * 1024 * 1024);
+    assert.equal(big.content.length, 512 * 1024);
+
+    // A binary blob shorter than the sniff window is still classified as binary, not truncated text.
+    const binPath = path.join(tmpDir, "blob.bin");
+    await writeFile(binPath, Buffer.from([0, 1, 2, 3, 0, 255]));
+    const bin = await readWorkspaceFileSafe(tmpDir, "blob.bin");
+    assert.equal(bin.kind, "binary");
+  } finally {
+    await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test("workspace-service blocks path traversal and sensitive credential files while returning real git diff", async () => {
   const tmpDir = await mkdtemp(path.join(os.tmpdir(), "qling-desktop-ws-"));
   try {
@@ -316,6 +358,52 @@ test("env-settings masks secrets and persists provider updates without leaking p
     assert.equal(JSON.stringify(snapshot).includes("sk-secret-key-99887766"), false);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("settings.testConnection resolves a managed account marker into a real bearer token", async () => {
+  // The Desktop host must never send the `qling-auth:<id>` marker to /models: a saved account has to
+  // be exchanged for its stored access token, and provider-specific headers, first. Assert on the
+  // resolver the supervisor now uses; the HTTP layer is covered by the managed-provider suite.
+  const { createAuthService } = await import("../../dist/auth/service.js");
+  const { CHATGPT_ENDPOINT } = await import("../../dist/auth/types.js");
+  const { managedRequestHeaders } = await import("../../dist/providers/managed-auth.js");
+  const { mkdtemp: mkd, rm: rmd } = await import("node:fs/promises");
+
+  const dir = await mkd(path.join(os.tmpdir(), "qling-desktop-testconn-"));
+  try {
+    const authService = createAuthService();
+    await authService.saveConnection(
+      dir,
+      { id: "acct1", provider: "chatgpt", method: "chatgpt_oauth", endpoint: CHATGPT_ENDPOINT, model: "gpt-5" },
+      {
+        accessToken: "resolved-access-token",
+        scopes: ["chatgpt.tokens.use.direct", "resource.invoke"],
+        expiresAt: Date.now() + 3600_000,
+      },
+    );
+
+    const headers = await managedRequestHeaders({
+      provider: "chatgpt",
+      endpoint: CHATGPT_ENDPOINT,
+      apiKey: "qling-auth:acct1",
+      authStateDir: dir,
+    });
+    assert.equal(headers.Authorization, "Bearer resolved-access-token");
+    assert.ok(!JSON.stringify(headers).includes("qling-auth:"));
+
+    // An account whose stored profile no longer matches the marker must fail closed, not send the marker.
+    await assert.rejects(
+      managedRequestHeaders({
+        provider: "chatgpt",
+        endpoint: CHATGPT_ENDPOINT,
+        apiKey: "qling-auth:stale-account",
+        authStateDir: dir,
+      }),
+      /run qling login/,
+    );
+  } finally {
+    await rmd(dir, { recursive: true, force: true });
   }
 });
 

@@ -1090,6 +1090,14 @@ async function main() {
       ? path.join(desktopDir, "node_modules", "electron", "dist", "electron.exe")
       : path.join(desktopDir, "node_modules", ".bin", "electron");
     const rendererIndex = path.join(desktopDir, "dist", "renderer", "index.html");
+    // The published npm/portable package intentionally omits `desktop/`, so a missing desktop
+    // directory means this installation can never host the runtime and the developer instructions
+    // below would be unactionable. Fail with an install-route hint instead of a broken command.
+    if (!fs.existsSync(desktopDir)) {
+      console.error("❌ 当前安装包不包含 Qling Desktop 桌面运行时（npm/便携版不含 desktop/ 目录）。");
+      console.error("请改用包含桌面端的发行包（如桌面安装版），或在源码仓库中检出后运行：npm run desktop:build");
+      process.exit(1);
+    }
     if (!fs.existsSync(electronExe)) {
       console.error(`❌ 未找到 Electron 桌面运行时：${electronExe}`);
       console.error("请先在仓库目录运行：npm --prefix desktop install && node desktop/node_modules/electron/install.js");

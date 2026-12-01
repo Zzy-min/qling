@@ -4,7 +4,7 @@
 // ============================================================
 
 import { execFile } from "node:child_process";
-import { lstat, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import type {
@@ -37,6 +37,11 @@ const SENSITIVE_NAME_PATTERNS = [
   /\.(pem|key|p12|pfx|jks|keystore)$/i,
   /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/i,
   /(^|[._-])(secret|secrets|credential|credentials|token|tokens)\.(json|ya?ml|toml|txt|env)$/i,
+  // Files written by the managed auth service: `credential-<uuid>.json`. Their `private-file:`
+  // payload is plain base64 on macOS/Linux, so they must never reach a workspace preview.
+  /^credential-[a-f0-9-]+\.json$/i,
+  // The auth state directory itself, wherever the state dir happens to sit inside a workspace.
+  /^\.qling-auth$/i,
 ];
 
 const IMAGE_MIME: Record<string, string> = {
@@ -72,11 +77,17 @@ const EXT_LANGUAGE: Record<string, string> = {
   ".sql": "sql",
   ".xml": "xml",
   ".txt": "text",
+  ".log": "text",
+  ".csv": "text",
+  ".ini": "text",
+  ".cfg": "text",
 };
 
 const MAX_TEXT_BYTES = 512 * 1024;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_TREE_ENTRIES = 600;
+/** Bytes needed to decide whether a file is binary before committing to a full preview read. */
+const SNIFF_BYTES = 4096;
 
 export function isSensitiveWorkspaceFile(relativePath: string): boolean {
   const segments = relativePath.replace(/\\/g, "/").split("/").filter(Boolean);
@@ -84,6 +95,28 @@ export function isSensitiveWorkspaceFile(relativePath: string): boolean {
     if (SENSITIVE_NAME_PATTERNS.some((re) => re.test(seg))) return true;
   }
   return false;
+}
+
+/** Read at most `limit` bytes from a file without loading the whole file into memory. */
+async function readPrefix(fullPath: string, limit: number): Promise<Buffer> {
+  const handle = await open(fullPath, "r");
+  try {
+    const buf = Buffer.alloc(Math.max(0, limit));
+    let offset = 0;
+    while (offset < buf.length) {
+      const { bytesRead } = await handle.read(buf, offset, buf.length - offset, offset);
+      if (bytesRead <= 0) break;
+      offset += bytesRead;
+    }
+    return buf.subarray(0, offset);
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Extensions we are willing to render as text even when the file is larger than the sniff window. */
+function looksLikeTextExtension(ext: string): boolean {
+  return ext === "" ? true : ext in EXT_LANGUAGE;
 }
 
 export function resolveSafeWorkspacePath(workspaceDir: string, relativePath: string): {
@@ -256,8 +289,13 @@ export async function readWorkspaceFileSafe(
     };
   }
 
-  const rawBuf = await readFile(realTarget);
-  const sample = rawBuf.subarray(0, Math.min(rawBuf.length, 4096));
+  // Read only a bounded prefix: a multi-gigabyte log or binary must never be pulled into host
+  // memory just to decide whether it is previewable. The binary sniff needs 4 KiB; the text
+  // preview needs MAX_TEXT_BYTES. Extra bytes only decide `truncated`.
+  const sniffLimit = Math.min(info.size, SNIFF_BYTES);
+  const readLimit = looksLikeTextExtension(ext) ? Math.min(info.size, MAX_TEXT_BYTES + 1) : sniffLimit;
+  const rawBuf = await readPrefix(realTarget, Math.max(readLimit, sniffLimit));
+  const sample = rawBuf.subarray(0, Math.min(rawBuf.length, SNIFF_BYTES));
   const looksBinary = sample.includes(0);
   if (looksBinary) {
     return {
@@ -270,8 +308,20 @@ export async function readWorkspaceFileSafe(
       content: `二进制文件（${info.size} bytes），不支持文本预览。`,
     };
   }
+  if (!looksLikeTextExtension(ext) && info.size > SNIFF_BYTES) {
+    // Unknown extension that is not obviously text: never stream it wholesale into the preview.
+    return {
+      relativePath: normalizedRel,
+      fullPath,
+      kind: "binary",
+      language,
+      size: info.size,
+      truncated: false,
+      content: `二进制文件（${info.size} bytes），不支持文本预览。`,
+    };
+  }
 
-  const truncated = rawBuf.length > MAX_TEXT_BYTES;
+  const truncated = info.size > MAX_TEXT_BYTES;
   const text = (truncated ? rawBuf.subarray(0, MAX_TEXT_BYTES) : rawBuf).toString("utf8");
   return {
     relativePath: normalizedRel,

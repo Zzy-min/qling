@@ -427,6 +427,23 @@ export interface ExecuteToolsContext {
   signal?: AbortSignal;
 }
 
+/**
+ * 调用可选的 workflow runtime 钩子。
+ *
+ * WorkflowRuntime 在 UIQLING_FEATURES_WORKFLOW_RUNTIME 开关打开时被使用，
+ * 但调用方（尤其是测试与嵌入方）经常注入不完整的实现。此处在调用前做能力
+ * 探测，缺失则静默跳过：可选的遥测钩子不得因依赖方未实现而让整轮工具执行崩溃。
+ */
+export async function callWorkflowRuntime<K extends keyof WorkflowRuntime>(
+  runtime: WorkflowRuntime | undefined,
+  method: K,
+  ...args: WorkflowRuntime[K] extends (...a: infer A) => unknown ? A : never[]
+): Promise<void> {
+  const fn = runtime?.[method];
+  if (typeof fn !== "function") return;
+  await (fn as (...a: unknown[]) => unknown).apply(runtime, args);
+}
+
 export class ToolExecutionTimeoutError extends Error {
   readonly code = "TOOL_TIMEOUT";
   constructor(toolName: string, timeoutMs: number) {
@@ -666,7 +683,7 @@ async function executePreparedToolsScoped(
   const { preparedCalls, messages, runId, attemptId } = context;
 
   if (process.env.QLING_FEATURES_WORKFLOW_RUNTIME === "true") {
-    await deps.workflowRuntime.setPendingTools(preparedCalls.map((p) => p.call));
+    await callWorkflowRuntime(deps.workflowRuntime, "setPendingTools", preparedCalls.map((p) => p.call));
   }
 
   for (const prepared of preparedCalls) {
@@ -921,7 +938,7 @@ async function executePreparedToolsScoped(
             };
           } else {
             if (process.env.QLING_FEATURES_WORKFLOW_RUNTIME === "true") {
-              await deps.workflowRuntime.awaitApproval();
+              await callWorkflowRuntime(deps.workflowRuntime, "awaitApproval");
             }
             const approvalResponse = await deps.approvalGate.requestApproval(
               {
@@ -1383,7 +1400,7 @@ async function executePreparedToolsScoped(
     }
 
     if (process.env.QLING_FEATURES_WORKFLOW_RUNTIME === "true") {
-      await deps.workflowRuntime.addToolResult(result);
+      await callWorkflowRuntime(deps.workflowRuntime, "addToolResult", result);
     }
     // 失败输出保留尾部（错误栈/断言/退出码在末尾），并给出可执行的续读提示。
     const continuationHint =

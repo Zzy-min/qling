@@ -195,6 +195,44 @@ test("computer_use v3: batch executes multi-step background macro with single pr
   }
 });
 
+test("computer_use v3: a batch that fails after dispatching input reports unknown_outcome", async () => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-cu-v3-batch-fail-"));
+  const driver = makeMockDriver();
+  const baseCall = driver.call.bind(driver);
+  let inputDispatched = 0;
+  // Step 1 dispatches, step 2 rejects at the driver: a partial batch with real GUI side effects.
+  driver.call = async (name, args) => {
+    if ((name === "click" || name === "drag") && ++inputDispatched === 2) {
+      throw new Error("driver transport lost");
+    }
+    return baseCall(name, args);
+  };
+  const controller = new ComputerUseController({ enabled: true, driver, stateDir });
+
+  try {
+    const cap = JSON.parse((await controller.execute({ action: "capture", pid: 77, window_id: 200 })).output);
+    assert.equal(cap.ok, true);
+    driver.setFrameByte(1);
+    const res = await controller.execute({
+      action: "batch",
+      snapshot_id: cap.snapshot_id,
+      settle_ms: 0,
+      steps: [
+        { action: "click", element: 1, delay_after_ms: 0 },
+        { action: "click", element: 2, delay_after_ms: 0 },
+      ],
+    });
+    const out = JSON.parse(res.output);
+    assert.equal(out.ok, false);
+    assert.equal(out.verdict, "unknown_outcome");
+    // Recovery must see that input was actually dispatched so it cannot replay the batch blindly.
+    assert.equal(res.meta?.computerUse?.inputDispatchAttempted, true);
+  } finally {
+    await controller.close();
+    await fs.rm(stateDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
 test("computer_use v3: restore_window invokes non-intrusive restore and supports auto_capture", async () => {
   const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-cu-v3-restore-"));
   const driver = makeMockDriver();

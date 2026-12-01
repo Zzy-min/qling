@@ -1220,15 +1220,18 @@ export class RunEfficiencyGuard {
     if (staleVerification?.workspaceFingerprint && this.activeMutationId) {
       this.phase = "repair";
       // A delayed shell observation must never roll the active workspace back to an old fingerprint.
-      // Preserve known mutation paths so non-project deliverable scope classification is not lost.
-      if (staleVerification.tool === "verify") {
+      // A `verify` observation is the freshest workspace reading, so it becomes the new base for the
+      // next verification attempt. Known mutation paths are preserved so non-project deliverable
+      // scope classification (RJ-04) is not lost.
+      const rebased = staleVerification.tool === "verify";
+      if (rebased) {
         this.activeMutationWorkspaceFingerprint = staleVerification.workspaceFingerprint;
       }
       this.progressState = {
         ...this.progressState,
         sequence: this.progressState.sequence + 1,
         phase: "repair",
-        ...(staleVerification.tool === "verify" ? {
+        ...(rebased ? {
           activeMutationWorkspaceFingerprint: staleVerification.workspaceFingerprint,
         } : {}),
         latestVerificationVerdict: "blocked",

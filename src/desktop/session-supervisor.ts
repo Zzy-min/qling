@@ -36,6 +36,7 @@ import {
 } from "../permissions-report.js";
 import { lookupModelWindow } from "../providers/presets.js";
 import { isHttpEndpoint, normalizeLlmEndpoint } from "../providers/resolve-llm.js";
+import { managedRequestHeaders } from "../providers/managed-auth.js";
 import { hasInterruptedReminder, INTERRUPTED_RUN_REMINDER } from "../session/interrupted-run.js";
 import { SessionRegistry, type SavedSessionSummary } from "../session/session-registry.js";
 import { deriveSessionTitle, isInternalUserNoise } from "../session/session-title.js";
@@ -1805,15 +1806,37 @@ export class DesktopSessionSupervisor {
         const active = await this.ensureInitialSession();
         const endpoint = String(params.endpoint ?? active.agent.getEndpoint()).replace(/\/+$/, "");
         if (!isHttpEndpoint(endpoint)) throw new Error("endpoint 必须是 http(s) URL");
+        const provider = String(params.provider ?? active.agent.getProvider()).trim() || undefined;
+        const sameAsActive =
+          normalizeLlmEndpoint(endpoint) === normalizeLlmEndpoint(active.agent.getEndpoint())
+          && (provider === undefined || provider === active.agent.getProvider());
         const apiKey = (typeof params.apiKey === "string" && params.apiKey.trim())
           ? params.apiKey.trim()
-          : normalizeLlmEndpoint(endpoint) === normalizeLlmEndpoint(active.agent.getEndpoint())
+          : sameAsActive
             ? active.agent.getApiKey()
             : "";
         const started = Date.now();
         try {
+          // Saved ChatGPT/Grok accounts carry a `qling-auth:<id>` marker instead of a bearer token.
+          // Resolve the managed credential (and provider-specific headers) before hitting /models.
+          let headers: Record<string, string>;
+          try {
+            headers = await managedRequestHeaders({
+              provider: sameAsActive ? (provider ?? active.agent.getProvider()) : provider,
+              endpoint,
+              apiKey: apiKey || undefined,
+              authStateDir: this.stateDir,
+            });
+          } catch (error) {
+            return {
+              ok: false,
+              status: 0,
+              latencyMs: Date.now() - started,
+              message: `连接失败：${error instanceof Error ? error.message : String(error)}`,
+            };
+          }
           const resp = await axios.get(`${endpoint}/models`, {
-            headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+            headers,
             timeout: 8000,
             maxRedirects: 0,
             validateStatus: () => true,
