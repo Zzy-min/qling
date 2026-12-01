@@ -1,8 +1,7 @@
 # 轻灵 Qling
 
 <!-- release-1.5.0-status -->
-源码版本：**1.5.0**；仓库保留的已发布安装包清单为 **1.4.1**。源码更新不代表 npm、GitHub Release 或 Scoop 已发布新版本。
-
+源码版本：**1.5.0**；已发布安装包清单仍为 **1.4.1**。源码更新不代表 npm、GitHub Release 或 Scoop 已同步发布新版本——各渠道的真实状态见 [分发状态](#分发状态)。
 
 [![Node](https://img.shields.io/badge/Node-%E2%89%A522-339933?logo=node.js&logoColor=white)](#安装)
 [![GitHub Release](https://img.shields.io/github/v/release/Zzy-min/qling?label=release)](https://github.com/Zzy-min/qling/releases/latest)
@@ -32,9 +31,9 @@
 | **中文终端原生** | 中文帮助与别名、slash 命令面板、补全、多行编辑、历史搜索和 managed scrollback。 | `qling`、`/help`、`qling 快捷键` |
 | **安全边界可解释** | 权限策略、guard、写入沙箱、密钥脱敏和本地 Daemon 鉴权不是隐藏开关。 | `/permissions explain`、`/config`、`/hooks` |
 | **扩展但不失控** | 支持本地 Markdown skills、MCP、生命周期 Hooks、签名清单插件、ACP 和 SDK。 | `/skill`、`qling mcp`、`qling acp` |
-| **全生态模型感知路由** | 对标 Codex Router 架构，支持凭据感知就绪徽标、分组折叠、实时别名搜索与跨厂商安全切换；全面纳管国内外最新现役旗舰。 | `/model`、`/model list`、`qling models` |
-| **Codex 风格桌面工作台** | Electron + React 原生桌面端，提供 Codex 同款左右双侧边栏（左侧项目线程分组、右侧 Diff 审查手风琴与时间线）、内置文档阅读器与内置网页浏览器（`Ctrl+Shift+B`）。 | `npm run desktop`、`qling desktop` |
-| **Computer Use v3 后台可视化执行** | 动作内联截屏、多步 `batch` 宏与非抢焦窗口恢复，搭配豆包式后台实时画中画与虚拟 AI 光标回显，不干扰前台鼠标。 | Desktop 画中画 / Computer Use 画布 |
+| **全生态模型感知路由** | 借鉴 Codex Router 架构，支持凭据感知就绪徽标、分组折叠、实时别名搜索与跨厂商安全切换；纳管国内外现役旗舰。 | `/model`、`/model list`、`qling models` |
+| **Codex 风格桌面工作台** | Electron + React 原生桌面端，提供左右双侧边栏（左侧项目线程分组、右侧 Diff 审查手风琴与时间线）、内置文档阅读器与内置网页浏览器（`Ctrl+Shift+B`）。 | `npm run desktop`、`qling desktop` |
+| **Computer Use v3 后台可视化执行** | 动作内联截屏、多步 `batch` 宏与非抢焦窗口恢复，搭配后台实时画中画与虚拟 AI 光标回显，不干扰前台鼠标。 | Desktop 画中画 / Computer Use 画布 |
 | **分域结果判定 v3 与效率守卫 v2** | 按 `coding` / `computer_use` / `research` / `document` 分域核验完工证据（含 OOXML/PDF/图片结构完整性校验），支持 `agent`/`plan`/`auto`/`turbo` 模式自动记忆。 | 连续任务循环、Desktop 模式切换 |
 
 ## 它是怎样工作的
@@ -55,61 +54,40 @@ flowchart LR
 
 ## 安装
 
+四种入口的差别只在安装形态，运行时内核完全一致。
+
 ### Windows 便携包
 
-从 [GitHub Releases](https://github.com/Zzy-min/qling/releases/latest) 下载 `qling-win-x64.zip`，解压后运行：
-
-```powershell
-.\qling-win-x64\qling.exe --version
-.\qling-win-x64\qling.exe doctor
-.\qling-win-x64\qling.exe setup
-```
-
-便携包内嵌 Node.js，不要求系统预装 Node。Scoop、自建 bucket 与卸载说明见 [安装指南](docs/install.md)。
+从 [GitHub Releases](https://github.com/Zzy-min/qling/releases/latest) 下载 `qling-win-x64.zip`，解压后运行 `qling.exe`。内置 Node v22.23.3，无需系统 Node。
 
 ### WinGet（Windows）
 
-[WinGet 官方源](https://github.com/microsoft/winget-pkgs/tree/master/manifests/z/Zzy-min/qling) 已收录 `Zzy-min.qling`（manifest `1.3.1`，[PR #402294](https://github.com/microsoft/winget-pkgs/pull/402294) 已合并）：
-
 ```powershell
-winget source update
-winget search Zzy-min.qling
 winget install --id Zzy-min.qling -e
-qling --version
-qling doctor
-qling setup
 ```
 
-若本机源尚未同步，可稍后再试 `winget source update`，或改用上方便携 ZIP。缺少 API key 时会返回 `QLING_API_KEY_MISSING` 友好提示，而不是 JavaScript 堆栈。
+官方源当前提供 `1.3.1` 与 `1.4.1` 两个 manifest，`winget install` 会取其中较新的已收录版本。
 
 ### npm
 
 ```bash
-npm install -g @qlingzzy/qling --registry https://registry.npmjs.org/
+npm install -g @qlingzzy/qling
 qling --version
-qling bootstrap
 ```
 
-GitHub Release、WinGet 与 npm 可能按不同节奏发布；请分别查看 [Releases](https://github.com/Zzy-min/qling/releases/latest)、`winget show Zzy-min.qling` 与 `npm view @qlingzzy/qling version`。
+npm 上 `latest` 当前为 **1.4.1**。要从源码运行 1.5.0 的新能力，用下一节的方式。
 
 ### 从源码启动
-
-要求 Node.js 22+、npm 9+：
 
 ```bash
 git clone https://github.com/Zzy-min/qling.git
 cd qling
-npm run bootstrap
-npm link
+npm install
+npm run build
+node dist/index.js --version   # 应输出 qling/1.5.0
 ```
 
-需要 Playwright 浏览器抓取时：
-
-```bash
-npm run bootstrap -- --with-browser
-```
-
-`bootstrap` 会检查环境、安装依赖、构建项目、初始化本地目录并给出 `doctor` / `setup` 下一步；不会自动开启 Dashboard、语义记忆或动态发现。
+`npm run build` 会依次清理 `dist/`、编译 TypeScript、构建 Dashboard。桌面端另需 `npm run desktop:build`（会自动先构建后端）。
 
 ## 配置模型
 
@@ -131,57 +109,68 @@ qling setup
 [Environment]::SetEnvironmentVariable('QLING_LLM_API_KEY', '<your-key>', 'User')
 ```
 
-未选择新连接档案时的配置优先级：默认值 < 工作目录 `qling.config.{yaml,yml,json}` 或 `--config` < `QLING_LLM_*` 环境变量 < CLI `--provider/--model/--endpoint/--api-key` < 当前进程里的 `/model` 会话切换（会话切换不写回配置文件）。
+### 配置优先级
 
-只给 `--provider` 或 `QLING_LLM_PROVIDER`、且 endpoint/model 仍是默认值时，会用该 provider 的预设补齐 endpoint 和 model。`QLING_LLM_API_KEY` 只属于启动时的 provider，不会在切换供应商后继续当成新供应商的密钥。各供应商使用自己的环境变量：
+未选择新连接档案时，从低到高：
 
-| Provider | 环境变量 | 说明 / 特性 |
+1. 内置默认值
+2. 工作目录 `qling.config.{yaml,yml,json}` 或 `--config <path>`
+3. `QLING_LLM_*` 环境变量
+4. CLI `--provider` / `--model` / `--endpoint` / `--api-key`
+5. 当前进程里的 `/model` 会话切换（不写回配置文件）
+
+只给 `--provider` 或 `QLING_LLM_PROVIDER`、且 endpoint/model 仍是默认值时，会用该 provider 的预设补齐 endpoint 和 model。`QLING_LLM_API_KEY` 只属于启动时的 provider，不会在切换供应商后继续当成新供应商的密钥。
+
+> 第 4 层的四个参数同样出现在 `qling --help` 的“全局参数”清单中；解析实现在 `src/cli/startup-contract.ts`。
+
+各供应商使用自己的环境变量：
+
+| Provider | 环境变量 | 说明 |
 | --- | --- | --- |
-| deepseek | `DEEPSEEK_API_KEY` | 官方现役旗舰（`deepseek-flash`、`deepseek-v4-pro`） |
-| dashscope | `DASHSCOPE_API_KEY` | 阿里云百炼全系列（Qwen 3.8/3.7/3.6/3.5、Qwen-Coder） |
-| zhipu | `ZHIPU_API_KEY` | 智谱清言（GLM-5.3、GLM-5.2、GLM-4.7 等） |
-| moonshot (kimi) | `MOONSHOT_API_KEY` | 月之暗面（Kimi k3.1-pro、k3、k2.7 等） |
-| minimax | `MINIMAX_API_KEY` | MiniMax（M3.1-flash、M3、M2.7） |
-| mimo | `MIMO_API_KEY` | 小米 MiMo（v2.6-pro、v2.6-flash 等） |
+| deepseek | `DEEPSEEK_API_KEY` | 深度求索官方系列 |
+| dashscope | `DASHSCOPE_API_KEY` | 阿里云百炼全系列（Qwen、Qwen-Coder） |
+| zhipu | `ZHIPU_API_KEY` | 智谱 GLM 系列 |
+| moonshot (kimi) | `MOONSHOT_API_KEY` | 月之暗面 Kimi 系列 |
+| minimax | `MINIMAX_API_KEY` | MiniMax 系列 |
+| mimo | `MIMO_API_KEY` | 小米 MiMo 系列 |
 | siliconflow | `SILICONFLOW_API_KEY` | 硅基流动云端算力底座（DeepSeek/Qwen 等开箱即用） |
-| mistral | `MISTRAL_API_KEY` | Mistral AI / Vibe Code 密钥专项支持（每月 $150 专项额度池） |
-| openai | `OPENAI_API_KEY` | OpenAI 官方系列（GPT-6、o4-mini、o3、o1、GPT-4o） |
-| anthropic | `ANTHROPIC_API_KEY` | Anthropic Claude 5.x 全系列（Opus 5.5、Sonnet 5.5、Haiku 5.5） |
-| gemini | `GEMINI_API_KEY` | Google Gemini 全系列（Gemini 4 Argon、Gemini 3.8 Flash 等） |
-| xai | `XAI_API_KEY` | xAI API（Grok 4、Grok 2 等） |
+| mistral | `MISTRAL_API_KEY` | Mistral AI / Vibe Code 密钥专项支持 |
+| openai | `OPENAI_API_KEY` | OpenAI 官方系列 |
+| anthropic | `ANTHROPIC_API_KEY` | Anthropic Claude 系列 |
+| gemini | `GEMINI_API_KEY` | Google Gemini 系列 |
+| xai | `XAI_API_KEY` | xAI API（Grok） |
 | openrouter | `OPENROUTER_API_KEY` | OpenRouter 全球聚合接入 |
-| ollama | *(免Key)* | 本地离线大模型引擎（默认 `http://localhost:11434/v1`） |
-| chatgpt / grok-account | *(CLI/OAuth会话)* | 官方账号直连（Grok 会话已自动补齐客户端版本校验防 426） |
+| ollama | *(免 Key)* | 本地离线大模型引擎（默认 `http://localhost:11434/v1`） |
+| chatgpt / grok-account | *(CLI/OAuth 会话)* | 官方账号直连（Grok 会话已自动补齐客户端版本校验，避免 426） |
+
+具体型号以 `qling models` 与 `/model list` 的运行时输出为准，本文不固化模型清单。
 
 ### 交互式模型选择器与智能路由 (`/model`)
 
 轻灵内置了借鉴 Codex Router 架构的多层级凭据感知模型选择器：
 
-- **凭据感知徽标 (Credential-Aware)**：
+- **凭据感知徽标**：
   - `★ 当前`：当前会话激活的模型与提供商；
   - `✓ 已就绪`：环境变量已配齐对应 API Key，可直接无缝切换；
   - `⚡ 免Key`：本地模型（Ollama 等）或无需鉴权的端点；
   - `🔒 账号`：ChatGPT / Grok 官方 CLI 托管会话；
-  - `○ 需配Key`：尚未配置密钥，选择器会明确提示缺少哪个具体变量（例如提示需配置 `MOONSHOT_API_KEY`）。
-- **多层级分类与 Section 折叠**：
-  - 按国内推荐厂商、国际主流大模型、本地引擎与账号直连清晰分类展示，并标注每个分类下的模型数量。
-- **实时键入过滤与别名快速定位**：
-  - 在 TUI 模式下输入 `/model` 打开浮层，支持直接敲字实时搜索过滤；
-  - 内置厂商缩写字典（键入 `ds`、`qwen`、`kimi`、`claude`、`gpt`、`glm`、`grok` 均可瞬间定位对应厂商与模型）。
+  - `○ 需配Key`：尚未配置密钥，选择器会明确提示缺少哪个具体变量（例如 `MOONSHOT_API_KEY`）。
+- **多层级分类与 Section 折叠**：按国内推荐厂商、国际主流大模型、本地引擎与账号直连分类展示，并标注每个分类下的模型数量。
+- **实时键入过滤与别名定位**：在 TUI 中输入 `/model` 打开浮层后可直接敲字过滤；内置厂商缩写字典（`ds`、`qwen`、`kimi`、`claude`、`gpt`、`glm`、`grok` 等）可瞬间定位。
 - **上下文感知与安全隔离**：
   - 自动展示模型的上下文窗口规格（例如 `1M ctx · 131k out`）；
-  - 严格遵循单一服务商密钥安全隔离原则：`/model use <preset>` 切到另一家且没有对应 key 时会拒绝切换，绝不把上一把 key 发到新端点；
-  - 默认情况下仅列出当前服务商的预设与已知模型，仅当显式运行 `qling models --all` 或 `/model list --all` 时才列出全部预设模型，且绝不会向其他服务商发请求或读取其他 Key。
+  - 严格遵循单一服务商密钥安全隔离：`/model use <preset>` 切到另一家且没有对应 key 时会拒绝切换，绝不把上一把 key 发到新端点；
+  - 默认只列出当前服务商的预设与已知模型，仅当显式运行 `qling models --all` 或 `/model list --all` 时才列出全部预设模型，且绝不会向其他服务商发请求或读取其他 Key。
 
 常用子命令：
 
 ```text
 /model                  # 在 TUI 中打开交互式多层级模型选择器（无 TUI 时打印分组清单）
-/model list [--all]     # 列出全部厂商模型与凭据就绪状态（默认列出全部，--current 仅查看当前厂商）
+/model list [--all]     # 列出模型与凭据就绪状态（--current 仅查看当前厂商）
 /model list --remote    # live 探测当前厂商的远程 /models 接口并列出最新模型
 /model status           # 查看当前生效的模型、厂商、上下文窗口及建议
-/model use <preset>     # 快速切换提供商底座（如 /model use qwen，/model use deepseek）
-/model <model_name>     # 快速切换当前提供商下的具体模型名称
+/model use <preset>     # 快速切换提供商底座（如 /model use qwen）
+/model <model_name>     # 快速切换当前提供商下的具体模型
 /model help             # 查看完整模型操作帮助
 ```
 
@@ -192,7 +181,7 @@ qling doctor
 qling run "分析当前仓库并列出三个最值得修复的问题"
 ```
 
-轻灵支持 OpenAI 兼容 Provider，也可以在安装并启动 Ollama 后使用本地模型：
+支持 OpenAI 兼容 Provider，也可以在安装并启动 Ollama 后使用本地模型：
 
 ```text
 /model use ollama
@@ -267,16 +256,19 @@ qling workflow resume <workflow-id>
 
 `qling` 默认进入 TUI。按 `/` 打开命令候选，输入前缀过滤，`Tab` 补全但不自动执行。状态线显示模型、session、分支、权限模式、目标、后台任务和用量状态。
 
-常用 slash 命令：
+常用 slash 命令（从 189 个已注册命令中精选）：
 
 | 类别 | 命令 |
 |---|---|
-| 会话 | `/checkpoint`、`/sessions`、`/resume`、`/rewind`、`/export` |
-| 执行 | `/plan`、`/goal`、`/verify`、`/recover`、`/trace`、`/diff` |
-| 上下文 | `/context`、`/usage`、`/compact`、`/repomap` |
+| 会话 | `/checkpoint`、`/sessions`、`/resume`、`/rewind`、`/fork`、`/export`、`/exports` |
+| 执行 | `/plan`、`/goal`、`/verify`、`/recover`、`/trace`、`/diff`、`/loop`、`/refine` |
+| 上下文 | `/context`、`/usage`、`/compact`、`/repomap`、`/clear` |
 | 本地知识 | `/skill`、`/memory`、`/dream`、`/distill`、`/knowledge` |
-| 安全诊断 | `/privacy`、`/permissions`、`/doctor`、`/config`、`/mcp`、`/hooks` |
-| 后台任务 | `/mission`、`/agents`、`/tasks`、`/queue` |
+| 安全诊断 | `/privacy`、`/permissions`、`/doctor`、`/config`、`/mcp`、`/hooks`、`/sandbox`、`/trust` |
+| 后台任务 | `/mission`、`/agents`、`/tasks`、`/dashboard`、`/mode` |
+| 模型与账号 | `/model`、`/login`、`/logout`、`/auth` |
+
+完整清单以 TUI 内 `/help` 或 `qling help` 为准；命令注册表由 `scripts/entry-consistency.mjs` 在 CI 中校验。
 
 <details>
 <summary>查看与代码保持同步的 TUI 快捷键</summary>
@@ -318,14 +310,17 @@ experimental:
 ```bash
 npm run desktop:build   # 构建后端与桌面端渲染器
 npm run desktop         # 启动 Qling Desktop（等价于 qling desktop）
-npm run desktop:test    # 运行桌面端单元测试
+npm run desktop:test    # 运行桌面端单元测试（当前 13 文件 / 45 用例）
+npm run desktop:smoke   # Electron 冒烟启动
 ```
 
-- **Codex 风格双侧边栏**：左侧按项目目录折叠分组线程，支持置顶、按需搜索与多维筛选以及底部固定设置入口；右侧提供胶囊导航、可折叠代码变更 Diff 审查手风琴（双列行号）、垂直导轨时间线与可视化上下文用量条。
-- **侧边栏内置文档阅读器**：支持直接在应用内预览 Markdown、PDF（按页渲染）、DOCX、PPTX、XLSX、CSV、JSON、图片与代码文件，对话产出的文档可一键在侧边栏打开。
+- **Codex 风格双侧边栏**：左侧按项目目录折叠分组线程，支持置顶、按需搜索与多维筛选以及底部固定设置入口；右侧提供胶囊导航、可折叠的代码变更 Diff 审查手风琴（双列行号）、垂直导轨时间线与可视化上下文用量条。
+- **侧边栏内置文档阅读器**：支持直接在应用内预览 Markdown、PDF（按页渲染）、DOCX、PPTX、XLSX、CSV、JSON、图片与代码文件，对话产出的文档可一键在侧边栏打开。大文件按前缀读取并标注截断，不会把整份文件读进内存。
 - **侧边栏内置浏览器与网页直搜**：按 `Ctrl+Shift+B` 打开多标签隔离 `<webview>` 浏览器，支持关键词直搜、前进/后退/刷新与一键引用当前网页摘要到对话上下文。
-- **豆包式 Computer Use 后台实时可视化**：后台执行 GUI 操作时（内联截屏、多步 `batch` 宏、非抢焦窗口恢复）通过可折叠画中画（Mini PiP）与全幅画布实时回显虚拟光标、点击涟漪和拖拽轨迹，不抢占前台鼠标焦点。
+- **Computer Use 后台实时可视化**：后台执行 GUI 操作时（内联截屏、多步 `batch` 宏、非抢焦窗口恢复）通过可折叠画中画（Mini PiP）与全幅画布实时回显虚拟光标、点击涟漪和拖拽轨迹，不抢占前台鼠标焦点。
 - **模式自动记忆与 Turbo 模式**：支持 `agent` / `plan` / `auto` / `turbo` 模式自动持久化记忆，重启后恢复上次工作模式。
+
+> `npm run desktop` 等价于 `qling desktop`，但 npm 包与便携包不包含 `desktop/` 运行时目录。从安装包执行 `qling desktop` 会明确提示改用桌面端发布包或从源码执行 `npm run desktop:build`，而不是静默失败。
 
 ## 长任务与本地 Dashboard
 
@@ -337,7 +332,7 @@ qling mission attach <id>
 qling dashboard start
 ```
 
-Mission 支持 `pause`、`resume`、`cancel`、`retry` 和只读 `attach`。暂停状态会保存 session、消息上下文和 `runId`；Daemon 重启后可以从已保存的运行状态继续。
+Mission 支持 `start`、`list`、`show`、`logs`、`attach`、`pause`、`resume`、`cancel`、`retry`，并带有 `stop` / `terminate` / `respawn` 直观别名。暂停状态会保存 session、消息上下文和 `runId`；Daemon 重启后可以从已保存的运行状态继续。
 
 Daemon 默认只监听 `127.0.0.1`，自动生成本地 bearer token。非 loopback 监听必须同时显式允许远程绑定并保持鉴权开启。
 
@@ -354,7 +349,7 @@ Markdown skill 可以放在内置、用户或工作区目录，通过以下方�
 /fix-failing-test
 ```
 
-内置 slash 命令优先于同名 skill，避免扩展覆盖核心控制面。说明见 [docs/skills.md](docs/skills.md)。
+内置 slash 命令优先于同名 skill，避免扩展覆盖核心控制面。技能支持文件（`references/`、`templates/`、`scripts/`）的写入会按物理路径校验：若这些目录被符号链接指向技能目录之外，写入会被拒绝。说明见 [docs/skills.md](docs/skills.md)。
 
 ### MCP
 
@@ -402,6 +397,8 @@ qling doctor
 - Daemon 默认 loopback + bearer 鉴权，请求体默认限制 1 MiB。
 - OTEL 默认关闭；即使显式启用也只允许元数据模式，不导出对话内容。
 - 记忆损坏时优先备份恢复并进入只读降级，不用空数据覆盖损坏文件。
+- 桌面端审批审计只记录脱敏后的参数，并以 `0600` 权限落盘。
+- 工作区切换会撤回上一个项目注入的环境变量，避免 `.env` 串味。
 
 ## 常用 CLI
 
@@ -435,6 +432,7 @@ qling dashboard start
 qling memory status|search|sources|practices|graph|show|reindex
 qling mcp
 qling discovery sync
+qling desktop
 ```
 
 部分中文别名：
@@ -457,25 +455,47 @@ desktop/                 Electron + React 原生桌面工作台（Codex 双侧�
 src/
   agent-loop.ts          SDK 兼容入口与 Agent 生命周期
   agent/                 主循环、工具编排、压缩与子任务
-  cli/                   CLI 契约、setup、headless JSON
-  commands/              slash 命令
-  computer-use/          桌面视觉自动化引擎 v3（batch 宏、非抢焦恢复与实时画布事件流）
-  desktop/               桌面端桥接服务、文档预览服务与 Computer Use 服务
+  agents/                子代理与团队协作
+  auth/                  账号连接、托管凭据与加密存储
+  channels/              console / Telegram / Slack 通道
+  cli/                   CLI 契约、setup、headless JSON、启动参数解析
+  commands/              slash 命令注册表（189 条）
+  computer-use/          桌面视觉自动化引擎（batch 宏、非抢焦恢复与实时画布事件流）
+  dashboard/             本地 Mission Control 后端
+  dashboard-web/         Dashboard 前端
+  desktop/               桌面端桥接服务、文档预览服务、审批代理与 Computer Use 服务
   documents/             文档解析、OOXML/PDF 结构完整性校验与渲染支持
+  eval/                  评测运行器与判分逻辑
   execution/             事件、失败分类、恢复与 RunOutcome
+  git/                   Git 集成
   guard/                 权限、过滤、速率限制与审计
+  harness/               工具能力探测与 harness 运行时
+  hooks/                 生命周期 Hooks
+  i18n/                  多语言文案
+  lsp/                   LSP 客户端
   mcp/                   MCP registry、transport 与 tool catalog
   memory/                WAL、投影、向量索引与知识整合
+  metrics/               本地指标采集与落盘
   mission/               后台使命状态机
+  onboarding/            首次运行引导
   persistence/           原子 JSON 持久化
   pipeline/              Prompt、Hooks 与验证管线
+  plan/                  计划模式与任务分解
+  plugins/               签名清单插件与动态发现
   providers/             Provider gateway、错误分类与 streaming
+  repo-index/            仓库索引
+  runtime/               运行时根目录、项目画像与路径解析
   session/               session、goal、task 与 scheduler
+  skills/                Skill 发现、管理与安全扫描
   tools/                 内置工具与实验性 anchored edit
   tui/                   终端状态、输入、布局与渲染
+  utils/                 通用工具
 tests/
-  unit/                  单元和契约测试
+  unit/                  单元和契约测试（2100+ 用例）
   smoke/                 CLI、打包与进程级冒烟测试
+desktop/src/             桌面端渲染器（React）
+scripts/                 构建、评测、打包与一致性校验脚本
+docs/                    安装、SDK、Skills、Computer Use 等文档
 docs/superpowers/        设计规格、实施计划与评审记录
 ```
 
@@ -483,40 +503,56 @@ docs/superpowers/        设计规格、实施计划与评审记录
 
 ```bash
 npm install
-npm run build
-npm test
-npm run test:smoke
-npm run desktop:build
-npm run desktop:test
-npm run ci:check
+npm run build          # clean + tsc + dashboard:build
+npm test               # 全量单元测试
+npm run test:smoke     # 进程级冒烟
+npm run desktop:build  # 后端 + 桌面端渲染器
+npm run desktop:test   # 桌面端单元测试
+npm run ci:check       # 完整门禁
 ```
 
-关键本地评测：
+`ci:check` 依次执行：Dashboard 测试 → 构建 → 入口一致性（命令注册表与 help 对齐）→ 单元测试 → 冒烟测试 → 核心评测（eval-smoke / tasks / anchored-edit / harness / context / memory / long-run / multi-agent）→ 打包清单校验 → 依赖分层校验（`--strict`）。
+
+关键单项评测：
 
 ```bash
 npm run eval:smoke
 npm run eval:recovery
 npm run eval:tasks
 npm run eval:anchored
+npm run eval:llm            # 需要真实 Provider
+npm run eval:agent-repo     # 需要真实 Provider
 npm run validate:packaging
 npm run dep:layers -- --strict
+npm run entry:check
 ```
 
-`ci:check` 覆盖 build、unit、smoke、核心 eval、打包清单和依赖分层。涉及恢复、打包或实验编辑时，仍应单独运行对应评测并执行 `git diff --check`。
+涉及恢复、打包或实验编辑时，仍应单独运行对应评测并执行 `git diff --check`。测试套件使用 `--test-force-exit`：所有用例完成后进程会主动退出，避免 runner 挂起占满 CI 超时。
 
 ## 分发状态
 
-以下状态核验于 **2026-11-05**，此后以各渠道页面为准：
+以下状态核验于 **2026-12-01**，此后以各渠道页面为准：
 
-| 渠道 | 已核验状态 |
-|---|---|
-| 源码 / GitHub Release | `v1.4.1`，Windows 便携 ZIP 已发布 |
-| **WinGet** | **[PR #402294](https://github.com/microsoft/winget-pkgs/pull/402294) 已合并**；包 ID `Zzy-min.qling`，manifest `1.3.1` 在 [winget-pkgs](https://github.com/microsoft/winget-pkgs/tree/master/manifests/z/Zzy-min/qling/1.3.1)；[1.4.1 更新待审核](https://github.com/microsoft/winget-pkgs/pull/471445) |
-| npm `@qlingzzy/qling` | **`1.4.1` 已发布**（`npm view @qlingzzy/qling version`） |
-| 公共 `Zzy-min/scoop-qling` bucket | **`1.4.1`**（便携 ZIP + hash 与 GitHub Release 对齐） |
-| Scoop Extras | PR #18307 已关闭且未合并；官方目录尚未收录 |
+| 渠道 | 已核验状态 | 核验方式 |
+|---|---|---|
+| 源码（`main`） | **`1.5.0`** | `node dist/index.js --version` |
+| GitHub Release | **`v1.4.1`**（最新 Release） | releases atom feed |
+| npm `@qlingzzy/qling` | **`1.4.1`**（`latest`） | `npm view @qlingzzy/qling dist-tags` |
+| WinGet | 官方源已收录 **`1.3.1`** 与 **`1.4.1`**；[PR #402294](https://github.com/microsoft/winget-pkgs/pull/402294)（1.3.1）与 [PR #471445](https://github.com/microsoft/winget-pkgs/pull/471445)（1.4.1）均已合并 | upstream manifest 目录 |
+| 公共 `Zzy-min/scoop-qling` bucket | **`1.4.1`**（便携 ZIP + hash 与 GitHub Release 对齐） | bucket `qling.json` |
+| Scoop Extras | 未收录（PR #18307 属于无关包） | — |
 
-不要从源码版本推断 npm 或 Scoop 公共 bucket 已同步。安装与校验命令见 [安装指南](docs/install.md)。
+**1.5.0 尚未发布到任何渠道。** 本机 `main` 是 1.5.0 源码，其 GitHub Release / npm / Scoop / WinGet 发布流程均未执行，也没有对应的发布记录。发布前请按 `docs/release-1.4.1.md` 的既有流程逐项核验，不要从源码版本推断渠道已同步。
+
+安装与校验命令见 [安装指南](docs/install.md)。
+
+## 已知问题
+
+本次全量核对确认并已处理的问题：
+
+- `qling --help` 的“全局参数”清单原先缺少 `--provider` / `--model` / `--endpoint` / `--api-key`，而这四个参数在 `src/cli/startup-contract.ts` 中确实会被解析并生效。现已补入帮助文本。
+- 早期 README 列出的 `/queue` 并不在命令注册表中，已从本文移除；后台任务请用 `/tasks`、`/agents` 或 `/mission`。
+- 桌面端 npm 包不含 `desktop/` 运行时目录，`qling desktop` 从安装包执行会给出明确指引而不是静默失败。
 
 ## 当前边界
 
@@ -524,6 +560,8 @@ npm run dep:layers -- --strict
 - token streaming、browser act、LSP、anchored edit、动态发现和 JSON lifecycle Hooks 中的部分能力仍是显式 opt-in。
 - Dashboard 与 Daemon 面向本机控制面；远程暴露需要额外安全配置，不建议直接公开到互联网。
 - `browser_fetch` 需要单独安装 Playwright Chromium。
+- Computer Use 依赖外部 `cua-driver`，默认关闭。
+- 桌面端接管（takeover）只能取消本地等待；远程驱动是否真正停止输入无法由本地确认，界面会如实标注未知状态。
 - GitHub Release、WinGet、npm 与 Scoop 可能处于不同版本节奏，请以各分发渠道显示的版本为准。
 
 ## 长任务的轮次与工具计数
@@ -552,6 +590,8 @@ SDK 直接创建 Agent 和子代理仍默认使用固定 `maxIterations` 预算�
 - [Computer Use（实验，默认关闭）](docs/computer-use.md)
 - [OTEL 元数据边界](docs/otel.md)
 - [架构分层](docs/architecture-layers.md)
+- [1.5.0 源码状态与发布待办](docs/release-1.5.0.md)
+- [1.4.1 发布记录](docs/release-1.4.1.md)
 - [版本记录](CHANGELOG.md)
 
 ## 设计原则

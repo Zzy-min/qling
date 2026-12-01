@@ -771,6 +771,10 @@ TUI 环境变量:
   --inspect-prompt                    # 落盘 prompt 调试信息
   --inspect-request                   # 落盘 request 调试信息
   --json                              # 仅 run：输出 NDJSON 执行事件和终态结果
+  --provider <name>                   # 覆盖 LLM 提供商（优先级高于配置文件与环境变量）
+  --model <name>                      # 覆盖模型名
+  --endpoint <url>                    # 覆盖 LLM endpoint
+  --api-key <key>                     # 覆盖 API key（不落盘；优先使用环境变量或 setup）
   --version, -V                       # 打印版本并退出
   --log-format <text|json>            # 日志格式
   --log-level <debug|info|warn|error> # 日志级别

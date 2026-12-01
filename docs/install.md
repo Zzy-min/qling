@@ -1,25 +1,25 @@
 # 轻灵 Qling 安装指南
 
-<!-- release-1.4.1-status -->
-当前版本 / Current version: **1.4.1**。GitHub、npm、公共 Scoop 已同步；[WinGet 更新](https://github.com/microsoft/winget-pkgs/pull/471445)以官方 PR 审核状态为准。
+<!-- release-1.5.0-status -->
+当前版本 / Current version：源码 **1.5.0**，已发布安装包 **1.4.1**。GitHub、npm、公共 Scoop 与 WinGet 均已同步到 1.4.1；1.5.0 尚未发布到任何渠道。
 
 
 面向本机开发者与 Windows 用户。产品定位见 [README.md](../README.md)，英文说明见 [README.en.md](../README.en.md)。
 
 ## 先选择渠道
 
-以下状态核验于 **2026-11-05**；此后应以链接页面显示的版本为准。
+以下状态核验于 **2026-12-01**；此后应以链接页面显示的版本为准。
 
 | 渠道 | 已核验版本/状态 | 建议 |
 |---|---|---|
 | [GitHub Release](https://github.com/Zzy-min/qling/releases/latest) | `v1.4.1`，已发布 Windows 便携 ZIP | 无需系统 Node 的最短路径之一 |
-| **[WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/z/Zzy-min/qling)** | **`Zzy-min.qling` `1.3.1` 已进官方源**（[PR #402294](https://github.com/microsoft/winget-pkgs/pull/402294) 已合并） | Windows 推荐：`winget install --id Zzy-min.qling -e`；[1.4.1 更新待审核](https://github.com/microsoft/winget-pkgs/pull/471445) |
-| 源码 | `main` / `1.4.1` | 开发、贡献或需要完整测试工具链 |
-| [npm](https://www.npmjs.com/package/@qlingzzy/qling) | **`1.4.1` 已发布** | 跨平台全局安装 |
+| **[WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/z/Zzy-min/qling)** | **`Zzy-min.qling` 官方源已收录 `1.3.1` 与 `1.4.1`**（[PR #402294](https://github.com/microsoft/winget-pkgs/pull/402294)、[PR #471445](https://github.com/microsoft/winget-pkgs/pull/471445) 均已合并） | Windows 推荐：`winget install --id Zzy-min.qling -e`，默认取较新的 1.4.1 |
+| 源码 | `main` / `1.5.0` | 开发、贡献或需要完整测试工具链 |
+| [npm](https://www.npmjs.com/package/@qlingzzy/qling) | **`1.4.1` 已发布**（`latest=1.4.1`） | 跨平台全局安装 |
 | [公共 Scoop bucket](https://github.com/Zzy-min/scoop-qling) | **`1.4.1`** | Windows：`scoop bucket add qling https://github.com/Zzy-min/scoop-qling && scoop install qling` |
-| [Scoop Extras PR #18307](https://github.com/ScoopInstaller/Extras/pull/18307) | 已关闭、未合并 | 尚未进入官方 Extras |
+| [Scoop Extras](https://github.com/ScoopInstaller/Extras) | 未收录（PR #18307 属于无关包） | 尚未进入官方 Extras |
 
-GitHub Release、WinGet、npm 与 Scoop 是独立发布面，不应假定它们版本相同。
+GitHub Release、WinGet、npm 与 Scoop 是独立发布面，不应假定它们版本相同。**1.5.0 只在源码中可用**，其发布流程尚未执行。
 
 ## 环境要求
 

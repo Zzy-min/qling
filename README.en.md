@@ -1,8 +1,7 @@
 # Qling (轻灵)
 
 <!-- release-1.5.0-status -->
-Source version: **1.5.0**. Published installer manifests remain at **1.4.1**; source updates do not establish a new npm, GitHub Release, or Scoop publication.
-
+Source version: **1.5.0**. Published installer manifests remain at **1.4.1**; a source bump does not by itself create an npm, GitHub Release, Scoop, or WinGet publication. Actual per-channel state is in [Distribution status](#distribution-status).
 
 [![Node](https://img.shields.io/badge/Node-%E2%89%A522-339933?logo=node.js&logoColor=white)](#install)
 [![GitHub Release](https://img.shields.io/github/v/release/Zzy-min/qling?label=release)](https://github.com/Zzy-min/qling/releases/latest)
@@ -21,6 +20,8 @@ Qling brings chat, tool execution, permissions, memory, recovery, background wor
 
 ## Why Qling
 
+Most agent CLIs solve “let the model call tools.” Qling focuses on what happens after the tool call: where state lives, whether failure is reported honestly, what happens when the terminal disconnects, whether cost data is complete, and whether you can inspect a reviewable evidence chain.
+
 | Principle | What Qling does | Inspect it with |
 |---|---|---|
 | **Local-first, with an explicit network boundary** | Sessions, checkpoints, memory, missions, traces, and diagnostics default to `~/.qling/`; remote Provider boundaries remain visible. | `qling privacy`, `qling storage`, `qling doctor` |
@@ -31,9 +32,9 @@ Qling brings chat, tool execution, permissions, memory, recovery, background wor
 | **Explainable safety** | Permission rules, guards, write sandboxing, secret redaction, and daemon authentication are visible controls. | `/permissions explain`, `/config`, `/hooks` |
 | **Controlled extensibility** | Local Markdown skills, MCP, lifecycle Hooks, signed-manifest plugins, ACP, and a Node SDK. | `/skill`, `qling mcp`, `qling acp` |
 | **Credential-aware model routing** | Inspired by Codex Router with readiness badges, grouped folding, real-time alias search, and safe cross-provider switching across modern LLMs. | `/model`, `/model list`, `qling models` |
-| **Qling Desktop Workbench** | Electron + React desktop app featuring Codex-style dual sidebars (project-grouped threads on the left, collapsible Diff Review accordion & timeline on the right), an in-app sidebar Document Viewer, and an embedded multi-tab Browser (`Ctrl+Shift+B`). | `npm run desktop`, `qling desktop` |
-| **Computer Use v3 & Live Preview** | Inline `auto_capture`, multi-step `batch` macros, non-stealing `restore_window`, and a Doubao-style live Mini PiP + canvas with virtual AI cursor and click ripples that never hijack foreground mouse control. | Desktop Mini PiP / Computer Use canvas |
-| **Result Judgment v3 & Efficiency Guard v2** | Domain-aware progress & completion gates (`coding`, `computer_use`, `research`, `document`) with OOXML/PDF/image structural verification and persisted `agent`/`plan`/`auto`/`turbo` modes. | Continuous loop, Desktop mode selector |
+| **Qling Desktop Workbench** | Electron + React desktop app featuring Codex-style dual sidebars (project-grouped threads on the left, collapsible Diff Review accordion and timeline on the right), an in-app document reader, and an embedded multi-tab browser (`Ctrl+Shift+B`). | `npm run desktop`, `qling desktop` |
+| **Computer Use v3 and live preview** | Inline `auto_capture`, multi-step `batch` macros, non-stealing `restore_window`, and a live Mini PiP plus canvas with a virtual AI cursor and click ripples that never hijack foreground mouse control. | Desktop Mini PiP / Computer Use canvas |
+| **Result Judgment v3 and Efficiency Guard v2** | Domain-aware progress and completion gates (`coding`, `computer_use`, `research`, `document`) with OOXML/PDF/image structural verification, plus persisted `agent`/`plan`/`auto`/`turbo` modes. | Continuous loop, Desktop mode selector |
 
 ## Runtime shape
 
@@ -49,92 +50,140 @@ flowchart LR
     G --> H["Dashboard / resume / recap"]
 ```
 
-The same runtime serves the interactive TUI, versioned NDJSON, editor ACP, and background Missions. Provider, MCP registry, Memory, and the tool dispatcher are scoped to each Agent; critical JSON state uses serialized atomic writes and backup recovery.
+One kernel serves the interactive TUI, scripted NDJSON, editor ACP, and background Missions. Provider, MCP registry, memory, and the tool dispatcher are bound to the active agent so concurrent agents cannot cross wires; critical JSON state uses atomic writes with backup recovery.
 
 ## Install
 
+The four entry points differ only in packaging; the runtime kernel is identical.
+
 ### Windows portable release
 
-Download `qling-win-x64.zip` from [GitHub Releases](https://github.com/Zzy-min/qling/releases/latest), extract it, then run:
-
-```powershell
-.\qling-win-x64\qling.exe --version
-.\qling-win-x64\qling.exe doctor
-.\qling-win-x64\qling.exe setup
-```
-
-The archive embeds Node.js. It does not require a system Node installation.
+Download `qling-win-x64.zip` from [GitHub Releases](https://github.com/Zzy-min/qling/releases/latest) and run `qling.exe`. Bundled Node v22.23.3 — no system Node required.
 
 ### WinGet (Windows)
 
-`Zzy-min.qling` is in the [official WinGet repository](https://github.com/microsoft/winget-pkgs/tree/master/manifests/z/Zzy-min/qling) (manifest `1.3.1`; [PR #402294](https://github.com/microsoft/winget-pkgs/pull/402294) merged):
-
 ```powershell
-winget source update
-winget search Zzy-min.qling
 winget install --id Zzy-min.qling -e
-qling --version
-qling doctor
-qling setup
 ```
 
-If your local source is stale, run `winget source update` again, or use the portable ZIP above. A missing API key returns `QLING_API_KEY_MISSING` instead of a JavaScript stack trace.
+The official source currently carries `1.3.1` and `1.4.1` manifests; `winget install` resolves the newer of the two.
 
 ### npm
 
 ```bash
-npm install -g @qlingzzy/qling --registry https://registry.npmjs.org/
+npm install -g @qlingzzy/qling
 qling --version
-qling bootstrap
 ```
 
-GitHub Releases, WinGet, and npm may publish on different schedules. Check the [release page](https://github.com/Zzy-min/qling/releases/latest), `winget show Zzy-min.qling`, and `npm view @qlingzzy/qling version` when an exact version matters.
+npm `latest` is currently **1.4.1**. To run the 1.5.0 capabilities, use the source path below.
 
 ### Source
-
-Requires Node.js 22+ and npm 9+:
 
 ```bash
 git clone https://github.com/Zzy-min/qling.git
 cd qling
-npm run bootstrap
-npm link
+npm install
+npm run build
+node dist/index.js --version   # prints qling/1.5.0
 ```
 
-Optional browser support:
-
-```bash
-npm run bootstrap -- --with-browser
-```
-
-`bootstrap` checks the local environment, installs dependencies, builds Qling, initializes its state directory, and points to `doctor` / `setup`. It does not silently enable the Dashboard, semantic memory, or dynamic discovery.
+`npm run build` cleans `dist/`, compiles TypeScript, then builds the Dashboard. The desktop app additionally needs `npm run desktop:build` (which builds the backend first).
 
 ## Configure a model
+
+Fastest path:
 
 ```bash
 qling setup
 ```
 
-Run `qling` in an interactive terminal: a missing connection opens an account-first wizard (ChatGPT, Grok, API key, or local model). Saving continues into chat in the same process. `qling setup` reopens it. Keys use hidden input. Qling-owned API keys and ChatGPT credentials are stored under the configured state directory's `auth/`: Windows uses current-user DPAPI; macOS/Linux use a private directory and 0600 files, not an OS keychain. Grok credentials remain in the official CLI store; Qling saves only a connection reference. Existing `.env` and advanced settings are preserved.
+Running `qling` with no configured connection opens an interactive picker for a ChatGPT account, a Grok account, an API key, or a local model. The choice applies in the same process; `qling setup` reconfigures later. API keys are entered with hidden input. Non-secret connection profiles and credential references live under `auth/` in the state directory. Qling-stored API keys and ChatGPT credentials are encrypted with the current user's DPAPI on Windows and protected by a private directory plus `0600` file permissions on macOS/Linux — this is not OS keychain encryption. Grok credentials are owned and stored by the official CLI; Qling keeps only a connection reference. Existing `.env` files and advanced settings are never replaced.
 
-Use `qling login [chatgpt|grok]` or `/login` to authorize again. Grok account mode requires the user-installed [official CLI](https://x.ai/cli); Qling does not install it. `qling logout [provider]` or `/logout` signs out Qling only, leaving the official Grok session intact. Detached account metadata remains selected to prevent automatic API billing fallback after restart. `qling auth status` or `/authstatus` checks local readiness without refresh or inference. Model catalogs can fail; manual models and inference remain explicitly unverified. Account mode never falls back to API billing.
+`qling login [chatgpt|grok]` / `/login` reauthorizes. `qling logout [provider]` / `/logout` disconnects Qling without ending the global Grok CLI session, and keeps the signed-out account metadata so a restart cannot silently fall back to API billing. Grok accounts require the [official Grok Build CLI](https://x.ai/cli); Qling does not install it. `qling auth status` / `/authstatus` only inspects local state — it never refreshes or sends a model request. If the account catalog fails you can type a model manually and mark it unverified; a successful login does not prove subscription entitlement or working inference.
 
-The default Goal Evaluator follows the current connection, including switches and logout; a dedicated evaluator service requires its own key. In account mode, memory dreams and session graph summaries use local fallbacks. Embeddings require independent `QLING_MEMORY_SEMANTIC_ENDPOINT` and `QLING_MEMORY_SEMANTIC_API_KEY` settings; vision requires an independent `QLING_VISION_PROVIDER` and `QLING_VISION_API_KEY`. These helpers never send an account reference as a bearer token or reuse retired API credentials.
+The default Goal Evaluator follows the active connection, and switching or logging out takes effect immediately. A standalone evaluator service needs its own key. In account mode, dream consolidation and session-graph summaries degrade locally; semantic vectors require separate `QLING_MEMORY_SEMANTIC_ENDPOINT` and `QLING_MEMORY_SEMANTIC_API_KEY`, and vision requires separate `QLING_VISION_PROVIDER` and `QLING_VISION_API_KEY`. These auxiliary paths never reuse a previous connection's key or send an account reference as a token.
 
-Pipes, non-TTY input, and `run --json` never prompt; missing credentials return `LLM_CONNECTION_REQUIRED` with setup guidance. Existing provider-specific environment variables remain supported and take precedence over stored API keys. Optional manual environment configuration:
+No TTY, piped input, and `run --json` never open a wizard; a missing connection returns `LLM_CONNECTION_REQUIRED` with `qling setup` guidance. Existing environment variables still work, and provider-specific variables take precedence over a stored profile key. Account mode never falls back to API billing. You can also set variables manually:
 
 ```powershell
 [Environment]::SetEnvironmentVariable('QLING_LLM_API_KEY', '<your-key>', 'User')
 ```
 
-For manual environment changes, open a new terminal. The wizard itself requires no restart. Sending a task below invokes the selected model:
+### Configuration precedence
+
+With no new connection profile selected, low to high:
+
+1. Built-in defaults
+2. Workspace `qling.config.{yaml,yml,json}` or `--config <path>`
+3. `QLING_LLM_*` environment variables
+4. CLI `--provider` / `--model` / `--endpoint` / `--api-key`
+5. In-process `/model` session switch (never written back to the config file)
+
+If only `--provider` or `QLING_LLM_PROVIDER` is given and endpoint/model are still defaults, that provider's presets fill in the endpoint and model. `QLING_LLM_API_KEY` belongs to the provider active at startup and is never reused as the new provider's key after a switch.
+
+Provider-specific variables:
+
+| Provider | Variable | Notes |
+| --- | --- | --- |
+| deepseek | `DEEPSEEK_API_KEY` | DeepSeek official series |
+| dashscope | `DASHSCOPE_API_KEY` | Alibaba Cloud Bailian (Qwen, Qwen-Coder) |
+| zhipu | `ZHIPU_API_KEY` | Zhipu GLM series |
+| moonshot (kimi) | `MOONSHOT_API_KEY` | Moonshot Kimi series |
+| minimax | `MINIMAX_API_KEY` | MiniMax series |
+| mimo | `MIMO_API_KEY` | Xiaomi MiMo series |
+| siliconflow | `SILICONFLOW_API_KEY` | SiliconFlow hosted compute |
+| mistral | `MISTRAL_API_KEY` | Mistral AI / Vibe Code keys |
+| openai | `OPENAI_API_KEY` | OpenAI official series |
+| anthropic | `ANTHROPIC_API_KEY` | Anthropic Claude series |
+| gemini | `GEMINI_API_KEY` | Google Gemini series |
+| xai | `XAI_API_KEY` | xAI API (Grok) |
+| openrouter | `OPENROUTER_API_KEY` | OpenRouter aggregation |
+| ollama | *(no key)* | Local offline models (defaults to `http://localhost:11434/v1`) |
+| chatgpt / grok-account | *(CLI/OAuth session)* | Official account auth (Grok sessions get client version headers to avoid HTTP 426) |
+
+Concrete model names come from the runtime output of `qling models` and `/model list`; this document does not freeze a model catalog.
+
+### Interactive model picker and routing (`/model`)
+
+Qling ships a multi-level, credential-aware model picker modeled on Codex Router:
+
+- **Readiness badges**:
+  - `★ active` — the model and provider active in this session;
+  - `✓ ready` — the matching API key is present, so switching is immediate;
+  - `⚡ keyless` — local models (Ollama) or unauthenticated endpoints;
+  - `🔒 account` — ChatGPT / Grok sessions managed by the official CLI;
+  - `○ needs key` — no key yet; the picker names the exact missing variable (for example `MOONSHOT_API_KEY`).
+- **Grouped sections**: domestic providers, international flagships, local engines, and account connections, each labeled with its model count.
+- **Live filtering and aliases**: typing inside `/model` filters in place; built-in vendor aliases (`ds`, `qwen`, `kimi`, `claude`, `gpt`, `glm`, `grok`, …) jump straight to the vendor.
+- **Context awareness and isolation**:
+  - Shows each model's context window (for example `1M ctx · 131k out`);
+  - Enforces single-provider key isolation: `/model use <preset>` refuses to switch to a vendor whose key is absent, so a previous key is never sent to a new endpoint;
+  - Lists only the current vendor's presets by default; `qling models --all` or `/model list --all` expands to every preset, still without calling other vendors or reading their keys.
+
+Common subcommands:
+
+```text
+/model                  # open the interactive picker in the TUI (prints grouped lists otherwise)
+/model list [--all]     # list models with credential readiness (--current limits to this vendor)
+/model list --remote    # live-probe the current vendor's /models endpoint
+/model status           # active model, vendor, context window, and suggestions
+/model use <preset>     # switch provider base (for example /model use qwen)
+/model <model_name>     # switch model within the current provider
+/model help             # full model help
+```
+
+Then, in a fresh terminal:
 
 ```bash
 qling doctor
-qling run "analyze this repository and identify three high-impact issues"
+qling run "Analyze this repository and list the three most worthwhile fixes"
 ```
 
-Qling supports OpenAI-compatible endpoints. After starting Ollama, choose the local preset with `/model use ollama`.
+Qling supports OpenAI-compatible providers, and can run local models once Ollama is installed and running:
+
+```text
+/model use ollama
+```
 
 ## 60-second path
 
@@ -148,120 +197,187 @@ Inside the TUI:
 ```text
 /help
 /plan on
-Analyze this repository. Plan first, then run checks.
+Analyze this repository: propose a plan first, then run the checks
 /trace
 /usage
 ```
 
-This demonstrates local diagnostics, visible slash commands, a tool timeline, structured failure/recovery context, and usage completeness. For a background task:
+What you get:
 
-```bash
-qling daemon start
-qling mission start "review this repository and prepare a report"
-qling dashboard start
-```
+1. `doctor` reads only local state and loopback services, and never calls a model.
+2. `/` opens a visible command panel; commands are not hidden behind prompts.
+3. Tool execution forms a timeline instead of a single “done” sentence.
+4. Controlled failures move into recovery or a paused state with the failure context preserved.
+5. `qling mission start` hands long work to the local daemon so it survives closing the terminal.
 
-See [docs/demo.md](docs/demo.md) for the recording checklist.
+A full recording script is in [docs/demo.md](docs/demo.md).
 
 ## Truthful execution semantics
 
+Qling distinguishes five run outcomes:
+
 | Outcome | Meaning | Headless exit code |
 |---|---|---:|
-| `succeeded` | The task completed with final text | `0` |
-| `paused` | Failure context was preserved for recovery or a human decision | `2` |
-| `exhausted` | The iteration limit was reached before completion | `2` |
-| `failed` | The run ended with a structured failure | `1` |
-| `canceled` | The user or host canceled the run | `130` |
+| `succeeded` | Task completed with a final answer | `0` |
+| `paused` | The workflow kept failure context and waits for recovery or a decision | `2` |
+| `exhausted` | The iteration budget ran out with work unfinished | `2` |
+| `failed` | Structured terminal failure | `1` |
+| `canceled` | Canceled by the user or the host runtime | `130` |
 
-Use versioned NDJSON in scripts and CI:
+Scripts and CI can read versioned NDJSON:
 
 ```bash
-qling run "inspect the project" --json
+qling run "Inspect the project and report a conclusion" --json
 ```
 
-The stream includes `schemaVersion: 1`, execution events, the final `outcome`, and usage. When Provider usage, model pricing, or subagent usage is incomplete, Qling marks `costIsPartial` / `usageIsIncomplete` instead of displaying an estimate as an exact bill.
+Output carries `schemaVersion: 1`, execution events, the final `outcome`, and usage. When provider usage, pricing, or subagent usage is incomplete, Qling marks `costIsPartial` / `usageIsIncomplete` instead of presenting an estimate as an exact bill.
 
-## TUI and recovery
-
-Press `/` to open command candidates. Type a prefix and press `Tab` to complete without executing it. Common controls:
+Recovery entry points:
 
 ```text
 /checkpoint before-refactor
 /sessions
 /resume latest
 /recover status
-/trace
-/verify
-/privacy
-/permissions explain bash
-/skill list
-/memory status
+/rewind
 ```
 
-`Shift+Tab` cycles normal → plan → auto(Always-approve) while preserving the current draft. Run `qling shortcuts` or `/shortcuts` for the current complete key map.
+```bash
+qling --continue
+qling --resume <session-id>
+qling workflow resume <workflow-id>
+```
 
-Experimental token streaming is off by default and only affects interactive chat when enabled:
+A repeating action produces a single `loop_detected` stop signal; a failed compaction keeps the original history and emits `compaction_failed` instead of retrying forever.
+
+## TUI and recovery
+
+`qling` enters the TUI by default. `/` opens command candidates, a prefix filters them, and `Tab` completes without executing. The status line shows model, session, branch, permission mode, goal, background tasks, and usage.
+
+Common slash commands (a selection from 189 registered commands):
+
+| Area | Commands |
+|---|---|
+| Sessions | `/checkpoint`, `/sessions`, `/resume`, `/rewind`, `/fork`, `/export`, `/exports` |
+| Execution | `/plan`, `/goal`, `/verify`, `/recover`, `/trace`, `/diff`, `/loop`, `/refine` |
+| Context | `/context`, `/usage`, `/compact`, `/repomap`, `/clear` |
+| Local knowledge | `/skill`, `/memory`, `/dream`, `/distill`, `/knowledge` |
+| Safety and diagnostics | `/privacy`, `/permissions`, `/doctor`, `/config`, `/mcp`, `/hooks`, `/sandbox`, `/trust` |
+| Background work | `/mission`, `/agents`, `/tasks`, `/dashboard`, `/mode` |
+| Models and accounts | `/model`, `/login`, `/logout`, `/auth` |
+
+The complete list is defined by `/help` in the TUI or `qling help`; the registry is checked in CI by `scripts/entry-consistency.mjs`.
+
+<details>
+<summary>Keyboard shortcuts (kept in sync with the code)</summary>
+
+| Key | Behavior |
+|---|---|
+| `Enter` | Send the current input. |
+| `Tab` | With empty input and turns present, enter managed scrollback; with no turns, open `/agents`; complete a slash prefix; otherwise keep the draft and hint. |
+| `Shift+Tab` | Cycle normal → plan → auto(always-approve) → normal, keeping the draft. |
+| `Ctrl+N` | Insert a newline and keep editing a multiline prompt. |
+| `Ctrl+R` | Search this session's input history; a miss keeps the draft. |
+| `Ctrl+A / Ctrl+E` | Move to the start / end of input. |
+| `Ctrl+U / Ctrl+K` | Delete input before / after the cursor. |
+| `Ctrl+L` | Clear the terminal view and redraw the input bar without losing the draft. |
+| `Ctrl+C` | Clear non-empty input; with empty input, a second `Ctrl+C` confirms exit. |
+| `Ctrl+Z` | Restore the local draft cleared by the last `Ctrl+C`. |
+| `Ctrl+D` | Exit on empty input; keep the draft and hint otherwise. |
+| `Esc` | Close overlays, restore focus and draft; never submits. |
+| `↑ / ↓` | Navigate overlays; in the input area, walk history and restore unsent drafts. |
+| `Ctrl+O` | Toggle expand/collapse for subsequent long tool output. |
+| `Ctrl+\` | Open/close the session switcher. |
+| `PgUp / PgDn` | Page within the current turn of managed scrollback. |
+
+The full list is authoritative via `qling shortcuts` or `/shortcuts`.
+
+</details>
+
+Experimental token streaming is off by default. Enable it for the interactive TUI only:
 
 ```yaml
 experimental:
   streaming_chat: true
 ```
 
-Headless, Mission, and ACP keep complete responses by default. Unsupported streaming falls back once without duplicating the request.
+You can also set `QLING_EXPERIMENTAL_STREAMING_CHAT=true`. Headless, Mission, and ACP continue to use full responses; providers without streaming support fall back once without duplicating the request.
 
 ## Qling Desktop Workbench
 
 ```bash
-npm run desktop:build   # Build backend and desktop renderer
-npm run desktop         # Launch Qling Desktop (equivalent to qling desktop)
-npm run desktop:test    # Run desktop unit tests
+npm run desktop:build   # build backend and desktop renderer
+npm run desktop         # launch Qling Desktop (same as qling desktop)
+npm run desktop:test    # desktop unit tests (currently 13 files / 45 cases)
+npm run desktop:smoke   # Electron smoke launch
 ```
 
-- **Codex-style Dual Sidebars**: Left sidebar groups threads by project folder with collapse/expand, pinning, on-demand search/filtering, and pinned footer settings; right sidebar adds pill navigation, a collapsible Diff Review accordion with dual-column line numbers, a vertical timeline rail, and a visual context bar.
-- **In-App Sidebar Document Viewer**: Preview Markdown, PDF (page-by-page rendering), DOCX, PPTX, XLSX, CSV, JSON, images, and source code natively inside the sidebar, with one-click open from generated chat artifacts.
-- **Sidebar Embedded Browser & Web Search**: Press `Ctrl+Shift+B` to open an isolated multi-tab `<webview>` browser with direct web search, navigation controls, and one-click citation into the active conversation.
-- **Doubao-style Computer Use Live Visualization**: Runs background GUI actions (`auto_capture`, multi-step `batch` macros, non-focus-stealing `restore_window`) while streaming a live Mini PiP and full canvas with virtual AI cursor, click ripples, and drag trails without interfering with foreground mouse input.
-- **Persisted Modes & Turbo Mode**: Remembers `agent`, `plan`, `auto`, and `turbo` modes across restarts.
+- **Codex-style dual sidebars**: the left rail groups threads by project directory with pinning, on-demand search, multi-dimension filters, and a fixed settings entry at the bottom; the right side provides a capsule nav bar, a collapsible code-change Diff Review accordion with dual-column line numbers, a vertical rail timeline, and a visual context-usage bar.
+- **Built-in document reader**: preview Markdown, PDF (page-rendered), DOCX, PPTX, XLSX, CSV, JSON, images, and code in-app, and open files produced by the conversation in the sidebar with one click. Large files are read as a bounded prefix and marked as truncated rather than loaded whole into memory.
+- **Built-in browser and web search**: `Ctrl+Shift+B` opens an isolated multi-tab `<webview>` browser with keyword search, back/forward/reload, and one-click quoting of the current page summary into the conversation context.
+- **Computer Use live preview**: when GUI actions run in the background (inline captures, multi-step `batch` macros, non-stealing window restore), a collapsible Mini PiP and full canvas replay the virtual cursor, click ripples, and drag paths without taking focus from the foreground mouse.
+- **Persisted modes and Turbo**: `agent` / `plan` / `auto` / `turbo` modes persist across restarts.
+
+> `npm run desktop` is equivalent to `qling desktop`, but the npm package and the portable ZIP do not ship the `desktop/` runtime directory. Running `qling desktop` from an installed package reports that clearly and points at the desktop release or `npm run desktop:build` instead of failing silently.
 
 ## Missions and local Dashboard
 
 ```bash
 qling daemon start
-qling mission start "complete the repository review"
+qling mission start "Review the repository and produce a report"
 qling mission list
 qling mission attach <id>
 qling dashboard start
 ```
 
-Missions support pause, resume, cancel, retry, and read-only attach. A paused Mission saves the session, message context, and `runId` so the daemon can continue from persisted run state.
+Missions support `start`, `list`, `show`, `logs`, `attach`, `pause`, `resume`, `cancel`, and `retry`, with `stop` / `terminate` / `respawn` as intuitive aliases. A paused mission persists the session, message context, and `runId`; the daemon can resume from the saved run state after a restart.
 
-The daemon listens on `127.0.0.1` by default and creates a local bearer token. Non-loopback binding requires explicit remote permission and authentication cannot be disabled remotely.
+The daemon listens on `127.0.0.1` only and generates a local bearer token. Any non-loopback listener must both explicitly allow remote binding and keep authentication enabled.
 
 ## Skills, MCP, and integrations
 
-Skills are loaded progressively from workspace, user, and bundled directories. Reference examples such as `repo-triage`, `fix-failing-test`, `add-function`, and `pr-summary` live under `skills/examples/`; copy one into a workspace or user skill directory before using it.
+### Local skills
+
+Markdown skills can live in built-in, user, or workspace directories and are discovered and invoked with:
 
 ```text
 /skill list
 /skill search test
+/skill fix-failing-test
 /fix-failing-test
 ```
 
-See [docs/skills.md](docs/skills.md) for precedence and compatibility directories.
+Built-in slash commands take precedence over same-named skills so extensions cannot shadow the core control surface. Writes to skill support files (`references/`, `templates/`, `scripts/`) are validated against physical paths: if one of those directories is a symlink pointing outside the skill folder, the write is rejected. See [docs/skills.md](docs/skills.md).
 
-MCP supports stdio and HTTP transports. Eager exposure remains the compatibility default; optional `search_tool` / `use_tool` catalog mode reduces the initial tool schema. UTF-8 output limits carry truncation metadata, and HTTP errors are rejected instead of being delivered as normal MCP messages.
+### MCP
 
-Other surfaces:
+```bash
+qling mcp
+qling mcp presets
+qling mcp add ...
+```
 
-- `qling acp`: ACP v1 NDJSON stdio for editor integration.
-- `@qlingzzy/qling` SDK: AgentLoop, `RunOutcome`, Provider errors, config, presets, and tool dispatch; see [docs/sdk.md](docs/sdk.md).
-- JSON lifecycle Hooks: `SessionStart/End`, `PreToolUse`, `PostToolUse`, and `PostToolUseFailure`.
-- Local plugins: signed manifests by default, with an explicit reviewed-local override for unsigned sources.
-- Channels: console, Telegram, and Slack.
+MCP supports stdio and HTTP transports. Eager exposure remains the compatible default; an on-demand `search_tool` / `use_tool` catalog can be enabled. Output is limited by UTF-8 byte count with truncation metadata, and HTTP errors are never delivered as ordinary tool messages.
+
+### Other entry points
+
+- `qling acp`: ACP v1 NDJSON over stdio for editor integration.
+- `@qlingzzy/qling` SDK: reuses AgentLoop and structured `RunOutcome`; see [docs/sdk.md](docs/sdk.md).
+- JSON lifecycle Hooks: `SessionStart/End`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`.
+- Local plugin sources: constrained by signed manifests and managed via `/plugin`.
+- Channels: console, Telegram, and Slack; unconfigured channels only warn in `doctor`.
 
 ## Local data and security
 
-Qling stores runtime state under `~/.qling/` by default; `--file-state-dir` overrides it. Typical data includes sessions, checkpoints, exports, memory/WAL, missions, workflows, goals, local tasks, redacted run traces, audit artifacts, daemon credentials, and plugin/channel state.
+The default state directory is `~/.qling/`, overridable with `--file-state-dir`. Typical contents:
+
+- sessions, checkpoints, exports
+- workspace and global memory with WAL
+- mission, workflow, goal, and loop-task state
+- redacted run traces and local audit artifacts
+- daemon token, plugin index, and channel state
+
+Quick inspection:
 
 ```bash
 qling privacy
@@ -273,57 +389,94 @@ qling doctor
 
 Security defaults:
 
-- API keys are excluded from prompts, traces, logs, and displayed error bodies.
-- Write tools are governed by workspace sandboxing, permission policy, and guards.
-- Daemon routes use loopback binding, bearer auth, and a 1 MiB default request limit.
-- OTEL is off by default and, when doubly enabled, exports metadata only—not conversation content.
-- Corrupted memory/state prefers backup recovery and read-only degradation over destructive empty writes.
+- API keys never enter prompts, traces, logs, or error bodies.
+- `setup` never writes API keys into `.env`.
+- Write tools are constrained by the workspace sandbox, permission policy, and guards.
+- The daemon defaults to loopback plus bearer auth with a 1 MiB request-body limit.
+- OTEL is off by default; when explicitly enabled it stays metadata-only and never exports conversation content.
+- Corrupted memory is restored from backup and degraded to read-only rather than overwritten with empty data.
+- Desktop approval audit records redacted arguments only, written with `0600` permissions.
+- Switching workspaces retracts environment variables injected by the previous project, so `.env` files cannot leak across projects.
 
 ## Development and quality gates
 
 ```bash
 npm install
-npm run build
-npm test
-npm run test:smoke
-npm run desktop:build
-npm run desktop:test
-npm run ci:check
+npm run build          # clean + tsc + dashboard:build
+npm test               # full unit suite
+npm run test:smoke     # process-level smoke tests
+npm run desktop:build  # backend + desktop renderer
+npm run desktop:test   # desktop unit tests
+npm run ci:check       # full gate
 ```
 
-Focused local evaluations:
+`ci:check` runs, in order: dashboard tests → build → entry consistency (command registry vs help) → unit tests → smoke tests → core evaluations (eval-smoke / tasks / anchored-edit / harness / context / memory / long-run / multi-agent) → packaging manifest validation → strict dependency-layer validation.
+
+Individual evaluations:
 
 ```bash
 npm run eval:smoke
 npm run eval:recovery
 npm run eval:tasks
 npm run eval:anchored
+npm run eval:llm            # requires a real provider
+npm run eval:agent-repo     # requires a real provider
 npm run validate:packaging
 npm run dep:layers -- --strict
+npm run entry:check
 ```
 
-`ci:check` covers build, unit tests, smoke tests, core evaluations, packaging declarations, and strict dependency layers.
+When touching recovery, packaging, or experimental editing, run the matching evaluation separately and check `git diff --check`. The suites use `--test-force-exit`: once all cases finish, the process exits actively so the runner cannot hang until the CI timeout.
 
 ## Distribution status
 
-Verified on **2026-11-05**; channel pages remain the source of truth after that date.
+Verified on **2026-12-01**; channel pages remain the source of truth after that date.
 
-| Channel | Verified state |
-|---|---|
-| Source / GitHub Release | `v1.4.1`; Windows portable ZIP is published |
-| **WinGet** | **[PR #402294](https://github.com/microsoft/winget-pkgs/pull/402294) merged**; package ID `Zzy-min.qling`, manifest `1.3.1` in [winget-pkgs](https://github.com/microsoft/winget-pkgs/tree/master/manifests/z/Zzy-min/qling/1.3.1)；[1.4.1 更新待审核](https://github.com/microsoft/winget-pkgs/pull/471445) |
-| npm `@qlingzzy/qling` | **`1.4.1` published** (`npm view @qlingzzy/qling version`) |
-| Public `Zzy-min/scoop-qling` bucket | **`1.4.1`** (portable ZIP + hash aligned with GitHub Release) |
-| Scoop Extras | PR #18307 closed without merge |
+| Channel | Verified state | How it was checked |
+|---|---|---|
+| Source (`main`) | **`1.5.0`** | `node dist/index.js --version` |
+| GitHub Release | **`v1.4.1`** (latest release) | releases atom feed |
+| npm `@qlingzzy/qling` | **`1.4.1`** (`latest`) | `npm view @qlingzzy/qling dist-tags` |
+| WinGet | Official source carries **`1.3.1`** and **`1.4.1`**; [PR #402294](https://github.com/microsoft/winget-pkgs/pull/402294) (1.3.1) and [PR #471445](https://github.com/microsoft/winget-pkgs/pull/471445) (1.4.1) are both merged | upstream manifest directories |
+| Public `Zzy-min/scoop-qling` bucket | **`1.4.1`** (portable ZIP and hash aligned with the GitHub Release) | bucket `qling.json` |
+| Scoop Extras | Not listed (PR #18307 belongs to an unrelated package) | — |
 
-Do not infer that every channel carries the same version. See [docs/install.md](docs/install.md) for install commands and verification.
+**1.5.0 has not been published to any channel.** Local `main` is 1.5.0 source; no GitHub Release, npm, Scoop, or WinGet publication has been executed for it, and no release record exists. Follow the established process in `docs/release-1.4.1.md` before publishing, and do not infer channel sync from the source version.
+
+Install and verification commands are in [docs/install.md](docs/install.md).
+
+## Known issues
+
+Confirmed and handled during this full audit:
+
+- The “Global flags” list in `qling --help` was missing `--provider` / `--model` / `--endpoint` / `--api-key`, although all four are parsed and honored in `src/cli/startup-contract.ts`. They are now listed.
+- An earlier README advertised `/queue`, which is not in the command registry. It has been removed; use `/tasks`, `/agents`, or `/mission` for background work.
+- The desktop npm package does not include the `desktop/` runtime directory, so `qling desktop` from an installed package prints clear guidance instead of failing silently.
 
 ## Current boundaries
 
 - Model tasks require a configured OpenAI-compatible Provider or a running local Ollama instance.
 - Token streaming, browser act, LSP, anchored edit, dynamic discovery, and parts of JSON lifecycle Hooks remain explicit opt-ins.
-- Dashboard and daemon are local control surfaces; do not expose them directly to the public internet.
+- Dashboard and daemon are local control surfaces; exposing them to the public internet requires additional security configuration.
 - `browser_fetch` requires Playwright Chromium.
+- Computer Use depends on an external `cua-driver` and is disabled by default.
+- Desktop takeover can only cancel local waiting; whether a remote driver actually stopped input cannot be confirmed locally, and the UI states that uncertainty explicitly.
+- GitHub Release, WinGet, npm, and Scoop may run on different cadences; trust the version each channel reports.
+
+## Long runs: turns and tool counts
+
+CLI/TUI, ACP, and the task service default to a continuous run loop. `runtime.max_steps` is a checkpoint window over model responses (default 50), not a tool-call count or a stopping condition; on reaching it, Qling saves a checkpoint and continues the same task, with no need to type “continue.” Stagnation hints do not reset executed tools, the change ledger, or verification state.
+
+```yaml
+runtime:
+  iteration_policy: continuous
+  max_steps: 20             # checkpoint every 20 model responses
+  max_model_turns: 0        # no hard model-turn cap; cancellation, safety, and cost budgets still apply
+```
+
+Set `max_model_turns: 100` to pause a single execution or resume at that model-response budget while keeping the session; `iteration_policy: fixed` restores the old hard `max_steps` cap. The environment equivalents are `QLING_RUNTIME_ITERATION_POLICY` and `QLING_RUNTIME_MAX_MODEL_TURNS`, and `/config` shows the effective values. Continuous mode can run longer and consume more tokens, so set a hard budget where needed.
+
+Agents and subagents created directly through the SDK still default to a fixed `maxIterations` budget; the SDK can opt in with `iterationPolicy: "continuous"` and `maxModelTurns`. Each model response may request zero, one, or many tools; tool timeouts, model-request retries, and tool stagnation are handled separately and must not be conflated with task failure.
 
 ## Documentation
 
@@ -332,9 +485,12 @@ Do not infer that every channel carries the same version. See [docs/install.md](
 - [SDK](docs/sdk.md)
 - [Skills](docs/skills.md)
 - [Docker](docs/docker.md)
-- [Web/browser routing](docs/web-routing.md)
+- [Web and browser routing](docs/web-routing.md)
+- [Computer Use (experimental, off by default)](docs/computer-use.md)
 - [OTEL metadata boundary](docs/otel.md)
 - [Architecture layers](docs/architecture-layers.md)
+- [1.5.0 source status and release checklist](docs/release-1.5.0.md)
+- [1.4.1 release record](docs/release-1.4.1.md)
 - [Changelog](CHANGELOG.md)
 
 ## Design principles
