@@ -1,7 +1,7 @@
 # Qling (轻灵)
 
 <!-- release-1.5.0-status -->
-Source version: **1.5.0**. Published installer manifests remain at **1.4.1**; a source bump does not by itself create an npm, GitHub Release, Scoop, or WinGet publication. Actual per-channel state is in [Distribution status](#distribution-status).
+Source version: **1.5.0**. `v1.5.0` is published to GitHub Release and the public Scoop bucket; npm and WinGet are still pending. Actual per-channel state is in [Distribution status](#distribution-status).
 
 [![Node](https://img.shields.io/badge/Node-%E2%89%A522-339933?logo=node.js&logoColor=white)](#install)
 [![GitHub Release](https://img.shields.io/github/v/release/Zzy-min/qling?label=release)](https://github.com/Zzy-min/qling/releases/latest)
@@ -66,7 +66,7 @@ Download `qling-win-x64.zip` from [GitHub Releases](https://github.com/Zzy-min/q
 winget install --id Zzy-min.qling -e
 ```
 
-The official source currently carries `1.3.1` and `1.4.1` manifests; `winget install` resolves the newer of the two.
+The official source currently carries `1.3.1` and `1.4.1` manifests. The `1.5.0` manifest is submitted in [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) and awaits review; until it merges, `winget install` still installs `1.4.1`.
 
 ### npm
 
@@ -75,7 +75,7 @@ npm install -g @qlingzzy/qling
 qling --version
 ```
 
-npm `latest` is currently **1.4.1**. To run the 1.5.0 capabilities, use the source path below.
+npm `latest` is currently **1.4.1**; 1.5.0 is not yet published there. To run the 1.5.0 capabilities, use the source path below.
 
 ### Source
 
@@ -435,13 +435,13 @@ Verified on **2026-12-01**; channel pages remain the source of truth after that 
 | Channel | Verified state | How it was checked |
 |---|---|---|
 | Source (`main`) | **`1.5.0`** | `node dist/index.js --version` |
-| GitHub Release | **`v1.4.1`** (latest release) | releases atom feed |
-| npm `@qlingzzy/qling` | **`1.4.1`** (`latest`) | `npm view @qlingzzy/qling dist-tags` |
-| WinGet | Official source carries **`1.3.1`** and **`1.4.1`**; [PR #402294](https://github.com/microsoft/winget-pkgs/pull/402294) (1.3.1) and [PR #471445](https://github.com/microsoft/winget-pkgs/pull/471445) (1.4.1) are both merged | upstream manifest directories |
-| Public `Zzy-min/scoop-qling` bucket | **`1.4.1`** (portable ZIP and hash aligned with the GitHub Release) | bucket `qling.json` |
+| GitHub Release | **`v1.5.0`** (latest release, with ZIP / TGZ / `SHA256SUMS`) | `releases/tag/v1.5.0` |
+| npm `@qlingzzy/qling` | **`1.4.1`** (`latest`); 1.5.0 pending | `npm view @qlingzzy/qling dist-tags` |
+| WinGet | Official source carries **`1.3.1`** and **`1.4.1`**; 1.5.0 is in [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170), awaiting review | upstream manifest directories |
+| Public `Zzy-min/scoop-qling` bucket | **`1.5.0`** (portable ZIP and hash aligned with the GitHub Release) | bucket `qling.json` |
 | Scoop Extras | Not listed (PR #18307 belongs to an unrelated package) | — |
 
-**1.5.0 has not been published to any channel.** Local `main` is 1.5.0 source; no GitHub Release, npm, Scoop, or WinGet publication has been executed for it, and no release record exists. Follow the established process in `docs/release-1.4.1.md` before publishing, and do not infer channel sync from the source version.
+**1.5.0 is published to GitHub Release and the public Scoop bucket.** npm and WinGet are not yet synced: npm needs a fresh login before publishing, and the WinGet manifest PR is still in the official review queue. Do not infer one channel's state from another.
 
 Install and verification commands are in [docs/install.md](docs/install.md).
 

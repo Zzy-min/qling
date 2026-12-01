@@ -1,7 +1,7 @@
 # 轻灵 Qling 安装指南
 
 <!-- release-1.5.0-status -->
-当前版本 / Current version：源码 **1.5.0**，已发布安装包 **1.4.1**。GitHub、npm、公共 Scoop 与 WinGet 均已同步到 1.4.1；1.5.0 尚未发布到任何渠道。
+当前版本 / Current version：源码 **1.5.0**，GitHub Release 与公共 Scoop 已发布 **1.5.0**；npm 仍为 1.4.1，WinGet 的 1.5.0 manifest 在审核中。
 
 
 面向本机开发者与 Windows 用户。产品定位见 [README.md](../README.md)，英文说明见 [README.en.md](../README.en.md)。
@@ -12,14 +12,14 @@
 
 | 渠道 | 已核验版本/状态 | 建议 |
 |---|---|---|
-| [GitHub Release](https://github.com/Zzy-min/qling/releases/latest) | `v1.4.1`，已发布 Windows 便携 ZIP | 无需系统 Node 的最短路径之一 |
-| **[WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/z/Zzy-min/qling)** | **`Zzy-min.qling` 官方源已收录 `1.3.1` 与 `1.4.1`**（[PR #402294](https://github.com/microsoft/winget-pkgs/pull/402294)、[PR #471445](https://github.com/microsoft/winget-pkgs/pull/471445) 均已合并） | Windows 推荐：`winget install --id Zzy-min.qling -e`，默认取较新的 1.4.1 |
+| [GitHub Release](https://github.com/Zzy-min/qling/releases/latest) | `v1.5.0`，已发布 Windows 便携 ZIP | 无需系统 Node 的最短路径之一 |
+| **[WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/z/Zzy-min/qling)** | 官方源已收录 `1.3.1` 与 `1.4.1`；`1.5.0` 见 [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170)，待审核合并 | Windows 推荐：`winget install --id Zzy-min.qling -e`，合并前安装 1.4.1 |
 | 源码 | `main` / `1.5.0` | 开发、贡献或需要完整测试工具链 |
-| [npm](https://www.npmjs.com/package/@qlingzzy/qling) | **`1.4.1` 已发布**（`latest=1.4.1`） | 跨平台全局安装 |
-| [公共 Scoop bucket](https://github.com/Zzy-min/scoop-qling) | **`1.4.1`** | Windows：`scoop bucket add qling https://github.com/Zzy-min/scoop-qling && scoop install qling` |
+| [npm](https://www.npmjs.com/package/@qlingzzy/qling) | **`1.4.1` 已发布**（`latest=1.4.1`）；1.5.0 待发布 | 跨平台全局安装 |
+| [公共 Scoop bucket](https://github.com/Zzy-min/scoop-qling) | **`1.5.0`** | Windows：`scoop bucket add qling https://github.com/Zzy-min/scoop-qling && scoop install qling` |
 | [Scoop Extras](https://github.com/ScoopInstaller/Extras) | 未收录（PR #18307 属于无关包） | 尚未进入官方 Extras |
 
-GitHub Release、WinGet、npm 与 Scoop 是独立发布面，不应假定它们版本相同。**1.5.0 只在源码中可用**，其发布流程尚未执行。
+GitHub Release、WinGet、npm 与 Scoop 是独立发布面，不应假定它们版本相同。**1.5.0 已发布到 GitHub Release 与公共 Scoop bucket**；npm 仍是 1.4.1，WinGet 的 1.5.0 在审核队列中。
 
 ## 环境要求
 
@@ -36,7 +36,7 @@ Windows 便携 ZIP 内嵌 Node.js，不要求系统预装 Node。
 
 ## 方式 A：Windows 便携包（当前 Release）
 
-1. 从 [v1.4.1 Release](https://github.com/Zzy-min/qling/releases/tag/v1.4.1) 下载 `qling-win-x64.zip`。
+1. 从 [v1.5.0 Release](https://github.com/Zzy-min/qling/releases/tag/v1.5.0) 下载 `qling-win-x64.zip`。
 2. 解压后运行：
 
 ```powershell
@@ -49,7 +49,7 @@ Windows 便携 ZIP 内嵌 Node.js，不要求系统预装 Node。
 已发布资产：
 
 ```text
-URL: https://github.com/Zzy-min/qling/releases/download/v1.4.1/qling-win-x64.zip
+URL: https://github.com/Zzy-min/qling/releases/download/v1.5.0/qling-win-x64.zip
 SHA256: db2fd9e43f2d1595aa8e83cc7c3468b302fde701c3883d1e6b5d9dc0c9060654
 ```
 
@@ -107,7 +107,7 @@ scoop bucket add qling https://github.com/Zzy-min/scoop-qling
 scoop info qling
 ```
 
-公共 bucket 已同步到 **`1.4.1`**（与 GitHub Release 便携 ZIP 一致）：
+公共 bucket 已同步到 **`1.5.0`**（与 GitHub Release 便携 ZIP 一致）：
 
 ```powershell
 scoop bucket add qling https://github.com/Zzy-min/scoop-qling
@@ -127,7 +127,7 @@ scoop install .\packaging\scoop\qling.json
 qling --version
 ```
 
-本仓库的 `packaging/scoop/qling.json` 与 `packaging/scoop-bucket/qling.json` 均为 `1.4.1`。同步到公共 bucket 前先在本仓校验：
+本仓库的 `packaging/scoop/qling.json` 与 `packaging/scoop-bucket/qling.json` 均为 `1.5.0`。同步到公共 bucket 前先在本仓校验：
 
 ```powershell
 npm run validate:packaging
@@ -172,15 +172,15 @@ winget uninstall --id Zzy-min.qling
 ### 本仓库镜像清单（维护 / 离线试装）
 
 ```text
-packaging/winget/manifests/Zzy-min/qling/1.4.1/
+packaging/winget/manifests/Zzy-min/qling/1.5.0/
   Zzy-min.qling.yaml
   Zzy-min.qling.locale.en-US.yaml
   Zzy-min.qling.installer.yaml
 ```
 
 ```powershell
-winget validate --manifest packaging\winget\manifests\Zzy-min\qling\1.4.1
-winget install --manifest packaging\winget\manifests\Zzy-min\qling\1.4.1
+winget validate --manifest packaging\winget\manifests\Zzy-min\qling\1.5.0
+winget install --manifest packaging\winget\manifests\Zzy-min\qling\1.5.0
 ```
 
 ## 配置与密钥
@@ -271,4 +271,4 @@ git diff --check
 
 发布顺序应是：构建并验证不可变 ZIP → 创建 GitHub Release → 校验公开资产摘要 → 更新 Scoop/WinGet 清单 → 分别更新各外部渠道。不得用源码版本推断 npm、Scoop 或 WinGet 已同步。
 
-源码 CI 的 `npm run validate:packaging` 分别核对源码版本与已发布安装包版本，并校验 Scoop、bucket 与 WinGet 的版本、URL、SHA-256 一致性。发布前必须运行 `npm run validate:packaging:release`；源码与安装包版本不一致会阻止发布。当前源码 1.5.0、已发布安装包清单 1.4.1，不应预填尚未构建发布的 URL 或哈希。
+源码 CI 的 `npm run validate:packaging` 分别核对源码版本与已发布安装包版本，并校验 Scoop、bucket 与 WinGet 的版本、URL、SHA-256 一致性。发布前必须运行 `npm run validate:packaging:release`；源码与安装包版本不一致会阻止发布。当前源码与安装包清单均为 `1.5.0`，二者一致；npm 与 WinGet 渠道仍待同步。

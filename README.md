@@ -1,7 +1,7 @@
 # 轻灵 Qling
 
 <!-- release-1.5.0-status -->
-源码版本：**1.5.0**；已发布安装包清单仍为 **1.4.1**。源码更新不代表 npm、GitHub Release 或 Scoop 已同步发布新版本——各渠道的真实状态见 [分发状态](#分发状态)。
+源码版本：**1.5.0**。`v1.5.0` 已发布到 GitHub Release 与公共 Scoop bucket；npm 与 WinGet 仍待同步——各渠道的真实状态见 [分发状态](#分发状态)。
 
 [![Node](https://img.shields.io/badge/Node-%E2%89%A522-339933?logo=node.js&logoColor=white)](#安装)
 [![GitHub Release](https://img.shields.io/github/v/release/Zzy-min/qling?label=release)](https://github.com/Zzy-min/qling/releases/latest)
@@ -66,7 +66,7 @@ flowchart LR
 winget install --id Zzy-min.qling -e
 ```
 
-官方源当前提供 `1.3.1` 与 `1.4.1` 两个 manifest，`winget install` 会取其中较新的已收录版本。
+官方源当前提供 `1.3.1` 与 `1.4.1` 两个 manifest；`1.5.0` 的 manifest 已在 [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) 中提交，待审核合并。合并前 `winget install` 仍安装 `1.4.1`。
 
 ### npm
 
@@ -536,13 +536,13 @@ npm run entry:check
 | 渠道 | 已核验状态 | 核验方式 |
 |---|---|---|
 | 源码（`main`） | **`1.5.0`** | `node dist/index.js --version` |
-| GitHub Release | **`v1.4.1`**（最新 Release） | releases atom feed |
-| npm `@qlingzzy/qling` | **`1.4.1`**（`latest`） | `npm view @qlingzzy/qling dist-tags` |
-| WinGet | 官方源已收录 **`1.3.1`** 与 **`1.4.1`**；[PR #402294](https://github.com/microsoft/winget-pkgs/pull/402294)（1.3.1）与 [PR #471445](https://github.com/microsoft/winget-pkgs/pull/471445)（1.4.1）均已合并 | upstream manifest 目录 |
-| 公共 `Zzy-min/scoop-qling` bucket | **`1.4.1`**（便携 ZIP + hash 与 GitHub Release 对齐） | bucket `qling.json` |
+| GitHub Release | **`v1.5.0`**（最新 Release，附 ZIP / TGZ / `SHA256SUMS`） | `releases/tag/v1.5.0` |
+| npm `@qlingzzy/qling` | **`1.4.1`**（`latest`）；1.5.0 待发布 | `npm view @qlingzzy/qling dist-tags` |
+| WinGet | 官方源已收录 **`1.3.1`** 与 **`1.4.1`**；1.5.0 见 [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170)，待审核合并 | upstream manifest 目录 |
+| 公共 `Zzy-min/scoop-qling` bucket | **`1.5.0`**（便携 ZIP + hash 与 GitHub Release 对齐） | bucket `qling.json` |
 | Scoop Extras | 未收录（PR #18307 属于无关包） | — |
 
-**1.5.0 尚未发布到任何渠道。** 本机 `main` 是 1.5.0 源码，其 GitHub Release / npm / Scoop / WinGet 发布流程均未执行，也没有对应的发布记录。发布前请按 `docs/release-1.4.1.md` 的既有流程逐项核验，不要从源码版本推断渠道已同步。
+**1.5.0 已发布到 GitHub Release 与公共 Scoop bucket。** npm 与 WinGet 尚未同步：npm 需要重新登录发布，WinGet 的 manifest PR 仍在官方审核队列。其余渠道状态与上面表格一致，不要从单一渠道推断其他渠道已同步。
 
 安装与校验命令见 [安装指南](docs/install.md)。
 
