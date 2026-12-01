@@ -20,7 +20,17 @@ const call = (name, args, id = name) => ({id, type:'function', function:{name, a
 
 async function fixture(t, responses, options = {}) {
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'qling-runtime-regression-'));
-  t.after(() => fs.rm(workspace, {recursive:true, force:true}));
+  // Hooks run in registration order, so a later `agent.shutdown()` would delete nothing and race
+  // the removal below — on Windows that surfaces as a flaky ENOTEMPTY. Register the removal last
+  // by waiting for the test's own teardown queue first.
+  const extraTeardown = [];
+  t.after(async () => {
+    for (const fn of extraTeardown.splice(0).reverse()) {
+      try { await fn(); } catch { /* teardown must not mask the test result */ }
+    }
+    await fs.rm(workspace, {recursive:true, force:true, maxRetries:10, retryDelay:50});
+  });
+  const onTeardown = (fn) => { extraTeardown.push(fn); };
   const events = [];
   const bus = new ExecutionEventBus();
   bus.subscribe(event => events.push(event));
@@ -51,7 +61,7 @@ async function fixture(t, responses, options = {}) {
     getRecoveryState:()=>null,reflectiveThink:async()=>({decision:'proceed',reason:'ok'}),checkAutoDream:async()=>{},
     ...options.host,
   };
-  return {host, workspace,events,modelCalls:()=>modelCalls};
+  return {host, workspace,events,modelCalls:()=>modelCalls,onTeardown};
 }
 
 test('test claims require successful matching command evidence, not arbitrary shell/read success', () => {
@@ -159,7 +169,8 @@ test('public AgentLoop.run returns honest paused text using an actual scripted c
   const agent = new AgentLoop({apiKey:'local-fixture-only', maxIterations:3,
     runtime:{workspaceDir:f.workspace,fileStateDir:f.workspace,fileCacheDir:f.workspace,maxSteps:3,parseRetries:0,toolRepeatLimit:6,timeoutMs:5000},
   });
-  t.after(()=>agent.shutdown());
+  // Shut the agent down before the workspace is removed, and await it.
+  f.onTeardown(()=>agent.shutdown());
   agent.checkAutoDream=async()=>{};
   let calls=0;
   agent.llmClient.chatCompletions=async()=>{calls++;return {content:'I have created file report.md. I ran the tests and they passed.'};};
