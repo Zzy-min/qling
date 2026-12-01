@@ -38,6 +38,7 @@ import { daemonAuthHeaders } from "../../dist/daemon-security.js";
 import { AgentLoop } from "../../dist/agent-loop.js";
 import { buildToolRegistry, createToolDispatcher } from "../../dist/tools/index.js";
 import { runManagedCommand } from "../../dist/execution/managed-command.js";
+import { runWithRuntimeRoots } from "../../dist/runtime-paths.js";
 
 test("Core 5.0: checkToolConsistency validates standard JSON Schema parameters", () => {
   const def = {
@@ -617,6 +618,10 @@ test("Core 5.0: DaemonMissionScheduler enforces dependency gating, priority orde
 });
 
 test("Core 5.0: AbortSignal propagates through executeWithTimeoutAndAbort and ToolDispatcher to terminate long-running bash promptly", async () => {
+  // bash resolves its cwd against the runtime roots; without a pinned workspace the cwd check
+  // rejects the call before the abort path is ever reached.
+  const workspaceDir = process.cwd();
+  const roots = { workspaceDir, fileStateDir: workspaceDir, fileCacheDir: workspaceDir };
   const dispatcher = createToolDispatcher();
   // Must actually stay alive: `setTimeout(Object,30000)` throws immediately (no callback), so the
   // child exits on its own and the abort assertions below then pass or fail on timing alone.
@@ -628,9 +633,11 @@ test("Core 5.0: AbortSignal propagates through executeWithTimeoutAndAbort and To
   // 1. Direct AbortSignal passed to ToolDispatcher cancels bash child process promptly
   const ac = new AbortController();
   const t0 = Date.now();
-  const directPromise = dispatcher(
-    { id: "tc_abort_direct", name: "bash", arguments: { command: sleepCmd, timeout: 60 } },
-    ac.signal
+  const directPromise = runWithRuntimeRoots(roots, () =>
+    dispatcher(
+      { id: "tc_abort_direct", name: "bash", arguments: { command: sleepCmd, timeout: 60 } },
+      ac.signal
+    )
   );
   setTimeout(() => ac.abort("user_cancel"), 150);
   const directResult = await directPromise;
@@ -649,9 +656,11 @@ test("Core 5.0: AbortSignal propagates through executeWithTimeoutAndAbort and To
     () =>
       executeWithTimeoutAndAbort(
         (callSignal) => {
-          underlyingPromise = dispatcher(
-            { id: "tc_abort_timeout", name: "bash", arguments: { command: sleepCmd, timeout: 60 } },
-            callSignal
+          underlyingPromise = runWithRuntimeRoots(roots, () =>
+            dispatcher(
+              { id: "tc_abort_timeout", name: "bash", arguments: { command: sleepCmd, timeout: 60 } },
+              callSignal
+            )
           );
           return underlyingPromise;
         },
