@@ -138,6 +138,28 @@ test("fault injection: model timeout and tool failure propagate cleanly without 
     onPushEvent: (ev) => pushed.push(ev),
   });
 
+  // The run settles asynchronously; a fixed sleep races the runner on slower machines and makes the
+  // next send collide with a still-active run. Wait for the pushed failure evidence instead, which
+  // is what the assertions below actually depend on.
+  const waitForPush = async (needle, timeoutMs = 5000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (JSON.stringify(pushed).includes(needle)) return true;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    return JSON.stringify(pushed).includes(needle);
+  };
+  const waitForIdle = async (sid, timeoutMs = 5000) => {
+    const deadline = Date.now() + timeoutMs;
+    let last;
+    while (Date.now() < deadline) {
+      last = await supervisor.dispatch("session.load", { sessionId: sid });
+      if (last.runStatus !== "running" && last.runStatus !== "queued" && last.runStatus !== "planning") return last;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    return last;
+  };
+
   try {
     await supervisor.init();
     const boot = await supervisor.dispatch("app.bootstrap");
@@ -145,16 +167,15 @@ test("fault injection: model timeout and tool failure propagate cleanly without 
 
     // 1. Model timeout fault injection
     await supervisor.dispatch("chat.send", { sessionId: sid, text: "trigger timeout" });
-    await new Promise((r) => setTimeout(r, 80));
+    const sawTimeout = await waitForPush("ETIMEDOUT");
     const afterTimeout = await supervisor.dispatch("session.load", { sessionId: sid });
     assert.equal(afterTimeout.runStatus, "failed");
-    assert.ok(JSON.stringify(pushed).includes("ETIMEDOUT"), `expected ETIMEDOUT in pushed events: ${JSON.stringify(pushed.map((e) => e.type))}`);
+    assert.ok(sawTimeout, `expected ETIMEDOUT in pushed events: ${JSON.stringify(pushed.map((e) => e.type))}`);
 
     // 2. Subsequent turn still works (session not bricked) and handles tool error cleanly
     mode = "tool_error";
     await supervisor.dispatch("chat.send", { sessionId: sid, text: "trigger tool error" });
-    await new Promise((r) => setTimeout(r, 80));
-    const afterToolErr = await supervisor.dispatch("session.load", { sessionId: sid });
+    const afterToolErr = await waitForIdle(sid);
     assert.equal(afterToolErr.turnCount, 2);
   } finally {
     await supervisor.shutdown();
