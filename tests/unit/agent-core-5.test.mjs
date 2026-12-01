@@ -618,10 +618,12 @@ test("Core 5.0: DaemonMissionScheduler enforces dependency gating, priority orde
 
 test("Core 5.0: AbortSignal propagates through executeWithTimeoutAndAbort and ToolDispatcher to terminate long-running bash promptly", async () => {
   const dispatcher = createToolDispatcher();
+  // Must actually stay alive: `setTimeout(Object,30000)` throws immediately (no callback), so the
+  // child exits on its own and the abort assertions below then pass or fail on timing alone.
   const sleepCmd =
     process.platform === "win32"
-      ? "node -e setTimeout(Object,30000)"
-      : "node -e 'setTimeout(Object, 30000)'";
+      ? 'node -e "setTimeout(() => {}, 30000)"'
+      : "node -e 'setTimeout(() => {}, 30000)'";
 
   // 1. Direct AbortSignal passed to ToolDispatcher cancels bash child process promptly
   const ac = new AbortController();
@@ -635,6 +637,9 @@ test("Core 5.0: AbortSignal propagates through executeWithTimeoutAndAbort and To
   const directElapsed = Date.now() - t0;
   assert.equal(directResult.is_error, true);
   assert.equal(directResult.error?.code, "TOOL_CANCELED");
+  // The sleep must have outlived the abort, otherwise this test cannot tell cancellation apart
+  // from the child exiting by itself.
+  assert.ok(directElapsed >= 140, `expected the child to still be running when aborted, got ${directElapsed}ms`);
   assert.ok(directElapsed < 5_000, `expected prompt abort (<5000ms), got ${directElapsed}ms`);
 
   // 2. executeWithTimeoutAndAbort timeout aborts the per-call signal and terminates the underlying bash child
