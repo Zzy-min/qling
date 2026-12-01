@@ -11,7 +11,7 @@
     "architecture": {
         "64bit": {
             "url": "https://github.com/Zzy-min/qling/releases/download/v1.5.0/qling-win-x64.zip",
-            "hash": "ec4168a4de12937cab5a242c2e95165c9d7aa488e2d170a3c1ea17de36ce8109",
+            "hash": "a7bc99b7a1923ae01f6b07efc46a8a7b90f737a37e5d2a621bc9ac6e4d3a64c7",
             "extract_dir": "qling-win-x64"
         }
     },
