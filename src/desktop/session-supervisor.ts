@@ -455,7 +455,7 @@ export class DesktopSessionSupervisor {
           approval: item,
           timelineNode: node,
         });
-        void this.broadcastSessionList();
+        this.scheduleSessionListBroadcast();
       },
       (item) => {
         const managed = this.managedSessions.get(item.sessionId);
@@ -485,7 +485,7 @@ export class DesktopSessionSupervisor {
           approval: item,
           timelineNode: node,
         });
-        void this.broadcastSessionList();
+        this.scheduleSessionListBroadcast();
       }
     );
     this.computerUseService = new DesktopComputerUseService({
@@ -1146,6 +1146,20 @@ export class DesktopSessionSupervisor {
     return this.buildSessionList(disk);
   }
 
+  /**
+   * Broadcast-only variant of {@link listSessions}. A push is best-effort: if the state directory
+   * is transiently unreadable (concurrent rm, permissions, I/O error) the broadcast degrades to an
+   * empty list instead of rejecting, so a background push can never surface as an unhandled
+   * rejection. Explicit `session.list` RPCs still use {@link listSessions} and report the error.
+   */
+  private async listSessionsSafely(): Promise<DesktopSessionListItem[]> {
+    try {
+      return await this.listSessions();
+    } catch {
+      return [];
+    }
+  }
+
   private buildSessionList(disk: SavedSessionSummary[]): DesktopSessionListItem[] {
     const byId = new Map<string, DesktopSessionListItem>();
 
@@ -1198,8 +1212,19 @@ export class DesktopSessionSupervisor {
       .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
   }
 
+  /**
+   * Fire-and-forget broadcast wrapper. Listing sessions touches the state directory, so a
+   * concurrent `rm` during shutdown (or any transient fs error) rejects the promise. A bare
+   * `void this.broadcastSessionList()` turns that into an unhandled rejection that can crash the
+   * process, so every non-awaited call site goes through here and the failure is swallowed — a
+   * failed session-list push must never take down the supervisor.
+   */
+  private scheduleSessionListBroadcast(): void {
+    void this.broadcastSessionList().catch(() => undefined);
+  }
+
   private async broadcastSessionList(): Promise<void> {
-    const sessions = await this.listSessions();
+    const sessions = await this.listSessionsSafely();
     const active = this.activeSessionId ? this.managedSessions.get(this.activeSessionId) : null;
     this.onPushEvent({
       type: "session.updated",
@@ -1312,7 +1337,7 @@ export class DesktopSessionSupervisor {
       assistantMessageId,
       timestamp: now,
     });
-    void this.broadcastSessionList();
+    this.scheduleSessionListBroadcast();
 
     // Launch real AgentLoop execution asynchronously so RPC returns immediately
     void this.executeManagedRun(managed, runId, assistantMessageId, promptText, userMessage.content);

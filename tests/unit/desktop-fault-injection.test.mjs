@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -62,29 +62,80 @@ test("diagnostic sanitizer redacts secret keys and bearer/api-key patterns recur
   assert.equal(clean.nested.safeCount, 42);
 });
 
-test("fault injection: model timeout and tool failure propagate cleanly without corrupting session", async () => {
-  const stateDir = await mkdtemp(path.join(os.tmpdir(), "qling-fi-"));
-  const workspaceDir = stateDir;
+test("fault injection: a failing session-list broadcast never becomes an unhandled rejection", async () => {
+  // Regression: the supervisor pushes a session list after chat.send via a fire-and-forget call.
+  // `SessionRegistry.list` does mkdir + readdir on `<stateDir>/sessions`, so any fs error there
+  // rejects the scheduled promise. It used to be a bare `void broadcastSessionList()`, turning
+  // that rejection into an unhandled one that CI observed as
+  // "ENOENT ... scandir '/tmp/qling-fi-*/sessions'".
+  //
+  // To make the failure deterministic instead of racing a cleanup, `<stateDir>/sessions` is
+  // replaced with a regular file, so SessionRegistry.list always fails with EEXIST/ENOTDIR.
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "qling-fi-bc-"));
   const pushed = [];
-  let mode = "timeout";
+  const unhandled = [];
+  const onUnhandled = (err) => unhandled.push(err);
+  process.on("unhandledRejection", onUnhandled);
 
-  const createAgent = (sessionId) => {
-    const registry = new SessionRegistry({ stateDir });
-    const handlers = new Map();
-    const execListeners = new Set();
-    let messages = [];
-    let turnCount = 0;
-    const emit = (e, ...a) => { for (const h of handlers.get(e) ?? []) h(...a); };
-    const emitExec = (ev) => { for (const l of execListeners) l(ev); };
-    return {
-      async waitForInit() {},
-      getSessionId: () => sessionId,
-      getWorkspaceDir: () => workspaceDir,
-      getModel: () => "deepseek-flash",
-      getProvider: () => "deepseek",
-      getEndpoint: () => "https://api.deepseek.com",
-      getApiKey: () => "sk-hidden-test-key-0000",
-      getToolCount: () => 5,
+  let seq = 0;
+  const supervisor = new DesktopSessionSupervisor({
+    workspaceDir: stateDir,
+    stateDir,
+    agentFactory: async () =>
+      createSharedAgent({
+        sessionId: `fi-bc-${++seq}`,
+        stateDir,
+        getMode: () => "tool_error",
+      }),
+    onPushEvent: (ev) => pushed.push(ev),
+  });
+
+  try {
+    await supervisor.init();
+    const boot = await supervisor.dispatch("app.bootstrap");
+    const sid = boot.activeSession.sessionId;
+
+    // Poison the sessions directory, then confirm the listed failure is real. Note this explicit
+    // call is awaited and caught by the test: the RPC path is allowed to report errors, while the
+    // background broadcast must swallow them.
+    await rm(path.join(stateDir, "sessions"), { recursive: true, force: true });
+    await writeFile(path.join(stateDir, "sessions"), "not a directory");
+    await assert.rejects(() => supervisor.listSessions());
+
+    // chat.send schedules a session-list broadcast that now always fails.
+    await supervisor
+      .dispatch("chat.send", { sessionId: sid, text: "trigger broadcast failure" })
+      .catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 300));
+    assert.deepEqual(unhandled, [], "broadcast failure must not become an unhandled rejection");
+  } finally {
+    await supervisor.shutdown().catch(() => undefined);
+    process.off("unhandledRejection", onUnhandled);
+    await rm(stateDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+});
+
+// Shared fake agent covering the full surface DesktopSessionSupervisor binds to. `getMode`
+// returns the fault to inject on each run; the original timeout/tool-error test drives it through
+// a mutable variable, and the broadcast test just needs the interface to exist.
+function createSharedAgent({ sessionId, stateDir, getMode }) {
+  const workspaceDir = stateDir;
+  const registry = new SessionRegistry({ stateDir });
+  const handlers = new Map();
+  const execListeners = new Set();
+  const messages = [];
+  let turnCount = 0;
+  const emit = (e, ...a) => { for (const h of handlers.get(e) ?? []) h(...a); };
+  const emitExec = (ev) => { for (const l of execListeners) l(ev); };
+  return {
+    async waitForInit() {},
+    getSessionId: () => sessionId,
+    getWorkspaceDir: () => workspaceDir,
+    getModel: () => "deepseek-flash",
+    getProvider: () => "deepseek",
+    getEndpoint: () => "https://api.deepseek.com",
+    getApiKey: () => "sk-hidden-test-key-0000",
+    getToolCount: () => 5,
       getPermissionMode: () => "ask",
       setPermissionMode() {},
       isPlanMode: () => false,
@@ -93,7 +144,7 @@ test("fault injection: model timeout and tool failure propagate cleanly without 
       setChannel() {},
       addUserMessage(c) { turnCount++; messages.push({ role: "user", content: c }); },
       async runDetailed() {
-        if (mode === "timeout") {
+        if (getMode() === "timeout") {
           emitExec({ eventId: "e-to", runId: "r-to", sessionId, type: "run_failed", status: "failed", category: "provider_transient", timestamp: Date.now() });
           throw new Error("ETIMEDOUT: upstream model request timed out");
         }
@@ -127,14 +178,20 @@ test("fault injection: model timeout and tool failure propagate cleanly without 
       subscribeExecutionEvents(fn) { execListeners.add(fn); return () => execListeners.delete(fn); },
       getMissionManager() { return { async refresh() {}, listMissions: () => [], getMission: () => null, async getMissionLogs() { return []; } }; },
       async dispose() {},
-    };
   };
+}
+
+test("fault injection: model timeout and tool failure propagate cleanly without corrupting session", async () => {
+  const stateDir = await mkdtemp(path.join(os.tmpdir(), "qling-fi-"));
+  const workspaceDir = stateDir;
+  const pushed = [];
+  let mode = "timeout";
 
   let seq = 0;
   const supervisor = new DesktopSessionSupervisor({
     workspaceDir,
     stateDir,
-    agentFactory: async () => createAgent(`fi-sess-${++seq}`),
+    agentFactory: async () => createSharedAgent({ sessionId: `fi-sess-${++seq}`, stateDir, getMode: () => mode }),
     onPushEvent: (ev) => pushed.push(ev),
   });
 
