@@ -13,6 +13,11 @@ import {
 import type { AgUiEvent } from "../execution/ag-ui-protocol.js";
 import type { KillSwitchController } from "../guard/kill-switch.js";
 import type { DurableEventLog } from "../session/durable-event-log.js";
+import {
+  discoverA2APeer,
+  sendA2ATask,
+  type A2AClientSecurityOptions,
+} from "../channels/a2a-client.js";
 
 export interface SwarmNodeResult {
   nodeId: string;
@@ -302,4 +307,38 @@ export class SwarmWaveExecutor {
   private emit(event: AgUiEvent): void {
     this.options.onAgUiEvent?.(event);
   }
+}
+
+export function createFederatedNodeExecutor(options: {
+  profiles: AgentCapabilityProfile[];
+  localExecute: SwarmExecutorOptions["executeNode"];
+  a2aOptions?: A2AClientSecurityOptions;
+  verifyPeerOnDispatch?: boolean;
+}): SwarmExecutorOptions["executeNode"] {
+  const byId = new Map(options.profiles.map((p) => [p.id, p]));
+  return async ({ node, route, dependencyOutputs }) => {
+    const profile = byId.get(route.agentId);
+    if (!profile?.a2aEndpoint) {
+      return options.localExecute({ node, route, dependencyOutputs });
+    }
+    if (options.verifyPeerOnDispatch !== false) {
+      await discoverA2APeer(profile.a2aEndpoint, options.a2aOptions);
+    }
+    const depsNote = Object.keys(dependencyOutputs).length
+      ? `\nDependencies:\n${JSON.stringify(dependencyOutputs)}`
+      : "";
+    const taskRes = await sendA2ATask(
+      profile.a2aEndpoint,
+      {
+        text: `[${node.id}] ${node.objective}${depsNote}`,
+        sessionId: `swarm-${node.id}`,
+      },
+      options.a2aOptions
+    );
+    return JSON.stringify({
+      federatedPeer: profile.a2aEndpoint,
+      remoteTaskId: taskRes.id,
+      state: taskRes.status.state,
+    });
+  };
 }

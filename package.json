@@ -105,6 +105,7 @@
     "eval:long-run": "npm run build && node scripts/eval-long-run.mjs",
     "eval:multi-agent": "npm run build && node scripts/eval-multi-agent.mjs",
     "eval:v2-architecture": "npm run build && node scripts/eval-v2-architecture.mjs",
+    "eval:public-benchmarks": "npm run build && node scripts/eval-public-benchmarks.mjs",
     "eval:core-5": "npm run build && node scripts/eval-core-5.mjs",
     "eval:qling-9": "npm run build && node scripts/eval-qling-9.mjs",
     "validate:packaging": "node scripts/validate-packaging.mjs",
@@ -116,7 +117,7 @@
     "sync:scoop-bucket": "node scripts/sync-scoop-bucket.mjs",
     "build:portable-win": "node scripts/build-portable-win.mjs",
     "sync:winget-sha": "node scripts/sync-winget-sha.mjs",
-    "ci:check": "npm run dashboard:test && npm run build && npm run entry:check && node --experimental-test-module-mocks --test --test-force-exit \"tests/unit/**/*.test.mjs\" && node --test --test-concurrency=1 --test-force-exit \"tests/smoke/**/*.test.mjs\" && node scripts/eval-smoke.mjs && node scripts/eval-tasks.mjs && node scripts/eval-anchored-edit.mjs && node scripts/eval-harness.mjs && node scripts/eval-context.mjs && node scripts/eval-memory.mjs && node scripts/eval-long-run.mjs && node scripts/eval-multi-agent.mjs && node scripts/eval-v2-architecture.mjs && node scripts/validate-packaging.mjs && node scripts/dep-layers.mjs --strict",
+    "ci:check": "npm run dashboard:test && npm run build && npm run entry:check && node --experimental-test-module-mocks --test --test-force-exit \"tests/unit/**/*.test.mjs\" && node --test --test-concurrency=1 --test-force-exit \"tests/smoke/**/*.test.mjs\" && node scripts/eval-smoke.mjs && node scripts/eval-tasks.mjs && node scripts/eval-anchored-edit.mjs && node scripts/eval-harness.mjs && node scripts/eval-context.mjs && node scripts/eval-memory.mjs && node scripts/eval-long-run.mjs && node scripts/eval-multi-agent.mjs && node scripts/eval-v2-architecture.mjs && node scripts/eval-public-benchmarks.mjs && node scripts/validate-packaging.mjs && node scripts/dep-layers.mjs --strict",
     "entry:check": "node scripts/entry-consistency.mjs"
   },
   "dependencies": {

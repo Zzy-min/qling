@@ -11,10 +11,11 @@ import {
 } from "./coordinator.js";
 
 export type AgentCostTier = "fast" | "balanced" | "flagship";
+export type SwarmAgentRole = CoordinatedSubagentRole | (string & {});
 
 export interface AgentCapabilityProfile {
   id: string;
-  role: CoordinatedSubagentRole;
+  role: SwarmAgentRole;
   capabilities: string[];
   maxConcurrency: number;
   activeTasks?: number;
@@ -25,7 +26,7 @@ export interface AgentCapabilityProfile {
 export interface SwarmNode {
   id: string;
   objective: string;
-  role: CoordinatedSubagentRole;
+  role: SwarmAgentRole;
   requiredCapabilities: string[];
   dependsOn?: string[];
   ownedPaths?: string[];
@@ -234,19 +235,26 @@ export class SwarmOrchestrator {
     defaults?: { wallClockMs?: number; tokens?: number; toolCalls?: number }
   ): void {
     for (const node of wave) {
+      const hasWriteScope = Boolean(node.ownedPaths && node.ownedPaths.length > 0);
+      const coordRole: CoordinatedSubagentRole =
+        node.role === "implement" || (node.role !== "explore" && node.role !== "review" && hasWriteScope)
+          ? "implement"
+          : node.role === "review"
+            ? "review"
+            : "explore";
       const spec: SubtaskSpec = {
         id: node.id,
         objective: node.objective,
         returnContract: "structured_summary",
-        role: node.role,
-        readOnly: node.role !== "implement",
+        role: coordRole,
+        readOnly: coordRole !== "implement",
         ownedPaths:
-          node.role === "implement"
+          coordRole === "implement"
             ? node.ownedPaths && node.ownedPaths.length > 0
               ? node.ownedPaths
               : [`__unscoped/${node.id}`]
             : [],
-        workspaceMode: node.role === "implement" ? "worktree" : "shared_readonly",
+        workspaceMode: coordRole === "implement" ? "worktree" : "shared_readonly",
         budget: {
           wallClockMs: defaults?.wallClockMs ?? 120_000,
           tokens: defaults?.tokens ?? 32_000,
