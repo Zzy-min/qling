@@ -1,0 +1,213 @@
+// ============================================================
+// 轻灵 - 独立 Kill Switch 紧急熔断与四级授权模型（core-services 层）
+// 独立于 LLM 循环，支持内存锁定、环境变量与持久化 kill-switch.json 控制。
+// ============================================================
+
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+export type AuthorizationTier =
+  | "L0_READ_ONLY"
+  | "L1_WORKSPACE_WRITE"
+  | "L2_EXTERNAL_SIDE_EFFECT"
+  | "L3_PRIVILEGED_EXEC";
+
+export const AUTHORIZATION_TIER_RANK: Record<AuthorizationTier, number> = {
+  L0_READ_ONLY: 0,
+  L1_WORKSPACE_WRITE: 1,
+  L2_EXTERNAL_SIDE_EFFECT: 2,
+  L3_PRIVILEGED_EXEC: 3,
+};
+
+export interface KillSwitchState {
+  active: boolean;
+  reason?: string;
+  triggeredAt?: string;
+  triggeredBy?: string;
+}
+
+const L0_TOOLS = new Set([
+  "read",
+  "glob",
+  "grep",
+  "list_dir",
+  "code_symbols",
+  "skill",
+  "todo",
+  "memory_search",
+  "browser_fetch",
+  "url_fetch",
+  "deepseek_search",
+  "deepseek_fetch",
+]);
+
+const L1_TOOLS = new Set([
+  "write",
+  "patch",
+  "patch_anchored",
+  "edit",
+  "multiedit",
+  "multi_edit",
+  "apply_patch",
+  "notebook_edit",
+]);
+
+const L3_TOOLS = new Set(["bash", "shell", "exec", "subagent"]);
+
+const OBSERVATION_COMPUTER_ACTIONS = new Set([
+  "list_windows",
+  "capture",
+  "wait",
+  "verify_value",
+]);
+
+export function classifyToolAuthorizationTier(
+  toolName: string,
+  args?: Record<string, unknown>
+): AuthorizationTier {
+  const name = String(toolName ?? "").trim().toLowerCase();
+  if (L0_TOOLS.has(name)) return "L0_READ_ONLY";
+  if (L1_TOOLS.has(name)) return "L1_WORKSPACE_WRITE";
+  if (name === "computer_use") {
+    const action = String(args?.action ?? "").trim().toLowerCase();
+    return OBSERVATION_COMPUTER_ACTIONS.has(action)
+      ? "L0_READ_ONLY"
+      : "L2_EXTERNAL_SIDE_EFFECT";
+  }
+  if (name === "browser_act" || name.startsWith("mcp__") || name.startsWith("web_")) {
+    return "L2_EXTERNAL_SIDE_EFFECT";
+  }
+  if (L3_TOOLS.has(name)) return "L3_PRIVILEGED_EXEC";
+  return "L3_PRIVILEGED_EXEC";
+}
+
+function isTruthyEnv(value: string | undefined): boolean {
+  const raw = String(value ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "on" || raw === "yes";
+}
+
+export class KillSwitchController {
+  private readonly stateFilePath?: string;
+  private readonly env: NodeJS.ProcessEnv;
+  private latchedState: KillSwitchState | null = null;
+
+  constructor(options: { stateDir?: string; env?: NodeJS.ProcessEnv } = {}) {
+    this.env = options.env ?? process.env;
+    this.stateFilePath = options.stateDir
+      ? path.join(options.stateDir, "kill-switch.json")
+      : undefined;
+  }
+
+  getState(): KillSwitchState {
+    if (isTruthyEnv(this.env.QLING_KILL_SWITCH)) {
+      return {
+        active: true,
+        reason: "QLING_KILL_SWITCH environment override active",
+        triggeredBy: "env",
+      };
+    }
+    if (this.latchedState?.active) {
+      return this.latchedState;
+    }
+    if (this.stateFilePath && existsSync(this.stateFilePath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(this.stateFilePath, "utf8")) as KillSwitchState;
+        if (parsed && parsed.active) {
+          return parsed;
+        }
+      } catch {
+        // fail closed if kill-switch file is corrupt
+        return { active: true, reason: "corrupt_kill_switch_file", triggeredBy: "disk" };
+      }
+    }
+    return { active: false };
+  }
+
+  isActive(): boolean {
+    return this.getState().active;
+  }
+
+  async engage(reason: string, triggeredBy = "operator"): Promise<KillSwitchState> {
+    const next: KillSwitchState = {
+      active: true,
+      reason: reason || "Emergency kill switch engaged",
+      triggeredAt: new Date().toISOString(),
+      triggeredBy,
+    };
+    this.latchedState = next;
+    if (this.stateFilePath) {
+      mkdirSync(path.dirname(this.stateFilePath), { recursive: true });
+      writeFileSync(this.stateFilePath, JSON.stringify(next, null, 2) + "\n", "utf8");
+    }
+    return next;
+  }
+
+  async reset(): Promise<KillSwitchState> {
+    this.latchedState = { active: false };
+    if (this.stateFilePath && existsSync(this.stateFilePath)) {
+      rmSync(this.stateFilePath, { force: true });
+    }
+    return { active: false };
+  }
+}
+
+export function resolveMaxAuthTierFromEnv(
+  env: NodeJS.ProcessEnv = process.env
+): AuthorizationTier | undefined {
+  const raw = String(env.QLING_MAX_AUTH_TIER ?? "").trim().toUpperCase();
+  if (
+    raw === "L0_READ_ONLY" ||
+    raw === "L1_WORKSPACE_WRITE" ||
+    raw === "L2_EXTERNAL_SIDE_EFFECT" ||
+    raw === "L3_PRIVILEGED_EXEC"
+  ) {
+    return raw;
+  }
+  return undefined;
+}
+
+export function evaluateGovernanceGate(
+  toolName: string,
+  args?: Record<string, unknown>,
+  options: {
+    killSwitch?: KillSwitchController;
+    maxTier?: AuthorizationTier;
+    env?: NodeJS.ProcessEnv;
+  } = {}
+): {
+  allowed: boolean;
+  tier: AuthorizationTier;
+  code?: "KILL_SWITCH_ACTIVE" | "AUTH_TIER_EXCEEDED";
+  reason?: string;
+} {
+  const env = options.env ?? process.env;
+  const tier = classifyToolAuthorizationTier(toolName, args);
+  const killSwitch =
+    options.killSwitch ??
+    new KillSwitchController({
+      stateDir: env.QLING_STATE_DIR?.trim() || undefined,
+      env,
+    });
+
+  const killState = killSwitch.getState();
+  if (killState.active && tier !== "L0_READ_ONLY") {
+    return {
+      allowed: false,
+      tier,
+      code: "KILL_SWITCH_ACTIVE",
+      reason: `Kill switch active (${killState.reason ?? "operator"}); blocked ${tier} tool "${toolName}"`,
+    };
+  }
+
+  const maxTier = options.maxTier ?? resolveMaxAuthTierFromEnv(env);
+  if (maxTier && AUTHORIZATION_TIER_RANK[tier] > AUTHORIZATION_TIER_RANK[maxTier]) {
+    return {
+      allowed: false,
+      tier,
+      code: "AUTH_TIER_EXCEEDED",
+      reason: `Tool "${toolName}" requires ${tier}, which exceeds max allowed tier ${maxTier}`,
+    };
+  }
+
+  return { allowed: true, tier };
+}

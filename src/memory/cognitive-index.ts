@@ -3,6 +3,7 @@
 // 结合向量、图谱与经验蒸馏的综合认知引擎
 // ============================================================
 
+import { randomUUID } from "node:crypto";
 import Database from "better-sqlite3";
 import * as path from "path";
 import * as fs from "fs/promises";
@@ -61,16 +62,16 @@ export class CognitiveIndex {
         metadata TEXT,
         last_seen INTEGER NOT NULL
       );
-        CREATE TABLE IF NOT EXISTS kg_edges (
+      CREATE TABLE IF NOT EXISTS kg_edges (
+        id TEXT PRIMARY KEY,
         source TEXT NOT NULL,
         target TEXT NOT NULL,
         relation TEXT NOT NULL, -- uses, writes, reads, part_of
         weight REAL DEFAULT 1.0,
-        valid_from TEXT,
+        valid_from TEXT NOT NULL,
         valid_to TEXT,
-        observed_at TEXT,
-        superseded_by TEXT,
-        PRIMARY KEY (source, target, relation)
+        observed_at TEXT NOT NULL,
+        superseded_by TEXT
       );
     `);
 
@@ -118,21 +119,71 @@ export class CognitiveIndex {
         (c) => c.name
       )
     );
-    if (!edgeCols.has("valid_from")) {
-      this.db.exec("ALTER TABLE kg_edges ADD COLUMN valid_from TEXT");
+    if (!edgeCols.has("id")) {
+      const nowIso = new Date().toISOString();
+      const hasValidFrom = edgeCols.has("valid_from");
+      const hasValidTo = edgeCols.has("valid_to");
+      const hasObservedAt = edgeCols.has("observed_at");
+      const hasSupersededBy = edgeCols.has("superseded_by");
+      const existingRows = this.db
+        .prepare(
+          `SELECT source, target, relation, weight${
+            hasValidFrom ? ", valid_from" : ""
+          }${hasValidTo ? ", valid_to" : ""}${
+            hasObservedAt ? ", observed_at" : ""
+          }${hasSupersededBy ? ", superseded_by" : ""} FROM kg_edges`
+        )
+        .all() as Array<{
+        source: string;
+        target: string;
+        relation: string;
+        weight?: number;
+        valid_from?: string | null;
+        valid_to?: string | null;
+        observed_at?: string | null;
+        superseded_by?: string | null;
+      }>;
+
+      this.db.transaction(() => {
+        this.db.exec(`
+          CREATE TABLE kg_edges_v2 (
+            id TEXT PRIMARY KEY,
+            source TEXT NOT NULL,
+            target TEXT NOT NULL,
+            relation TEXT NOT NULL,
+            weight REAL DEFAULT 1.0,
+            valid_from TEXT NOT NULL,
+            valid_to TEXT,
+            observed_at TEXT NOT NULL,
+            superseded_by TEXT
+          );
+        `);
+        const insert = this.db.prepare(`
+          INSERT INTO kg_edges_v2 (id, source, target, relation, weight, valid_from, valid_to, observed_at, superseded_by)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `);
+        for (const r of existingRows) {
+          insert.run(
+            randomUUID(),
+            r.source,
+            r.target,
+            r.relation,
+            typeof r.weight === "number" ? r.weight : 1.0,
+            r.valid_from || nowIso,
+            r.valid_to ?? null,
+            r.observed_at || r.valid_from || nowIso,
+            r.superseded_by ?? null
+          );
+        }
+        this.db.exec("DROP TABLE kg_edges; ALTER TABLE kg_edges_v2 RENAME TO kg_edges;");
+      })();
     }
-    if (!edgeCols.has("valid_to")) {
-      this.db.exec("ALTER TABLE kg_edges ADD COLUMN valid_to TEXT");
-    }
-    if (!edgeCols.has("observed_at")) {
-      this.db.exec("ALTER TABLE kg_edges ADD COLUMN observed_at TEXT");
-    }
-    if (!edgeCols.has("superseded_by")) {
-      this.db.exec("ALTER TABLE kg_edges ADD COLUMN superseded_by TEXT");
-    }
-    this.db.exec(
-      "CREATE INDEX IF NOT EXISTS idx_kg_edges_active ON kg_edges(source, relation) WHERE valid_to IS NULL"
-    );
+    this.db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_kg_edges_active_unique
+        ON kg_edges(source, target, relation) WHERE valid_to IS NULL;
+      CREATE INDEX IF NOT EXISTS idx_kg_edges_active
+        ON kg_edges(source, relation) WHERE valid_to IS NULL;
+    `);
 
     const embCols = new Set(
       (this.db.prepare("PRAGMA table_info(embeddings)").all() as Array<{ name: string }>).map(
@@ -274,14 +325,11 @@ export class CognitiveIndex {
     `);
 
     const upsertEdge = this.db.prepare(`
-      INSERT INTO kg_edges (source, target, relation, weight, valid_from, valid_to, observed_at, superseded_by)
-      VALUES (?, ?, ?, ?, ?, NULL, ?, NULL)
-      ON CONFLICT(source, target, relation) DO UPDATE SET
+      INSERT INTO kg_edges (id, source, target, relation, weight, valid_from, valid_to, observed_at, superseded_by)
+      VALUES (?, ?, ?, ?, ?, ?, NULL, ?, NULL)
+      ON CONFLICT(source, target, relation) WHERE valid_to IS NULL DO UPDATE SET
         weight = weight + 0.1,
-        valid_from = COALESCE(kg_edges.valid_from, excluded.valid_from),
-        valid_to = NULL,
-        observed_at = excluded.observed_at,
-        superseded_by = NULL
+        observed_at = excluded.observed_at
     `);
 
     const now = Date.now();
@@ -292,7 +340,7 @@ export class CognitiveIndex {
     this.db.transaction(() => {
       upsertNode.run(source.id, source.type, source.label, now);
       upsertNode.run(target.id, target.type, target.label, now);
-      upsertEdge.run(source.id, target.id, relation, weight, validFrom, observedAt);
+      upsertEdge.run(randomUUID(), source.id, target.id, relation, weight, validFrom, observedAt);
     })();
   }
 
@@ -372,6 +420,7 @@ export class CognitiveIndex {
     valid_to: string | null;
     observed_at: string | null;
     superseded_by: string | null;
+    id?: string;
   }> {
     const clauses: string[] = [];
     const params: unknown[] = [];
@@ -395,11 +444,12 @@ export class CognitiveIndex {
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
     return this.db
       .prepare(
-        `SELECT source, target, relation, weight, valid_from, valid_to, observed_at, superseded_by
+        `SELECT id, source, target, relation, weight, valid_from, valid_to, observed_at, superseded_by
          FROM kg_edges ${whereSql}
          ORDER BY observed_at DESC, weight DESC`
       )
       .all(...params) as Array<{
+      id: string;
       source: string;
       target: string;
       relation: string;
@@ -468,17 +518,20 @@ export class CognitiveIndex {
         last_seen = excluded.last_seen
     `);
 
+    const nowIso = new Date(now).toISOString();
     const upsertEdge = this.db.prepare(`
-      INSERT INTO kg_edges (source, target, relation, weight)
-      VALUES (?, ?, ?, 1.0)
-      ON CONFLICT(source, target, relation) DO UPDATE SET weight = weight + 0.1
+      INSERT INTO kg_edges (id, source, target, relation, weight, valid_from, valid_to, observed_at, superseded_by)
+      VALUES (?, ?, ?, ?, 1.0, ?, NULL, ?, NULL)
+      ON CONFLICT(source, target, relation) WHERE valid_to IS NULL DO UPDATE SET
+        weight = weight + 0.1,
+        observed_at = excluded.observed_at
     `);
 
     this.db.transaction(() => {
       upsertNode.run(fileId, "file", fileRelativePath, null, now);
       const meta = JSON.stringify({ kind: symbol.type, line: symbol.line, signature: symbol.signature });
       upsertNode.run(symbolId, "symbol", symbol.name, meta, now);
-      upsertEdge.run(symbolId, fileId, "part_of");
+      upsertEdge.run(randomUUID(), symbolId, fileId, "part_of", nowIso, nowIso);
     })();
   }
 
@@ -488,7 +541,7 @@ export class CognitiveIndex {
       SELECT n.id, n.label, n.metadata
       FROM kg_nodes n
       JOIN kg_edges e ON n.id = e.source
-      WHERE e.target = ? AND e.relation = 'part_of' AND n.type = 'symbol'
+      WHERE e.target = ? AND e.relation = 'part_of' AND e.valid_to IS NULL AND n.type = 'symbol'
     `);
     const rows = stmt.all(fileId) as any[];
     return rows.map((r) => {
@@ -522,7 +575,7 @@ export class CognitiveIndex {
       SELECT n.label, n.metadata, e.target
       FROM kg_nodes n
       JOIN kg_edges e ON n.id = e.source
-      WHERE n.type = 'symbol' AND e.relation = 'part_of'
+      WHERE n.type = 'symbol' AND e.relation = 'part_of' AND e.valid_to IS NULL
     `);
     const rows = stmt.all() as any[];
     return rows.map((r) => {

@@ -17,6 +17,12 @@ import {
   type ComputerUseBbox,
   type ComputerUseTelemetrySink,
 } from "./telemetry.js";
+import {
+  computeAxTreeDiff,
+  formatCompactAxDiff,
+  projectCompactAxTree,
+  type AxElementSummary,
+} from "./ax-projection.js";
 
 export interface DriverResult {
   isError?: boolean;
@@ -192,6 +198,7 @@ export class ComputerUseController {
   private duplicateStreak = 0;
   private prevUiaHash = "";
   private prevWindowListHash = "";
+  private prevAxElements: AxElementSummary[] | null = null;
   /** True once the in-flight batch dispatched at least one input step; read on its failure path. */
   private batchDispatchedAny = false;
   private readonly artifacts: ContentAddressedArtifactStore;
@@ -221,6 +228,7 @@ export class ComputerUseController {
     this.duplicateStreak = 0;
     this.prevUiaHash = "";
     this.prevWindowListHash = "";
+    this.prevAxElements = null;
     await this.options.driver.close();
   }
 
@@ -1187,6 +1195,11 @@ export class ComputerUseController {
       .update(`${args.pid}:${window}:${frameHash ?? "no-frame"}:${uiaHash}:${windowGeometry ?? ""}`)
       .digest("hex");
     const stateChanged = Boolean(screenChanged || uiaChanged);
+    const compactAx = projectCompactAxTree(returnedElements);
+    const axDiff = this.prevAxElements
+      ? formatCompactAxDiff(computeAxTreeDiff(this.prevAxElements, allElements))
+      : undefined;
+    this.prevAxElements = allElements;
 
     return {
       snapshot_id: snapshot.id,
@@ -1194,6 +1207,8 @@ export class ComputerUseController {
       window_id: window,
       data: {
         elements: returnedElements,
+        ...(compactAx ? { compact_ax: compactAx } : {}),
+        ...(axDiff ? { ax_diff: axDiff } : {}),
         ...(filterTerm ? { total_elements: allElements.length, returned_elements: returnedElements.length } : {}),
         ...screenshot,
         ...(dimensions ? { screenshot_width: dimensions.width, screenshot_height: dimensions.height } : {}),

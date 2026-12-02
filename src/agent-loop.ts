@@ -69,8 +69,10 @@ import {
   publishProcessLlmSession,
   resolveLlmSettings,
   resolveProviderApiKey,
+  resolveTemporalTierSelection,
   validateModelName,
   type LlmFieldSources,
+  type TemporalTier,
 } from "./providers/resolve-llm.js";
 import {
   resolveSkillReviewEnabled,
@@ -226,6 +228,9 @@ export class AgentLoop extends AgentEventEmitter {
   private verifier: VerificationAgent;
   private compactor: ContextCompactor;
   private lastPromptCache: import("./types.js").PromptCacheEnvelope | undefined;
+  private lastSystemPrompt: string | undefined;
+  private lastRequestTools: ToolDefinition[] = [];
+  private lockedTemporalTier: TemporalTier | undefined;
   private knowledgeAdapter: KnowledgeAgentAdapter;
   private workflowRuntime: WorkflowRuntime;
   private wal: WriteAheadLog | null = null;
@@ -1605,6 +1610,47 @@ export class AgentLoop extends AgentEventEmitter {
     this.compactor.setSummarizer(async ({ systemPrompt, text, maxTokens, promptCache }) => {
       const policy = resolveModelRetryPolicy();
       const model = this.stickyModel || this.config.model;
+      const canForkParentCache = Boolean(
+        this.lastSystemPrompt && this.lastPromptCache && this.messages.length > 0
+      );
+      if (canForkParentCache) {
+        try {
+          const forkMessages: Message[] = [
+            ...this.messages,
+            {
+              role: "user",
+              content:
+                `[COMPACTION_REQUEST]\n${systemPrompt}\n\n` +
+                `请仅输出压缩摘要正文，不要调用任何工具。待压缩历史片段：\n${text}`,
+            },
+          ];
+          const forkedResp = await callModelWithRetry({
+            policy,
+            models: [model],
+            allowFallback: false,
+            retryCap: 1,
+            signal: this.runAbortController?.signal,
+            runBudget: this.modelRetryBudget,
+            costExhausted: () => this.isCostBudgetExhausted(),
+            call: (nextModel) => this.llmClient.chatCompletions({
+              model: nextModel,
+              systemPrompt: this.lastSystemPrompt!,
+              messages: forkMessages,
+              tools: this.lastRequestTools,
+              overrides: { max_tokens: maxTokens, temperature: 0 },
+              signal: this.runAbortController?.signal,
+              promptCache: promptCache ?? this.lastPromptCache,
+            }),
+            onEvent: (event) => this.noteModelRetry(event, false),
+          });
+          if (forkedResp.content.trim().length > 0) {
+            return forkedResp.content;
+          }
+        } catch {
+          // Fall back to standalone compact summarization if parent prefix fork overflows or errors.
+        }
+      }
+
       const response = await callModelWithRetry({
         policy,
         models: [model],
@@ -2178,6 +2224,8 @@ export class AgentLoop extends AgentEventEmitter {
           8
         )
       : this.config.tools;
+    this.lastSystemPrompt = systemPrompt;
+    this.lastRequestTools = requestTools;
     const promptLayers = buildPromptInspectSnapshot(systemPrompt, this.messages);
     await this.maybeDumpInspect("prompt", {
       turn: this.turnCount,
@@ -2195,7 +2243,26 @@ export class AgentLoop extends AgentEventEmitter {
     });
 
     const policy = resolveModelRetryPolicy();
-    const primary = this.stickyModel || this.config.model;
+    const basePrimary = this.stickyModel || this.config.model;
+    const hasMutations = this.messages.some(
+      (m) =>
+        m.role === "assistant" &&
+        (m.tool_calls?.some((tc) =>
+          ["write", "patch", "patch_anchored", "edit", "multiedit", "apply_patch", "bash"].includes(
+            tc.function.name
+          )
+        ) ?? false)
+    );
+    const tierSelection = resolveTemporalTierSelection(
+      { primaryModel: basePrimary, env: process.env },
+      {
+        turnIndex: this.turnCount + 1,
+        lockedTier: this.lockedTemporalTier,
+        hasMutations,
+      }
+    );
+    this.lockedTemporalTier = tierSelection.lockedTier;
+    const primary = tierSelection.model;
     const models = [primary, ...policy.fallbackModels.filter((model) => model !== primary)];
     let partial = false;
     return callModelWithRetry({

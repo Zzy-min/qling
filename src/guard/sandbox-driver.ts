@@ -29,7 +29,11 @@ export interface SandboxPathCheck {
 export interface SandboxDriver {
   readonly kind: SandboxDriverKind;
   capabilities(): SandboxCapabilities;
-  checkWritePath(targetPath: string, workspaceDir: string): SandboxPathCheck;
+  checkWritePath(
+    targetPath: string,
+    workspaceDir: string,
+    options?: { allowSensitive?: boolean }
+  ): SandboxPathCheck;
 }
 
 function normalizeForPlatform(p: string): string {
@@ -53,7 +57,11 @@ export class SoftPathSandboxDriver implements SandboxDriver {
     };
   }
 
-  checkWritePath(targetPath: string, workspaceDir: string): SandboxPathCheck {
+  checkWritePath(
+    targetPath: string,
+    workspaceDir: string,
+    options?: { allowSensitive?: boolean }
+  ): SandboxPathCheck {
     const resolvedTarget = path.resolve(workspaceDir, targetPath);
     const normTarget = normalizeForPlatform(resolvedTarget);
     const normWorkspace = normalizeForPlatform(workspaceDir);
@@ -61,7 +69,7 @@ export class SoftPathSandboxDriver implements SandboxDriver {
 
     if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
       const base = path.basename(resolvedTarget).toLowerCase();
-      if (SENSITIVE_BASENAMES.has(base) || base.startsWith(".env.")) {
+      if (!options?.allowSensitive && (SENSITIVE_BASENAMES.has(base) || base.startsWith(".env."))) {
         return {
           allowed: false,
           resolvedPath: resolvedTarget,

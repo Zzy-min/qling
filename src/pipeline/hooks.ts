@@ -20,6 +20,7 @@ import {
   type PermissionResult,
 } from "../guard/permissions.js";
 import { RateLimiter, type RateLimitResult } from "../guard/rate-limit.js";
+import { evaluateGovernanceGate } from "../guard/kill-switch.js";
 import { appendGuardAudit } from "../guard.js";
 import type { GuardConfig } from "../config.js";
 import {
@@ -638,6 +639,19 @@ export class ToolPipeline {
     options: { approvedToolCallId?: string; approvedArgsHash?: string; signal?: AbortSignal } = {}
   ): Promise<ToolResult> {
     const def = this.toolDefs.find((t) => t.name === toolCall.name);
+    const governance = evaluateGovernanceGate(toolCall.name, toolCall.arguments);
+    if (!governance.allowed) {
+      return {
+        tool_call_id: toolCall.id,
+        output: `[${governance.code}] ${governance.reason ?? "blocked by governance gate"}`,
+        is_error: true,
+        error: {
+          code: governance.code ?? "GOVERNANCE_BLOCKED",
+          message: governance.reason ?? "blocked",
+          retriable: false,
+        },
+      };
+    }
     const hookCtx = this.buildHookContext(toolCall, def, options.approvedToolCallId, options.approvedArgsHash);
 
     // 1. PreHook（含 Permission Matrix + Rate Limiter + Speculative Classifier）

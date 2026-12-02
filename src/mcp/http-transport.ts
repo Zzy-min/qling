@@ -1,10 +1,18 @@
 // ============================================================
-// 轻灵 - MCP Streamable HTTP transport
+// 轻灵 - MCP Streamable HTTP transport (DNS-pinned SSRF-safe)
 // JSON-RPC 2.0 over HTTP POST with SSE support
 // ============================================================
 
+import * as http from "node:http";
+import * as https from "node:https";
+import type { LookupFunction } from "node:net";
 import type { MCPMessage } from "./types.js";
-import { assertSafeHttpUrl, type SafeHttpUrlOptions } from "../utils/ssrf-guard.js";
+import {
+  resolveSafeHttpUrl,
+  type DnsLookupFn,
+  type PinnedSafeUrl,
+  type SafeHttpUrlOptions,
+} from "../utils/ssrf-guard.js";
 
 export type MessageHandler = (msg: MCPMessage) => void;
 export type ErrorHandler = (err: Error) => void;
@@ -14,6 +22,29 @@ export interface HttpTransportSecurityOptions {
   allowLoopback?: boolean;
   allowPrivateNetwork?: boolean;
   resolveDns?: boolean;
+  lookupFn?: DnsLookupFn;
+}
+
+function createPinnedLookup(pinnedAddress: string, family: 4 | 6): LookupFunction {
+  return ((
+    _hostname: string,
+    optionsOrCb: unknown,
+    maybeCb?: unknown
+  ) => {
+    const opts = typeof optionsOrCb === "object" && optionsOrCb !== null
+      ? (optionsOrCb as { all?: boolean })
+      : {};
+    const cb = (typeof optionsOrCb === "function" ? optionsOrCb : maybeCb) as (
+      err: NodeJS.ErrnoException | null,
+      address: unknown,
+      family?: number
+    ) => void;
+    if (opts.all) {
+      cb(null, [{ address: pinnedAddress, family }]);
+    } else {
+      cb(null, pinnedAddress, family);
+    }
+  }) as LookupFunction;
 }
 
 export class HttpTransport {
@@ -47,69 +78,48 @@ export class HttpTransport {
         this.securityOptions.allowPrivateNetwork ??
         (process.env.QLING_MCP_ALLOW_PRIVATE_NETWORK === "1"),
       resolveDns: this.securityOptions.resolveDns,
+      lookupFn: this.securityOptions.lookupFn,
     };
-    await assertSafeHttpUrl(this.url, safeUrlOptions);
+    const pinned = await resolveSafeHttpUrl(this.url, safeUrlOptions);
 
     const reqHeaders: Record<string, string> = {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
       ...this.headers,
     };
-
     if (this.sessionId) {
       reqHeaders["mcp-session-id"] = this.sessionId;
     }
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeout);
-    let externalAborted = false;
-    const onExternalAbort = () => {
-      externalAborted = true;
-      controller.abort();
-    };
-    if (signal?.aborted) onExternalAbort();
-    else signal?.addEventListener("abort", onExternalAbort, { once: true });
+    const res = await this.performPinnedRequest(pinned, reqHeaders, JSON.stringify(msg), signal);
 
-    try {
-      const res = await fetch(this.url, {
-        method: "POST",
-        headers: reqHeaders,
-        body: JSON.stringify(msg),
-        signal: controller.signal,
-        redirect: "error",
-      });
+    const status = res.statusCode ?? 0;
+    if (status >= 300 && status < 400) {
+      res.destroy();
+      throw new Error(`MCP HTTP redirect blocked (${status})`);
+    }
+    if (status < 200 || status >= 300) {
+      const detail = await readLimitedStreamBody(res, 4 * 1024);
+      throw new Error(`MCP HTTP ${status}${detail ? `: ${sanitizeErrorDetail(detail)}` : ""}`);
+    }
 
-      if (!res.ok) {
-        const detail = await readLimitedErrorBody(res, 4 * 1024);
-        throw new Error(`MCP HTTP ${res.status}${detail ? `: ${sanitizeErrorDetail(detail)}` : ""}`);
+    const sidHeader = res.headers["mcp-session-id"];
+    const sid = Array.isArray(sidHeader) ? sidHeader[0] : sidHeader;
+    if (sid) this.sessionId = sid;
+
+    const ctHeader = res.headers["content-type"];
+    const contentType = Array.isArray(ctHeader) ? (ctHeader[0] ?? "") : (ctHeader ?? "");
+
+    if (contentType.includes("text/event-stream")) {
+      await this.handleSSEStream(res);
+    } else if (contentType.includes("application/json")) {
+      const text = await readFullStreamText(res);
+      if (text.length > 0) {
+        const body = JSON.parse(text);
+        if (this.messageHandler) this.messageHandler(body as MCPMessage);
       }
-
-      // Capture Mcp-Session-Id from initialize response
-      const sid = res.headers.get("mcp-session-id");
-      if (sid) this.sessionId = sid;
-
-      const contentType = res.headers.get("content-type") ?? "";
-
-      if (contentType.includes("text/event-stream")) {
-        await this.handleSSE(res);
-      } else if (contentType.includes("application/json")) {
-        const text = await res.text();
-        if (text.length > 0) {
-          const body = JSON.parse(text);
-          if (this.messageHandler) this.messageHandler(body as MCPMessage);
-        }
-      } else {
-        // Empty response (e.g., 202 Accepted for notifications)
-      }
-    } catch (err) {
-      if ((err as Error).name === "AbortError") {
-        if (externalAborted) throw new Error("MCP request aborted");
-        throw new Error("MCP HTTP request timeout");
-      }
-      throw err;
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener("abort", onExternalAbort);
+    } else {
+      res.resume();
     }
   }
 
@@ -126,31 +136,113 @@ export class HttpTransport {
   }
 
   async close(): Promise<void> {
-    // HTTP transport is stateless, nothing to close
     if (this.closeHandler) this.closeHandler();
   }
 
   // --- Private ---
 
-  private async handleSSE(res: Response): Promise<void> {
-    const reader = res.body?.getReader();
-    if (!reader) return;
+  private performPinnedRequest(
+    pinned: PinnedSafeUrl,
+    headers: Record<string, string>,
+    body: string,
+    signal?: AbortSignal
+  ): Promise<http.IncomingMessage> {
+    return new Promise<http.IncomingMessage>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new Error("MCP request aborted"));
+        return;
+      }
 
+      const target = pinned.url;
+      const isHttps = target.protocol === "https:";
+      const defaultPort = isHttps ? 443 : 80;
+      const port = target.port ? Number(target.port) : defaultPort;
+      const lookup = pinned.pinnedAddress
+        ? createPinnedLookup(pinned.pinnedAddress, pinned.family ?? 4)
+        : undefined;
+
+      let settled = false;
+      let externalAborted = false;
+      let timedOut = false;
+
+      const reqOptions: https.RequestOptions = {
+        protocol: target.protocol,
+        hostname: target.hostname.replace(/^\[|\]$/g, ""),
+        port,
+        path: `${target.pathname}${target.search}`,
+        method: "POST",
+        headers: {
+          ...headers,
+          "content-length": String(Buffer.byteLength(body, "utf8")),
+        },
+        ...(lookup ? { lookup } : {}),
+        ...(isHttps ? { servername: target.hostname.replace(/^\[|\]$/g, "") } : {}),
+      };
+
+      const req = isHttps
+        ? https.request(reqOptions, onResponse)
+        : http.request(reqOptions, onResponse);
+
+      const cleanup = () => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onExternalAbort);
+      };
+
+      const fail = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(err);
+      };
+
+      function onResponse(res: http.IncomingMessage) {
+        if (settled) {
+          res.destroy();
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolve(res);
+      }
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        req.destroy();
+        fail(new Error("MCP HTTP request timeout"));
+      }, this.timeout);
+
+      const onExternalAbort = () => {
+        externalAborted = true;
+        req.destroy();
+        fail(new Error("MCP request aborted"));
+      };
+      signal?.addEventListener("abort", onExternalAbort, { once: true });
+
+      req.on("error", (err) => {
+        if (externalAborted) return fail(new Error("MCP request aborted"));
+        if (timedOut) return fail(new Error("MCP HTTP request timeout"));
+        fail(err);
+      });
+
+      req.write(body);
+      req.end();
+    });
+  }
+
+  private async handleSSEStream(res: http.IncomingMessage): Promise<void> {
     const decoder = new TextDecoder();
     let buffer = "";
 
     try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
+      for await (const chunk of res) {
+        const bytes = typeof chunk === "string" ? Buffer.from(chunk) : (chunk as Uint8Array);
+        buffer += decoder.decode(bytes, { stream: true });
         const lines = buffer.split("\n");
         buffer = lines.pop() ?? "";
 
         for (const line of lines) {
           const trimmed = line.trim();
-          if (!trimmed || trimmed.startsWith(":")) continue; // skip empty lines and comments
+          if (!trimmed || trimmed.startsWith(":")) continue;
 
           if (trimmed.startsWith("data: ")) {
             const data = trimmed.slice(6);
@@ -166,38 +258,41 @@ export class HttpTransport {
       }
     } catch (err) {
       if (this.errorHandler) this.errorHandler(err as Error);
-    } finally {
-      reader.releaseLock();
     }
   }
 }
 
-async function readLimitedErrorBody(res: Response, maxBytes: number): Promise<string> {
-  const reader = res.body?.getReader();
-  if (!reader) return "";
-  const chunks: Uint8Array[] = [];
+async function readFullStreamText(res: http.IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of res) {
+    chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk as Uint8Array));
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readLimitedStreamBody(res: http.IncomingMessage, maxBytes: number): Promise<string> {
+  const chunks: Buffer[] = [];
   let total = 0;
   try {
-    while (total < maxBytes) {
-      const { done, value } = await reader.read();
-      if (done) break;
+    for await (const chunk of res) {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk as Uint8Array);
       const remaining = maxBytes - total;
-      const chunk = value.byteLength > remaining ? value.subarray(0, remaining) : value;
-      chunks.push(chunk);
-      total += chunk.byteLength;
-      if (value.byteLength > remaining) break;
+      if (remaining <= 0) {
+        res.destroy();
+        break;
+      }
+      const slice = buf.byteLength > remaining ? buf.subarray(0, remaining) : buf;
+      chunks.push(slice);
+      total += slice.byteLength;
+      if (buf.byteLength > remaining) {
+        res.destroy();
+        break;
+      }
     }
-    if (total >= maxBytes) await reader.cancel().catch(() => undefined);
-  } finally {
-    reader.releaseLock();
+  } catch {
+    // ignore truncated stream errors
   }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(merged);
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 function sanitizeErrorDetail(value: string): string {

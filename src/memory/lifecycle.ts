@@ -7,7 +7,11 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Message } from "../types.js";
 import { MemoryStore, extractDreamMemories } from "../memory.js";
-import { extractDreamMemoriesLLM, type DreamPracticeCandidate } from "./memory-llm-dream.js";
+import {
+  extractDreamStructuredLLM,
+  type DreamPracticeCandidate,
+} from "./memory-llm-dream.js";
+import type { CognitiveIndex } from "./cognitive-index.js";
 
 function sanitizeSkillSlug(raw: string): string {
   return raw
@@ -77,6 +81,8 @@ export interface AutoDreamOptions {
   model: string;
   apiKey: string;
   endpoint: string;
+  cognitiveIndex?: CognitiveIndex;
+  draftsDir?: string;
 }
 
 /**
@@ -92,13 +98,14 @@ export async function runAutoDream(options: AutoDreamOptions): Promise<number> {
   let changedCount = 0;
 
   if (options.memoryDreamLLMEnabled) {
-    memories = await extractDreamMemoriesLLM(transcript, options.turnCount, {
+    const structured = await extractDreamStructuredLLM(transcript, options.turnCount, {
       enabled: true,
       model: options.model,
       maxTokens: 300,
       apiKey: options.apiKey,
       endpoint: options.endpoint || "https://api.deepseek.com",
     });
+    memories = structured.legacy_memories;
 
     const { consolidateMemoriesLLM } = await import("./consolidation.js");
     const existing = options.memoryStore.exportPersisted();
@@ -110,6 +117,24 @@ export async function runAutoDream(options: AutoDreamOptions): Promise<number> {
 
     options.memoryStore.applyOperations(ops, "workspace");
     changedCount = ops.filter((op) => op.action !== "NOOP").length;
+
+    const cognitiveIndex = options.cognitiveIndex ?? options.memoryStore.getCognitiveIndex?.();
+    if (cognitiveIndex) {
+      for (const inv of structured.invalidate_facts) {
+        cognitiveIndex.invalidateEdge(inv.subject, inv.relation, inv.old_object);
+      }
+      for (const fact of structured.add_facts) {
+        cognitiveIndex.supersedeEdge(fact.subject, fact.relation, fact.object, {
+          weight: fact.confidence ?? 1.0,
+        });
+      }
+    }
+
+    if (options.draftsDir && structured.practice_candidates.length > 0) {
+      for (const candidate of structured.practice_candidates) {
+        await promotePracticeToSkillDraft(candidate, options.draftsDir);
+      }
+    }
   } else {
     memories = await extractDreamMemories(
       { turnCount: options.turnCount, transcript },

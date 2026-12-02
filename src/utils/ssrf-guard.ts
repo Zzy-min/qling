@@ -190,10 +190,16 @@ function isAllowedByPolicy(
   return false;
 }
 
-export async function assertSafeHttpUrl(
+export interface PinnedSafeUrl {
+  url: URL;
+  pinnedAddress?: string;
+  family?: 4 | 6;
+}
+
+export async function resolveSafeHttpUrl(
   rawUrl: string,
   options: SafeHttpUrlOptions = {}
-): Promise<URL> {
+): Promise<PinnedSafeUrl> {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -221,15 +227,16 @@ export async function assertSafeHttpUrl(
     if (!allowLoopback) {
       throw new Error(`SSRF_BLOCKED: loopback host "${host}" is forbidden`);
     }
-    return parsed;
+    return { url: parsed, pinnedAddress: "127.0.0.1", family: 4 };
   }
 
-  if (isIP(host) !== 0) {
+  const ipFamily = isIP(host);
+  if (ipFamily !== 0) {
     const classification = isPrivateOrReservedIp(host);
     if (!isAllowedByPolicy(classification, { allowLoopback, allowPrivateNetwork, isDnsResolved: false })) {
       throw new Error(`SSRF_BLOCKED: target IP "${host}" blocked (${classification.reason ?? classification.category})`);
     }
-    return parsed;
+    return { url: parsed, pinnedAddress: host, family: ipFamily === 6 ? 6 : 4 };
   }
 
   if (options.resolveDns !== false) {
@@ -251,7 +258,21 @@ export async function assertSafeHttpUrl(
         );
       }
     }
+    const first = resolved[0];
+    return {
+      url: parsed,
+      pinnedAddress: first.address,
+      family: first.family === 6 ? 6 : 4,
+    };
   }
 
-  return parsed;
+  return { url: parsed };
+}
+
+export async function assertSafeHttpUrl(
+  rawUrl: string,
+  options: SafeHttpUrlOptions = {}
+): Promise<URL> {
+  const resolved = await resolveSafeHttpUrl(rawUrl, options);
+  return resolved.url;
 }

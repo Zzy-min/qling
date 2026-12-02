@@ -5,6 +5,12 @@
 
 import { managedRequestHeaders, isManagedProvider } from "./managed-auth.js";
 import { responsesPayload, streamResponses } from "./responses.js";
+import {
+  buildAnthropicMessagesPayload,
+  parseAnthropicMessagesResponse,
+  shouldUseAnthropicMessagesWire,
+  streamAnthropicMessages,
+} from "./anthropic-messages.js";
 import axios, { type AxiosInstance } from "axios";
 import {
   extractProviderUsage,
@@ -54,9 +60,11 @@ export function shouldUseAnthropicCacheControl(
   endpoint?: string,
   model?: string
 ): boolean {
-  if (provider === "anthropic") return true;
-  if (model && /anthropic|claude/i.test(model)) return true;
-  if (endpoint && /anthropic/i.test(endpoint)) return true;
+  const normProvider = String(provider ?? "").trim().toLowerCase();
+  const normEndpoint = String(endpoint ?? "").trim();
+  if (normProvider === "anthropic" || normProvider === "openrouter") return true;
+  if (normEndpoint && /anthropic\.com|openrouter\.ai/i.test(normEndpoint)) return true;
+  if (!normProvider && !normEndpoint && model && /anthropic|claude/i.test(model)) return true;
   return false;
 }
 
@@ -70,6 +78,16 @@ export function applyPromptCacheToPayload(
     context.enableCacheControl === true ||
     shouldUseAnthropicCacheControl(context.provider, context.endpoint, context.model);
   if (!useAnthropic) return payload;
+
+  const rawMessages = Array.isArray(payload.messages) ? payload.messages : [];
+  let trailingCacheIdx = -1;
+  for (let i = rawMessages.length - 1; i >= 1; i--) {
+    const m = rawMessages[i] as Record<string, unknown> | undefined;
+    if (m && (m.role === "user" || m.role === "tool")) {
+      trailingCacheIdx = i;
+      break;
+    }
+  }
 
   const messages = Array.isArray(payload.messages)
     ? payload.messages.map((m, idx) => {
@@ -91,6 +109,29 @@ export function applyPromptCacheToPayload(
             ...(m as Record<string, unknown>),
             content: blocks,
           };
+        }
+        if (idx === trailingCacheIdx && m && typeof m === "object") {
+          const msgObj = m as Record<string, unknown>;
+          if (typeof msgObj.content === "string" && msgObj.content.length > 0) {
+            return {
+              ...msgObj,
+              content: [
+                {
+                  type: "text",
+                  text: msgObj.content,
+                  cache_control: { type: "ephemeral" },
+                },
+              ],
+            };
+          }
+          if (Array.isArray(msgObj.content) && msgObj.content.length > 0) {
+            const nextContent = msgObj.content.map((part, pIdx, arr) =>
+              pIdx === arr.length - 1 && part && typeof part === "object"
+                ? { ...(part as Record<string, unknown>), cache_control: { type: "ephemeral" } }
+                : part
+            );
+            return { ...msgObj, content: nextContent };
+          }
         }
         return m;
       })
@@ -249,6 +290,34 @@ export class LlmHttpClient {
         }
       }
       throw this.providerError({code:"needs_login",retriable:false});
+    }
+    if (shouldUseAnthropicMessagesWire(this.provider, this.options.endpoint)) {
+      const anthropicHeaders: Record<string, string> = {
+        ...(this.options.apiKey && this.options.apiKey !== "local"
+          ? { "x-api-key": this.options.apiKey }
+          : {}),
+        "anthropic-version": "2023-06-01",
+      };
+      const payload = buildAnthropicMessagesPayload({
+        ...input,
+        stream: Boolean(input.stream),
+      });
+      if (input.stream) {
+        try {
+          return await streamAnthropicMessages(this.client, payload, anthropicHeaders, input);
+        } catch (err) {
+          throw this.normalizeRequestError(err, input.signal);
+        }
+      }
+      try {
+        const resp = await this.client.post("/messages", payload, {
+          headers: anthropicHeaders,
+          signal: input.signal,
+        });
+        return parseAnthropicMessagesResponse(resp.data, false);
+      } catch (err) {
+        throw this.normalizeRequestError(err, input.signal);
+      }
     }
     const systemMsg: Message = { role: "system", content: input.systemPrompt };
     const wireMessages = [systemMsg, ...input.messages].map((message) => ({

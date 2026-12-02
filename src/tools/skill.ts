@@ -12,6 +12,7 @@ import { ToolDefinition, ToolResult } from "../types.js";
 import { isWorkspaceTrusted, resolveQlingHome } from "../guard/workspace-trust.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 import { listSkills, searchSkills, parseSkillFile } from "../skills/registry.js";
+import { computeSkillSha256, verifySkillIntegrity } from "../skills/integrity.js";
 import { markSkillReadInReview } from "../skills/skill-manager.js";
 import {
   formatSkillScanBlockMessage,
@@ -279,6 +280,24 @@ export async function runSkill(args: { name?: string; query?: string }): Promise
 
   try {
     const content = await readFile(filePath, "utf-8");
+    const stateDir =
+      process.env.QLING_STATE_DIR?.trim() ||
+      join(resolveQlingHome(process.env), ".qling");
+    const ledgerPath = join(stateDir, "skills-trust.json");
+    const parsedMeta = await parseSkillFile(filePath);
+    const skillId = parsedMeta?.name || name;
+    const integrity = await verifySkillIntegrity(
+      ledgerPath,
+      skillId,
+      computeSkillSha256(content)
+    );
+    if (integrity.status === "drifted") {
+      return toolError(
+        "SKILL_INTEGRITY_DRIFTED",
+        `技能 "${skillId}" 内容已发生变更（expected=${integrity.expectedSha256?.slice(0, 12) ?? "unknown"}…, actual=${integrity.currentSha256.slice(0, 12)}…），已阻断加载。请人工复核后重新授权。`,
+        { category: "permission" }
+      );
+    }
     markSkillReadInReview(filePath);
     const scan = scanSkillContent(content);
     if (!scan.ok) {

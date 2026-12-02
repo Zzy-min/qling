@@ -13,6 +13,7 @@ import {
   isWriteBlockedByProfile,
   resolveSandboxProfile,
 } from "../runtime/sandbox-profile.js";
+import { resolveSandboxDriver } from "../guard/sandbox-driver.js";
 
 const MAX_WRITE_BYTES = 256 * 1024; // 256KB
 
@@ -142,6 +143,20 @@ export async function runWrite(args: {
       `sandbox profile "${profile}" blocks all writes (use /sandbox workspace)`,
       { category: "permission" }
     );
+  }
+  if (!diagnosticArtifact && profile === "workspace") {
+    const { driver } = resolveSandboxDriver();
+    const sandboxCheck = driver.checkWritePath(
+      resolvedPath,
+      roots.workspaceDir ?? process.cwd(),
+      { allowSensitive: process.env.QLING_ALLOW_SENSITIVE_WRITE === "1" }
+    );
+    if (!sandboxCheck.allowed && sandboxCheck.reason === "outside_workspace_boundary") {
+      return toolError(
+        "WRITE_OUTSIDE_ALLOWED_ROOT",
+        `${resolvedPath} is outside sandbox profile "${profile}" (use /sandbox roots|off to relax)`
+      );
+    }
   }
   if (!diagnosticArtifact && !isPathAllowedUnderProfile(resolvedPath, profile, roots)) {
     return toolError(

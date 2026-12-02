@@ -73,15 +73,22 @@ const SNAPSHOT_STRIP_TOOLS = new Set([
 export function prepareDriverArgs(
   name: string,
   args: Record<string, unknown>,
-  props: Record<string, Record<string, unknown>> | undefined
+  props: Record<string, Record<string, unknown>> | undefined,
+  options?: { acceptsCoordinateSnapshotId?: boolean }
 ): Record<string, unknown> {
   const schemaAcceptsSnapshotOnly =
     Boolean(props && Object.hasOwn(props, "snapshot_id") && !Object.hasOwn(props, "element_index"));
+  const schemaExplicitlySupportsCoordinateSnapshot =
+    Boolean(props?.snapshot_id && props.snapshot_id["x-coordinate-supported"] === true);
+  const preserveCoordinateSnapshot =
+    options?.acceptsCoordinateSnapshotId === true ||
+    schemaExplicitlySupportsCoordinateSnapshot ||
+    schemaAcceptsSnapshotOnly;
   if (
     SNAPSHOT_STRIP_TOOLS.has(name) &&
     args.element_index === undefined &&
     Object.hasOwn(args, "snapshot_id") &&
-    !schemaAcceptsSnapshotOnly
+    !preserveCoordinateSnapshot
   ) {
     const { snapshot_id: _omitted, ...rest } = args;
     return rest;
@@ -96,7 +103,7 @@ export class CuaMcpDriver implements ComputerUseDriver {
   private connecting: Promise<void> | null = null;
   private epoch = 0;
   get generation(): number { return this.epoch; }
-  constructor(private options: { command: string; args?: string[]; callTimeoutMs?: number }) {}
+  constructor(private options: { command: string; args?: string[]; callTimeoutMs?: number; acceptsCoordinateSnapshotId?: boolean }) {}
   async connect(): Promise<void> {
     if (this.client?.isConnected()) return;
     if (!this.connecting) this.connecting = this.open().finally(() => { this.connecting = null; });
@@ -122,7 +129,9 @@ export class CuaMcpDriver implements ComputerUseDriver {
   async call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<DriverResult> {
     const definition = this.schemas.get(name);
     const props = definition?.inputSchema.properties as Record<string, Record<string, unknown>> | undefined;
-    const driverArgs = prepareDriverArgs(name, args, props);
+    const driverArgs = prepareDriverArgs(name, args, props, {
+      acceptsCoordinateSnapshotId: this.options.acceptsCoordinateSnapshotId,
+    });
     const required = definition?.inputSchema.required;
     const unexpected = !props ? [] : Object.keys(driverArgs).filter(key => !Object.hasOwn(props, key) || (Array.isArray(props[key].enum) && !props[key].enum.includes(driverArgs[key])));
     const missing = Array.isArray(required) ? required.filter(key => typeof key !== "string" || !Object.hasOwn(driverArgs, key)) : [];
