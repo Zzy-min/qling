@@ -11,6 +11,10 @@ export interface MCPServerConfig {
   transport?: "stdio" | "http";
   url?: string;
   headers?: Record<string, string>;
+  /** MCP 2026-07-28 stateless HTTP mode (no sticky mcp-session-id). */
+  stateless?: boolean;
+  /** Override MCP protocol version header / initialize version. */
+  protocol_version?: string;
   connection_timeout_ms?: number;
   call_timeout_ms?: number;
   /** per-server 输出上限（字节），优先于 QLING_MCP_MAX_OUTPUT_BYTES。 */

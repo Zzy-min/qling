@@ -5,7 +5,7 @@
 import { MCPClient } from "./client.js";
 import type { MCPServerConfig, MCPToolDefinition, MCPConnectResult } from "./types.js";
 import type { ToolResult } from "../types.js";
-import { ToolCatalog, type ToolCatalogMatch } from "./tool-catalog.js";
+import { ToolCatalog, type ToolCatalogMatch, type ToolCatalogStub } from "./tool-catalog.js";
 import { getRuntimeExecutionIdentity, getRuntimeRootsFromEnv } from "../runtime-paths.js";
 import { mkdir, writeFile } from "fs/promises";
 import { join, resolve, sep } from "path";
@@ -94,6 +94,22 @@ export class MCPRegistry {
   getCatalogTool(fullName: string): MCPToolDefinition | undefined {
     this.catalog.replace(this.collectTools());
     return this.catalog.get(fullName);
+  }
+
+  listDeferredToolStubs(maxSummaryChars = 120): ToolCatalogStub[] {
+    this.catalog.replace(this.collectTools());
+    return this.catalog.listCompactStubs(maxSummaryChars);
+  }
+
+  hydrateToolsByQuery(
+    query: string,
+    limit = 5
+  ): { stubs: ToolCatalogStub[]; hydrated: ToolCatalogMatch[] } {
+    this.catalog.replace(this.collectTools());
+    return {
+      stubs: this.catalog.listCompactStubs(),
+      hydrated: this.catalog.search(query, limit),
+    };
   }
 
   async callTool(serverName: string, toolName: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolResult> {

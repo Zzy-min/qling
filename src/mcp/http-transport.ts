@@ -23,6 +23,10 @@ export interface HttpTransportSecurityOptions {
   allowPrivateNetwork?: boolean;
   resolveDns?: boolean;
   lookupFn?: DnsLookupFn;
+  /** MCP 2026-07-28 stateless mode: never store or echo mcp-session-id. */
+  stateless?: boolean;
+  /** Explicit MCP protocol version header (defaults to 2026-07-28 when stateless). */
+  protocolVersion?: string;
 }
 
 function createPinnedLookup(pinnedAddress: string, family: 4 | 6): LookupFunction {
@@ -69,6 +73,10 @@ export class HttpTransport {
     this.securityOptions = securityOptions ?? {};
   }
 
+  isStateless(): boolean {
+    return this.securityOptions.stateless === true;
+  }
+
   async send(msg: MCPMessage, signal?: AbortSignal): Promise<void> {
     const safeUrlOptions: SafeHttpUrlOptions = {
       allowLoopback:
@@ -82,12 +90,17 @@ export class HttpTransport {
     };
     const pinned = await resolveSafeHttpUrl(this.url, safeUrlOptions);
 
+    const stateless = this.isStateless();
+    const protocolVersion =
+      this.securityOptions.protocolVersion ?? (stateless ? "2026-07-28" : undefined);
+
     const reqHeaders: Record<string, string> = {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
+      ...(protocolVersion ? { "mcp-protocol-version": protocolVersion } : {}),
       ...this.headers,
     };
-    if (this.sessionId) {
+    if (!stateless && this.sessionId) {
       reqHeaders["mcp-session-id"] = this.sessionId;
     }
 
@@ -103,9 +116,11 @@ export class HttpTransport {
       throw new Error(`MCP HTTP ${status}${detail ? `: ${sanitizeErrorDetail(detail)}` : ""}`);
     }
 
-    const sidHeader = res.headers["mcp-session-id"];
-    const sid = Array.isArray(sidHeader) ? sidHeader[0] : sidHeader;
-    if (sid) this.sessionId = sid;
+    if (!stateless) {
+      const sidHeader = res.headers["mcp-session-id"];
+      const sid = Array.isArray(sidHeader) ? sidHeader[0] : sidHeader;
+      if (sid) this.sessionId = sid;
+    }
 
     const ctHeader = res.headers["content-type"];
     const contentType = Array.isArray(ctHeader) ? (ctHeader[0] ?? "") : (ctHeader ?? "");

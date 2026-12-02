@@ -73,6 +73,10 @@ export class MCPClient {
           this.config.url,
           this.config.headers,
           this.callTimeout,
+          {
+            stateless: this.config.stateless,
+            protocolVersion: this.config.protocol_version,
+          },
         );
       } else {
         const stdio = new StdioTransport(
@@ -111,8 +115,10 @@ export class MCPClient {
       });
 
       // 1. initialize
+      const protocolVersion =
+        this.config.protocol_version ?? (this.config.stateless ? "2026-07-28" : "2024-11-05");
       const initResult = await this.sendRequest("initialize", {
-        protocolVersion: "2024-11-05",
+        protocolVersion,
         capabilities: {},
         clientInfo: { name: "qling", version: "0.2" },
       });

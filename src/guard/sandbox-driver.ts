@@ -4,6 +4,7 @@
 // ============================================================
 
 import path from "node:path";
+import { detectMxcRuntime, MxcSandboxDriver } from "./mxc-sandbox-adapter.js";
 
 export type SandboxDriverKind =
   | "soft-path"
@@ -112,7 +113,18 @@ export function resolveSandboxDriver(
     };
   }
 
-  // v1.6 falls back cleanly to SoftPathSandboxDriver until v2.0 OS isolation backends ship.
+  if (normalized === "mxc-process" || normalized === "mxc-session") {
+    const detection = detectMxcRuntime(env);
+    if (detection.available) {
+      return {
+        driver: new MxcSandboxDriver(normalized, detection),
+        requestedKind: normalized,
+        fallbackApplied: false,
+      };
+    }
+  }
+
+  // Falls back cleanly to SoftPathSandboxDriver when OS isolation runtime is unavailable.
   return {
     driver: new SoftPathSandboxDriver(),
     requestedKind: normalized,

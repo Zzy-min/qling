@@ -19,6 +19,11 @@ import { SessionGoalManager } from "./session/session-goal-manager.js";
 import { DurableSessionSupervisor } from "./agent/durable-session-supervisor.js";
 import { formatDaemonVersion } from "./package-version.js";
 import {
+  buildA2AAgentCard,
+  signAgentCardJws,
+  type A2AAgentCard,
+} from "./channels/a2a-agent-card.js";
+import {
   getOrCreateDaemonToken,
   isDaemonRequestAuthorized,
   readJsonBody,
@@ -73,6 +78,39 @@ export function parseMissionCreateOptions(data: Record<string, unknown>): {
   }
 
   return options;
+}
+
+export function buildDaemonAgentCardResponse(options: {
+  host: string;
+  port: number;
+  authEnabled: boolean;
+  hmacSecret?: string;
+  ed25519PrivateKeyPem?: string;
+}): { card: A2AAgentCard; signature?: string } {
+  const displayHost = options.host === "0.0.0.0" || options.host === "::" ? "127.0.0.1" : options.host;
+  const card = buildA2AAgentCard({
+    url: `http://${displayHost}:${options.port}`,
+    authSchemes: options.authEnabled ? ["Bearer"] : ["None"],
+  });
+  if (options.ed25519PrivateKeyPem) {
+    return {
+      card,
+      signature: signAgentCardJws(card, {
+        alg: "EdDSA",
+        privateKeyPem: options.ed25519PrivateKeyPem,
+      }),
+    };
+  }
+  if (options.hmacSecret) {
+    return {
+      card,
+      signature: signAgentCardJws(card, {
+        alg: "HS256",
+        secret: options.hmacSecret,
+      }),
+    };
+  }
+  return { card };
 }
 
 export interface DaemonMissionSchedulerOptions {
@@ -235,6 +273,22 @@ async function main() {
           missions: manager.listMissions().length,
           durableSupervisor: "running",
         }));
+        return;
+      }
+
+      // A2A v1.0.0 Agent Card discovery stays anonymous and never exposes paths or secrets.
+      if (url.pathname === "/.well-known/agent-card.json" && req.method === "GET") {
+        const agentCardResp = buildDaemonAgentCardResponse({
+          host: HOST,
+          port: PORT,
+          authEnabled,
+          hmacSecret: process.env.QLING_A2A_HMAC_SECRET,
+          ed25519PrivateKeyPem: process.env.QLING_A2A_ED25519_PRIVATE_KEY,
+        });
+        if (agentCardResp.signature) {
+          res.setHeader("X-A2A-Signature", agentCardResp.signature);
+        }
+        res.end(JSON.stringify(agentCardResp.card));
         return;
       }
 

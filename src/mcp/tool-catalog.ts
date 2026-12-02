@@ -1,5 +1,12 @@
 import type { MCPToolDefinition } from "./types.js";
 
+export interface ToolCatalogStub {
+  fullName: string;
+  serverName: string;
+  name: string;
+  summary: string;
+}
+
 export interface ToolCatalogMatch {
   fullName: string;
   serverName: string;
@@ -41,6 +48,22 @@ export class ToolCatalog {
 
   size(): number {
     return this.tools.length;
+  }
+
+  listCompactStubs(maxSummaryChars = 120): ToolCatalogStub[] {
+    const cap = Math.max(16, Math.floor(maxSummaryChars));
+    return this.tools
+      .map((tool) => {
+        const clean = tool.description.replace(/\s+/g, " ").trim();
+        const summary = clean.length > cap ? `${clean.slice(0, cap - 1)}…` : clean;
+        return {
+          fullName: `mcp__${tool.serverName}__${tool.name}`,
+          serverName: tool.serverName,
+          name: tool.name,
+          summary,
+        };
+      })
+      .sort((a, b) => a.fullName.localeCompare(b.fullName));
   }
 
   get(fullName: string): MCPToolDefinition | undefined {
