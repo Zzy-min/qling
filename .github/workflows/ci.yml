@@ -40,6 +40,12 @@ jobs:
       - name: Build + Unit + Smoke
         run: npm run ci:check
 
+      - name: Desktop Typecheck + Test + Build
+        run: |
+          npm --prefix desktop run typecheck
+          npm --prefix desktop run test
+          npm --prefix desktop run build
+
   # Windows: unit-focused (author environment; avoid long smoke flakiness)
   windows-unit:
     runs-on: windows-latest

@@ -1,7 +1,7 @@
 # 轻灵 Qling
 
 <!-- release-1.5.0-status -->
-源码版本：**1.5.0**。`v1.5.0` 已发布到 GitHub Release 与公共 Scoop bucket；npm 与 WinGet 仍待同步——各渠道的真实状态见 [分发状态](#分发状态)。
+源码版本：**1.5.0**。`v1.5.0` 已发布到 GitHub Release、WinGet 官方源与公共 Scoop bucket；仅 npm 仍待发布——各渠道的真实状态见 [分发状态](#分发状态)。
 
 [![Node](https://img.shields.io/badge/Node-%E2%89%A522-339933?logo=node.js&logoColor=white)](#安装)
 [![GitHub Release](https://img.shields.io/github/v/release/Zzy-min/qling?label=release)](https://github.com/Zzy-min/qling/releases/latest)
@@ -66,7 +66,7 @@ flowchart LR
 winget install --id Zzy-min.qling -e
 ```
 
-官方源当前提供 `1.3.1` 与 `1.4.1` 两个 manifest；`1.5.0` 的 manifest 已在 [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) 中提交，待审核合并。合并前 `winget install` 仍安装 `1.4.1`。
+官方源已收录 `1.3.1`、`1.4.1` 与 **`1.5.0`**（[PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) 已合并发布）；若本地索引尚未刷新，先执行 `winget source update`。
 
 ### npm
 
@@ -527,22 +527,22 @@ npm run dep:layers -- --strict
 npm run entry:check
 ```
 
-涉及恢复、打包或实验编辑时，仍应单独运行对应评测并执行 `git diff --check`。测试套件使用 `--test-force-exit`：所有用例完成后进程会主动退出，避免 runner 挂起占满 CI 超时。
+涉及恢复、打包或实验编辑时，仍应单独运行对应评测并执行 `git diff --check`。后台周期定时器已调用 `.unref()`，测试套件同时使用 `--test-force-exit` 防止外部句柄占满 CI 超时；Linux CI 同步执行 `desktop:typecheck`、`desktop:test` 与 `desktop:build`。
 
 ## 分发状态
 
-以下状态核验于 **2026-12-01**，此后以各渠道页面为准：
+以下状态核验于 **2026-12-02**，此后以各渠道页面为准：
 
 | 渠道 | 已核验状态 | 核验方式 |
 |---|---|---|
 | 源码（`main`） | **`1.5.0`** | `node dist/index.js --version` |
 | GitHub Release | **`v1.5.0`**（最新 Release，附 ZIP / TGZ / `SHA256SUMS`） | `releases/tag/v1.5.0` |
 | npm `@qlingzzy/qling` | **`1.4.1`**（`latest`）；1.5.0 待发布 | `npm view @qlingzzy/qling dist-tags` |
-| WinGet | 官方源已收录 **`1.3.1`** 与 **`1.4.1`**；1.5.0 见 [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170)，待审核合并 | upstream manifest 目录 |
+| WinGet | 官方源已收录 **`1.3.1`**、**`1.4.1`** 与 **`1.5.0`**（[PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) 已合并发布） | upstream manifest 目录 |
 | 公共 `Zzy-min/scoop-qling` bucket | **`1.5.0`**（便携 ZIP + hash 与 GitHub Release 对齐） | bucket `qling.json` |
 | Scoop Extras | 未收录（PR #18307 属于无关包） | — |
 
-**1.5.0 已发布到 GitHub Release 与公共 Scoop bucket。** npm 与 WinGet 尚未同步：npm 需要重新登录发布，WinGet 的 manifest PR 仍在官方审核队列。其余渠道状态与上面表格一致，不要从单一渠道推断其他渠道已同步。
+**1.5.0 已发布到 GitHub Release、WinGet 官方源与公共 Scoop bucket。** 仅 npm 尚未同步（需重新登录后发布）。其余渠道状态与上面表格一致，不要从单一渠道推断其他渠道已同步。
 
 安装与校验命令见 [安装指南](docs/install.md)。
 

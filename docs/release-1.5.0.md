@@ -1,21 +1,21 @@
-# 1.5.0 源码状态与发布待办
+# 1.5.0 发布状态与待办
 
-2026-12-01，`main` 源码版本为 **1.5.0**。本文件记录 1.5.0 的**真实状态**：它已合入源码，但**尚未发布到任何分发渠道**。
+2026-12-02，`main` 源码版本为 **1.5.0**。`v1.5.0` 已发布到 GitHub Release、公共 Scoop bucket 与 WinGet 官方源；**仅 npm 仍待发布**。
 
 ## 当前分发状态
 
 | 渠道 | 状态 | 证据 |
 |---|---|---|
 | 源码 `main` | **`1.5.0`** | `node dist/index.js --version` → `qling/1.5.0` |
-| Git tag / GitHub Release | 最新为 **`v1.4.1`** | `git ls-remote --tags origin`；releases atom feed |
-| npm `@qlingzzy/qling` | **`1.4.1`**（`latest`） | `npm view @qlingzzy/qling dist-tags` |
-| 公共 `Zzy-min/scoop-qling` | **`1.4.1`** | `bucket/qling.json` 的 `version` 字段 |
-| WinGet 官方源 | 已收录 **`1.3.1`** 与 **`1.4.1`** | `manifests/z/Zzy-min/qling/` 目录清单 |
+| Git tag / GitHub Release | **`v1.5.0`** | [Release `v1.5.0`](https://github.com/Zzy-min/qling/releases/tag/v1.5.0)（含 ZIP / TGZ / `SHA256SUMS` / `portable-meta.json`） |
+| 公共 `Zzy-min/scoop-qling` | **`1.5.0`** | `bucket/qling.json` / `qling.json` 与 Release ZIP 哈希 `a7bc99b7...` 一致 |
+| WinGet 官方源 | 已收录 **`1.3.1`**、**`1.4.1`** 与 **`1.5.0`** | [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) 已合并发布（`manifests/z/Zzy-min/qling/1.5.0`） |
+| npm `@qlingzzy/qling` | **`1.4.1`**（`latest`）；**1.5.0 待发布** | `npm view @qlingzzy/qling dist-tags --registry=https://registry.npmjs.org/`（当前 token E401，需先 `npm login`） |
 
-本仓库内 `packaging/scoop/qling.json`、`packaging/scoop-bucket/qling.json` 与 `packaging/winget/manifests/Zzy-min/qling/1.4.1/` 仍指向 1.4.1，与已发布安装包保持一致。`npm run validate:packaging` 会同时报告源码版本与已发布安装包版本：
+本仓库内 `packaging/scoop/qling.json`、`packaging/scoop-bucket/qling.json`、`packaging/winget/Zzy-min.qling.yaml` 与 `packaging/winget/manifests/Zzy-min/qling/1.5.0/` 均已对齐 `1.5.0` 与真实 ZIP 哈希。`npm run validate:packaging` 输出：
 
 ```text
-validate-packaging OK (source 1.5.0; published installer 1.4.1; mode source)
+validate-packaging OK (source 1.5.0; published installer 1.5.0; mode source)
 ```
 
 ## 1.5.0 的内容
@@ -30,20 +30,20 @@ validate-packaging OK (source 1.5.0; published installer 1.4.1; mode source)
 
 ## 发布进度
 
-`1.5.0` 已发布到 GitHub Release 与公共 Scoop bucket。npm 与 WinGet 仍待推进。
+`1.5.0` 已发布到 GitHub Release、公共 Scoop bucket 与 WinGet 官方源。仅 npm 仍待执行。
 
 | 步骤 | 状态 | 证据 |
 |---|---|---|
-| 1. 门禁 `npm run ci:check` | ✅ 完成 | exit 0；2128 单元 / 76 冒烟全过 |
+| 1. 门禁 `npm run ci:check` | ✅ 完成 | exit 0；单元 + 冒烟 + 评测全过（CI 同步覆盖 Desktop） |
 | 2. 版本对齐（scoop ×2 + winget ×4） | ✅ 完成 | 全部 `1.5.0`，SHA-256 为重建后真实 ZIP 值 |
 | 3. 便携包构建 | ✅ 完成 | 59 389 776 字节，实测 `qling/1.5.0` |
 | 4. 产物打包（ZIP + TGZ + SHA256SUMS） | ✅ 完成 | 见下方「发布产物」 |
-| 5. 推送 `main` | ✅ 完成 | 远端 CI run 46672438428 双平台 success |
+| 5. 推送 `main` | ✅ 完成 | 远端 CI 双平台 success |
 | 6. Git tag + GitHub Release | ✅ 完成 | [`v1.5.0`](https://github.com/Zzy-min/qling/releases/tag/v1.5.0)，四个资产均已上传并校验 |
 | 7. Scoop 公共 bucket | ✅ 完成 | `Zzy-min/scoop-qling` 已是 `1.5.0`，hash 与 Release ZIP 一致 |
-| 8. WinGet manifest PR | ⏳ 审核中 | [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170)，CLA 已过 |
-| 9. npm 发布 | ⛔ 待执行 | 需先 `npm login`（当前 token 401） |
-| 10. 文档回填 | ✅ 完成 | README ×2 与 `docs/install.md` 已按真实渠道状态更新 |
+| 8. WinGet manifest PR | ✅ 已合并并发布 | [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170)（Publish Pipeline 已成功，官方源已收录 `1.5.0`） |
+| 9. npm 发布 | ⛔ 待执行 | 需先 `npm login`（当前 token E401） |
+| 10. 文档回填 | ✅ 完成 | README ×2、`docs/install.md` 与本文件已按真实渠道状态更新 |
 
 ### 发布产物
 
@@ -108,7 +108,7 @@ winget validate: 清单验证成功
 npm publish --registry=https://registry.npmjs.org/
 npm view @qlingzzy/qling dist-tags --registry=https://registry.npmjs.org/
 
-# WinGet PR 已在审核队列，合并后把 README 与 docs/install.md 的 WinGet 行改为 1.5.0
+# 发布完成后把 README.md、README.en.md、docs/install.md 与本文件中的 npm 状态改为 1.5.0
 ```
 
 

@@ -1,7 +1,7 @@
 # Qling (轻灵)
 
 <!-- release-1.5.0-status -->
-Source version: **1.5.0**. `v1.5.0` is published to GitHub Release and the public Scoop bucket; npm and WinGet are still pending. Actual per-channel state is in [Distribution status](#distribution-status).
+Source version: **1.5.0**. `v1.5.0` is published to GitHub Release, WinGet, and the public Scoop bucket; only npm is still pending. Actual per-channel state is in [Distribution status](#distribution-status).
 
 [![Node](https://img.shields.io/badge/Node-%E2%89%A522-339933?logo=node.js&logoColor=white)](#install)
 [![GitHub Release](https://img.shields.io/github/v/release/Zzy-min/qling?label=release)](https://github.com/Zzy-min/qling/releases/latest)
@@ -66,7 +66,7 @@ Download `qling-win-x64.zip` from [GitHub Releases](https://github.com/Zzy-min/q
 winget install --id Zzy-min.qling -e
 ```
 
-The official source currently carries `1.3.1` and `1.4.1` manifests. The `1.5.0` manifest is submitted in [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) and awaits review; until it merges, `winget install` still installs `1.4.1`.
+The official source carries `1.3.1`, `1.4.1`, and **`1.5.0`** ([PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) merged and published). Run `winget source update` first if your local index has not refreshed.
 
 ### npm
 
@@ -426,22 +426,22 @@ npm run dep:layers -- --strict
 npm run entry:check
 ```
 
-When touching recovery, packaging, or experimental editing, run the matching evaluation separately and check `git diff --check`. The suites use `--test-force-exit`: once all cases finish, the process exits actively so the runner cannot hang until the CI timeout.
+When touching recovery, packaging, or experimental editing, run the matching evaluation separately and check `git diff --check`. Background periodic timers call `.unref()`, and the test suites also use `--test-force-exit` so lingering external handles cannot hang until the CI timeout; Linux CI additionally runs Desktop typecheck, tests, and build alongside `ci:check`.
 
 ## Distribution status
 
-Verified on **2026-12-01**; channel pages remain the source of truth after that date.
+Verified on **2026-12-02**; channel pages remain the source of truth after that date.
 
 | Channel | Verified state | How it was checked |
 |---|---|---|
 | Source (`main`) | **`1.5.0`** | `node dist/index.js --version` |
 | GitHub Release | **`v1.5.0`** (latest release, with ZIP / TGZ / `SHA256SUMS`) | `releases/tag/v1.5.0` |
 | npm `@qlingzzy/qling` | **`1.4.1`** (`latest`); 1.5.0 pending | `npm view @qlingzzy/qling dist-tags` |
-| WinGet | Official source carries **`1.3.1`** and **`1.4.1`**; 1.5.0 is in [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170), awaiting review | upstream manifest directories |
+| WinGet | Official source carries **`1.3.1`**, **`1.4.1`**, and **`1.5.0`** ([PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) merged and published) | upstream manifest directories |
 | Public `Zzy-min/scoop-qling` bucket | **`1.5.0`** (portable ZIP and hash aligned with the GitHub Release) | bucket `qling.json` |
 | Scoop Extras | Not listed (PR #18307 belongs to an unrelated package) | — |
 
-**1.5.0 is published to GitHub Release and the public Scoop bucket.** npm and WinGet are not yet synced: npm needs a fresh login before publishing, and the WinGet manifest PR is still in the official review queue. Do not infer one channel's state from another.
+**1.5.0 is published to GitHub Release, WinGet, and the public Scoop bucket.** Only npm is not yet synced (it needs a fresh login before publishing). Do not infer one channel's state from another.
 
 Install and verification commands are in [docs/install.md](docs/install.md).
 

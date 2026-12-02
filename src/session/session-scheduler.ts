@@ -94,6 +94,7 @@ export class SessionScheduler {
     this.timer = setInterval(() => {
       void this.runDueTasksOnce();
     }, this.pollIntervalMs);
+    this.timer.unref?.();
   }
 
   async stop(): Promise<void> {

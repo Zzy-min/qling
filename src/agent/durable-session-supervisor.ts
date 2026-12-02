@@ -34,6 +34,7 @@ export class DurableSessionSupervisor {
     this.timer = setInterval(() => {
       void this.tick();
     }, this.tickIntervalMs);
+    this.timer.unref?.();
     void this.tick();
   }
 

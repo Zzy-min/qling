@@ -558,6 +558,7 @@ export class DesktopComputerUseService {
           // Error already recorded in state & emitted via computerUse.status
         });
       }, intervalMs);
+      this.streamTimer.unref?.();
     }
     return this.getStatus();
   }

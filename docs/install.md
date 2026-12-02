@@ -1,25 +1,25 @@
 # 轻灵 Qling 安装指南
 
 <!-- release-1.5.0-status -->
-当前版本 / Current version：源码 **1.5.0**，GitHub Release 与公共 Scoop 已发布 **1.5.0**；npm 仍为 1.4.1，WinGet 的 1.5.0 manifest 在审核中。
+当前版本 / Current version：源码 **1.5.0**，GitHub Release、WinGet 官方源与公共 Scoop 均已发布 **1.5.0**；仅 npm 仍为 **1.4.1**（待发布）。
 
 
 面向本机开发者与 Windows 用户。产品定位见 [README.md](../README.md)，英文说明见 [README.en.md](../README.en.md)。
 
 ## 先选择渠道
 
-以下状态核验于 **2026-12-01**；此后应以链接页面显示的版本为准。
+以下状态核验于 **2026-12-02**；此后应以链接页面显示的版本为准。
 
 | 渠道 | 已核验版本/状态 | 建议 |
 |---|---|---|
 | [GitHub Release](https://github.com/Zzy-min/qling/releases/latest) | `v1.5.0`，已发布 Windows 便携 ZIP | 无需系统 Node 的最短路径之一 |
-| **[WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/z/Zzy-min/qling)** | 官方源已收录 `1.3.1` 与 `1.4.1`；`1.5.0` 见 [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170)，待审核合并 | Windows 推荐：`winget install --id Zzy-min.qling -e`，合并前安装 1.4.1 |
+| **[WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/z/Zzy-min/qling)** | 官方源已收录 `1.3.1`、`1.4.1` 与 **`1.5.0`**（[PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) 已合并发布） | Windows 推荐：`winget install --id Zzy-min.qling -e` |
 | 源码 | `main` / `1.5.0` | 开发、贡献或需要完整测试工具链 |
 | [npm](https://www.npmjs.com/package/@qlingzzy/qling) | **`1.4.1` 已发布**（`latest=1.4.1`）；1.5.0 待发布 | 跨平台全局安装 |
 | [公共 Scoop bucket](https://github.com/Zzy-min/scoop-qling) | **`1.5.0`** | Windows：`scoop bucket add qling https://github.com/Zzy-min/scoop-qling && scoop install qling` |
 | [Scoop Extras](https://github.com/ScoopInstaller/Extras) | 未收录（PR #18307 属于无关包） | 尚未进入官方 Extras |
 
-GitHub Release、WinGet、npm 与 Scoop 是独立发布面，不应假定它们版本相同。**1.5.0 已发布到 GitHub Release 与公共 Scoop bucket**；npm 仍是 1.4.1，WinGet 的 1.5.0 在审核队列中。
+GitHub Release、WinGet、npm 与 Scoop 是独立发布面，不应假定它们版本相同。**1.5.0 已发布到 GitHub Release、WinGet 官方源与公共 Scoop bucket**；仅 npm 仍为 1.4.1。
 
 ## 环境要求
 
@@ -50,7 +50,7 @@ Windows 便携 ZIP 内嵌 Node.js，不要求系统预装 Node。
 
 ```text
 URL: https://github.com/Zzy-min/qling/releases/download/v1.5.0/qling-win-x64.zip
-SHA256: db2fd9e43f2d1595aa8e83cc7c3468b302fde701c3883d1e6b5d9dc0c9060654
+SHA256: a7bc99b7a1923ae01f6b07efc46a8a7b90f737a37e5d2a621bc9ac6e4d3a64c7
 ```
 
 便携启动器已覆盖 WinGet 风格符号链接路径；缺少 API key 时会返回 `QLING_API_KEY_MISSING` 配置提示，而不是输出 JavaScript 堆栈。
@@ -134,15 +134,15 @@ npm run validate:packaging
 npm run sync:scoop-bucket
 ```
 
-官方 Extras PR #18307 因收录门槛关闭，并非 manifest 语法已经进入官方目录。项目满足社区准入条件后再重新申请。
+Scoop Extras 官方目录尚未收录（PR #18307 属于无关包），请使用上方公共 bucket 或本仓 manifest。
 
-## 方式 E：WinGet（官方源已收录）
+## 方式 E：WinGet（官方源已收录 `1.5.0`）
 
-[PR #402294](https://github.com/microsoft/winget-pkgs/pull/402294) 已于 **2026-07-29** 合并。官方清单：
+[PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) 已合并并发布。官方清单：
 
 - 包 ID：`Zzy-min.qling`
-- 版本：`1.3.1`
-- 路径：[manifests/z/Zzy-min/qling/1.3.1](https://github.com/microsoft/winget-pkgs/tree/master/manifests/z/Zzy-min/qling/1.3.1)
+- 版本：`1.5.0`（同时保留 `1.3.1` 与 `1.4.1`）
+- 路径：[manifests/z/Zzy-min/qling/1.5.0](https://github.com/microsoft/winget-pkgs/tree/master/manifests/z/Zzy-min/qling/1.5.0)
 
 ### 从官方源安装
 

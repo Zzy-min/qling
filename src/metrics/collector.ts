@@ -146,9 +146,11 @@ export class MetricsCollector {
   }
 
   startAutoFlush(): ReturnType<typeof setInterval> {
-    return setInterval(() => {
+    const timer = setInterval(() => {
       this.flush().catch(() => {});
     }, this.flushIntervalMs);
+    timer.unref?.();
+    return timer;
   }
 
   stopAutoFlush(timer: ReturnType<typeof setInterval>): void {

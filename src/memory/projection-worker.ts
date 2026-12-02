@@ -47,6 +47,7 @@ export class ProjectionWorker {
     if (this.running) return;
     this.running = true;
     this.timer = setInterval(() => this.tick(), this.options.intervalMs);
+    this.timer.unref?.();
   }
 
   stop(): void {
