@@ -25,6 +25,11 @@ import {
 } from "./session-task-report.js";
 import type { WorkflowRuntime } from "./workflow-runtime.js";
 import { daemonAuthHeaders } from "./daemon-security.js";
+import { formatAgUiSseFrame } from "./execution/ag-ui-protocol.js";
+import { KillSwitchController } from "./guard/kill-switch.js";
+import { resolveSandboxDriver } from "./guard/sandbox-driver.js";
+import { buildA2AAgentCard } from "./channels/a2a-agent-card.js";
+import { getRuntimeRootsFromEnv } from "./runtime-paths.js";
 
 export interface DashboardOptions {
   port: number;
@@ -274,6 +279,14 @@ export class DashboardServer {
         sendJson(res, 200, this.permissionsReport());
         return;
       }
+      if (url.pathname === "/api/governance" && req.method === "GET") {
+        sendJson(res, 200, this.buildGovernanceSnapshot());
+        return;
+      }
+      if (url.pathname === "/api/ag-ui/stream" && req.method === "GET") {
+        this.handleAgUiStream(req, res, url.searchParams.get("once") === "1");
+        return;
+      }
       if (url.pathname === "/api/doctor" && req.method === "GET") {
         sendJson(res, 200, {
           status: "ok",
@@ -318,6 +331,62 @@ export class DashboardServer {
       const status = Number((err as { statusCode?: number }).statusCode) || 500;
       sendJson(res, status, { error: err instanceof Error ? err.message : String(err) });
     }
+  }
+
+  private buildGovernanceSnapshot(): Record<string, unknown> {
+    const roots = getRuntimeRootsFromEnv();
+    const killSwitch = new KillSwitchController({ stateDir: roots.fileStateDir }).getState();
+    const sandbox = resolveSandboxDriver();
+    const card = buildA2AAgentCard();
+    return {
+      killSwitch,
+      sandbox: {
+        requestedKind: sandbox.requestedKind,
+        activeKind: sandbox.driver.kind,
+        fallbackApplied: sandbox.fallbackApplied,
+        capabilities: sandbox.driver.capabilities(),
+      },
+      a2a: {
+        protocolVersion: card.protocolVersion,
+        skillsCount: card.skills.length,
+        discoveryPath: "/.well-known/agent-card.json",
+      },
+    };
+  }
+
+  private handleAgUiStream(
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    once: boolean
+  ): void {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache",
+      Connection: "keep-alive",
+    });
+    const snapshotEvent = {
+      type: "STATE_SNAPSHOT" as const,
+      snapshot: {
+        sessionId: this.getSessionId(),
+        daemonHealthy: this.daemonHealthy,
+        governance: this.buildGovernanceSnapshot(),
+      },
+      timestamp: Date.now(),
+    };
+    res.write(formatAgUiSseFrame(snapshotEvent));
+    if (once) {
+      res.end();
+      return;
+    }
+    const ping = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(": keepalive\n\n");
+      }
+    }, 15_000);
+    ping.unref();
+    req.on("close", () => {
+      clearInterval(ping);
+    });
   }
 
   private async serveSnapshot(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {

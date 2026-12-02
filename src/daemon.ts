@@ -23,6 +23,8 @@ import {
   signAgentCardJws,
   type A2AAgentCard,
 } from "./channels/a2a-agent-card.js";
+import { KillSwitchController } from "./guard/kill-switch.js";
+import { DurableEventLog } from "./session/durable-event-log.js";
 import {
   getOrCreateDaemonToken,
   isDaemonRequestAuthorized,
@@ -111,6 +113,178 @@ export function buildDaemonAgentCardResponse(options: {
     };
   }
   return { card };
+}
+
+export interface DaemonControlPlaneContext {
+  manager: MissionManager;
+  missionScheduler: DaemonMissionScheduler;
+  activeMissionAgents: Map<string, AgentLoop>;
+  killSwitch: KillSwitchController;
+  durableLog: DurableEventLog;
+}
+
+export interface DaemonControlPlaneResult {
+  status: number;
+  body: unknown;
+}
+
+function extractA2ATaskText(params: Record<string, unknown>): string {
+  const message = params.message as Record<string, unknown> | undefined;
+  const parts = Array.isArray(message?.parts) ? message.parts : [];
+  const texts = parts
+    .map((part) => {
+      if (part && typeof part === "object" && (part as Record<string, unknown>).type === "text") {
+        return String((part as Record<string, unknown>).text ?? "");
+      }
+      return "";
+    })
+    .filter(Boolean);
+  return texts.join("\n").trim();
+}
+
+export async function handleDaemonControlPlaneRoute(
+  method: string,
+  pathname: string,
+  searchParams: URLSearchParams,
+  readBody: () => Promise<Record<string, unknown>>,
+  ctx: DaemonControlPlaneContext
+): Promise<DaemonControlPlaneResult | null> {
+  if (pathname === "/kill-switch" && method === "GET") {
+    return { status: 200, body: ctx.killSwitch.getState() };
+  }
+
+  if (pathname === "/kill-switch/trigger" && method === "POST") {
+    const data = await readBody();
+    const state = await ctx.killSwitch.engage(
+      typeof data.reason === "string" && data.reason.trim() ? data.reason.trim() : "daemon_api_trigger",
+      typeof data.source === "string" && data.source.trim() ? data.source.trim() : "daemon"
+    );
+    for (const agent of ctx.activeMissionAgents.values()) {
+      agent.cancelActiveRun();
+    }
+    return { status: 200, body: state };
+  }
+
+  if (pathname === "/kill-switch/reset" && method === "POST") {
+    await readBody();
+    return { status: 200, body: await ctx.killSwitch.reset() };
+  }
+
+  if (pathname === "/durable/runs" && method === "GET") {
+    const sessionId = searchParams.get("sessionId") || undefined;
+    const status = searchParams.get("status") as
+      | "running"
+      | "suspended"
+      | "succeeded"
+      | "failed"
+      | "canceled"
+      | null;
+    return {
+      status: 200,
+      body: ctx.durableLog.listRuns({
+        ...(sessionId ? { sessionId } : {}),
+        ...(status ? { status } : {}),
+      }),
+    };
+  }
+
+  const durableMatch = /^\/durable\/runs\/([^/]+)\/(events|suspend|resume)$/.exec(pathname);
+  if (durableMatch) {
+    const runId = decodeURIComponent(durableMatch[1]);
+    const action = durableMatch[2];
+    if (action === "events" && method === "GET") {
+      const run = ctx.durableLog.getRun(runId);
+      if (!run) {
+        return { status: 404, body: { error: `Durable run not found: ${runId}` } };
+      }
+      const afterSeq = Number(searchParams.get("afterSeq") ?? 0);
+      const resumed = ctx.durableLog.resumeRun(runId, Number.isFinite(afterSeq) ? afterSeq : 0);
+      return { status: 200, body: { run: resumed.run, events: resumed.events } };
+    }
+    if (action === "suspend" && method === "POST") {
+      const data = await readBody();
+      const checkpoint =
+        data.checkpoint && typeof data.checkpoint === "object"
+          ? (data.checkpoint as Record<string, unknown>)
+          : data;
+      return { status: 200, body: ctx.durableLog.suspendRun(runId, checkpoint) };
+    }
+    if (action === "resume" && method === "POST") {
+      const data = await readBody();
+      const afterSeq = Number(data.afterSeq ?? searchParams.get("afterSeq") ?? 0);
+      return {
+        status: 200,
+        body: ctx.durableLog.resumeRun(runId, Number.isFinite(afterSeq) ? afterSeq : 0),
+      };
+    }
+  }
+
+  if (pathname === "/a2a/tasks/send" && method === "POST") {
+    const rpc = await readBody();
+    const rpcId = (rpc.id as string | number | null | undefined) ?? null;
+    if (rpc.method !== "tasks/send") {
+      return {
+        status: 400,
+        body: { jsonrpc: "2.0", id: rpcId, error: { code: -32601, message: "Method not found" } },
+      };
+    }
+    if (ctx.killSwitch.isActive()) {
+      return {
+        status: 503,
+        body: {
+          jsonrpc: "2.0",
+          id: rpcId,
+          error: { code: -32000, message: "KILL_SWITCH_ACTIVE" },
+        },
+      };
+    }
+    const params =
+      rpc.params && typeof rpc.params === "object" ? (rpc.params as Record<string, unknown>) : {};
+    const promptText = extractA2ATaskText(params);
+    if (!promptText) {
+      return {
+        status: 400,
+        body: {
+          jsonrpc: "2.0",
+          id: rpcId,
+          error: { code: -32602, message: "A2A tasks/send requires message.parts text" },
+        },
+      };
+    }
+    const sessionId =
+      typeof params.sessionId === "string" && params.sessionId.trim()
+        ? params.sessionId.trim()
+        : "a2a-default";
+    const mission = await ctx.manager.createMission(
+      promptText.slice(0, 60),
+      promptText,
+      sessionId
+    );
+    ctx.durableLog.startRun(mission.id, sessionId, { source: "a2a" });
+    ctx.durableLog.appendEvent(mission.id, "a2a_task_submitted", { sessionId });
+    ctx.missionScheduler.enqueue(mission.id, {
+      name: mission.name,
+      description: mission.description,
+      sessionId,
+    });
+    return {
+      status: 200,
+      body: {
+        jsonrpc: "2.0",
+        id: rpcId,
+        result: {
+          id: mission.id,
+          sessionId,
+          status: {
+            state: "submitted",
+            timestamp: new Date().toISOString(),
+          },
+        },
+      },
+    };
+  }
+
+  return null;
 }
 
 export interface DaemonMissionSchedulerOptions {
@@ -245,6 +419,8 @@ async function main() {
   const bodyLimit = resolveDaemonBodyLimit();
   const bearerToken = authEnabled ? await getOrCreateDaemonToken(stateDir) : "";
   const activeMissionAgents = new Map<string, AgentLoop>();
+  const killSwitch = new KillSwitchController({ stateDir });
+  const durableLog = new DurableEventLog(path.join(stateDir, "durable-events.sqlite"));
   const rawMaxConcurrent = Number(process.env.QLING_DAEMON_MAX_CONCURRENT_MISSIONS);
   const missionScheduler = new DaemonMissionScheduler({
     manager,
@@ -295,6 +471,25 @@ async function main() {
       if (authEnabled && !isDaemonRequestAuthorized(req, bearerToken)) {
         res.writeHead(401, { "WWW-Authenticate": "Bearer" });
         res.end(JSON.stringify({ error: "Unauthorized", code: "DAEMON_UNAUTHORIZED" }));
+        return;
+      }
+
+      const controlResult = await handleDaemonControlPlaneRoute(
+        req.method || "GET",
+        url.pathname,
+        url.searchParams,
+        () => readJsonBody(req, bodyLimit),
+        {
+          manager,
+          missionScheduler,
+          activeMissionAgents,
+          killSwitch,
+          durableLog,
+        }
+      );
+      if (controlResult) {
+        res.writeHead(controlResult.status);
+        res.end(JSON.stringify(controlResult.body));
         return;
       }
 
@@ -492,6 +687,11 @@ async function main() {
   });
 
   const shutdown = () => {
+    try {
+      durableLog.close();
+    } catch {
+      // ignore sqlite close error on shutdown
+    }
     void supervisor.stop().finally(() => server.close(() => process.exit(0)));
     setTimeout(() => process.exit(0), 2_000).unref();
   };
