@@ -909,10 +909,8 @@ test("Core 5.0: live qlingd HTTP POST /missions enforces dependsOn, priority, ma
 test("Core 5.0: AgentLoop.cancelActiveRun() promptly aborts an in-flight long-running bash tool call", async () => {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-core5-cancel-bash-"));
   const llmPort = await getFreePort();
-  const sleepCmd =
-    process.platform === "win32"
-      ? "node -e setTimeout(Object,30000)"
-      : "node -e 'setTimeout(Object, 30000)'";
+  await fs.writeFile(path.join(tmpDir, "sleep.mjs"), "setTimeout(() => {}, 30000);\n", "utf8");
+  const sleepCmd = "node sleep.mjs";
 
   let turn = 0;
   const llmServer = createServer((req, res) => {

@@ -423,7 +423,7 @@ test("fullscreen mouse wheel scrolls in small batched steps without repainting f
   const output = [];
   const renderer = new FullscreenRenderer(
     { workspace: "agent-cli", model: "active-model", ready: true, tokens: 0, branch: "main" },
-    { stdinTTY: true, stdoutTTY: true, columns: 80, rows: 24, colorMode: "none" },
+    { stdinTTY: true, stdoutTTY: true, columns: 80, rows: 24, colorMode: "none", now: () => new Date("2026-01-01T12:00:00Z") },
     { write: (chunk) => output.push(chunk) }
   );
   renderer.start();
@@ -511,7 +511,7 @@ test("fullscreen updates repair fixed chrome and expose slash input and output",
   const output = [];
   const renderer = new FullscreenRenderer(
     { workspace: "agent-cli", model: "active-model", ready: true, tokens: 0, branch: "main" },
-    { stdinTTY: true, stdoutTTY: true, columns: 80, rows: 24, colorMode: "none" },
+    { stdinTTY: true, stdoutTTY: true, columns: 80, rows: 24, colorMode: "none", now: () => new Date("2026-01-01T12:00:00Z") },
     { write: (chunk) => output.push(chunk) }
   );
   renderer.start();
@@ -533,7 +533,7 @@ test("fullscreen repeated slash output does not repaint the input frame", () => 
   const output = [];
   const renderer = new FullscreenRenderer(
     { workspace: "agent-cli", model: "active-model", ready: true, tokens: 0, branch: "main" },
-    { stdinTTY: true, stdoutTTY: true, columns: 80, rows: 24, colorMode: "none" },
+    { stdinTTY: true, stdoutTTY: true, columns: 80, rows: 24, colorMode: "none", now: () => new Date("2026-01-01T12:00:00Z") },
     { write: (chunk) => output.push(chunk) }
   );
   renderer.start();
