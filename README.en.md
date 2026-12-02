@@ -1,7 +1,7 @@
 # Qling (轻灵)
 
 <!-- release-1.5.0-status -->
-Source version: **1.5.0**. `v1.5.0` is published to GitHub Release, WinGet, and the public Scoop bucket; only npm is still pending. Actual per-channel state is in [Distribution status](#distribution-status).
+Source version: **1.5.0**. `v1.5.0` is published across GitHub Release, npm, WinGet, and the public Scoop bucket. Actual per-channel state is in [Distribution status](#distribution-status).
 
 [![Node](https://img.shields.io/badge/Node-%E2%89%A522-339933?logo=node.js&logoColor=white)](#install)
 [![GitHub Release](https://img.shields.io/github/v/release/Zzy-min/qling?label=release)](https://github.com/Zzy-min/qling/releases/latest)
@@ -75,7 +75,7 @@ npm install -g @qlingzzy/qling
 qling --version
 ```
 
-npm `latest` is currently **1.4.1**; 1.5.0 is not yet published there. To run the 1.5.0 capabilities, use the source path below.
+npm `latest` is **1.5.0** (if a mirror has not synced yet, pass `--registry=https://registry.npmjs.org/`).
 
 ### Source
 
@@ -436,12 +436,12 @@ Verified on **2026-12-02**; channel pages remain the source of truth after that 
 |---|---|---|
 | Source (`main`) | **`1.5.0`** | `node dist/index.js --version` |
 | GitHub Release | **`v1.5.0`** (latest release, with ZIP / TGZ / `SHA256SUMS`) | `releases/tag/v1.5.0` |
-| npm `@qlingzzy/qling` | **`1.4.1`** (`latest`); 1.5.0 pending | `npm view @qlingzzy/qling dist-tags` |
+| npm `@qlingzzy/qling` | **`1.5.0`** (`latest`) | `npm view @qlingzzy/qling dist-tags --registry=https://registry.npmjs.org/` |
 | WinGet | Official source carries **`1.3.1`**, **`1.4.1`**, and **`1.5.0`** ([PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) merged and published) | upstream manifest directories |
 | Public `Zzy-min/scoop-qling` bucket | **`1.5.0`** (portable ZIP and hash aligned with the GitHub Release) | bucket `qling.json` |
 | Scoop Extras | Not listed (PR #18307 belongs to an unrelated package) | — |
 
-**1.5.0 is published to GitHub Release, WinGet, and the public Scoop bucket.** Only npm is not yet synced (it needs a fresh login before publishing). Do not infer one channel's state from another.
+**1.5.0 is published across GitHub Release, npm, WinGet, and the public Scoop bucket.** Each channel runs on an independent cadence; do not infer one channel's state from another.
 
 Install and verification commands are in [docs/install.md](docs/install.md).
 

@@ -1,6 +1,6 @@
 # 1.5.0 发布状态与待办
 
-2026-12-02，`main` 源码版本为 **1.5.0**。`v1.5.0` 已发布到 GitHub Release、公共 Scoop bucket 与 WinGet 官方源；**仅 npm 仍待发布**。
+2026-12-02，`main` 源码版本为 **1.5.0**。`v1.5.0` 已全渠道发布到 GitHub Release、npm、WinGet 官方源与公共 Scoop bucket。
 
 ## 当前分发状态
 
@@ -10,7 +10,7 @@
 | Git tag / GitHub Release | **`v1.5.0`** | [Release `v1.5.0`](https://github.com/Zzy-min/qling/releases/tag/v1.5.0)（含 ZIP / TGZ / `SHA256SUMS` / `portable-meta.json`） |
 | 公共 `Zzy-min/scoop-qling` | **`1.5.0`** | `bucket/qling.json` / `qling.json` 与 Release ZIP 哈希 `a7bc99b7...` 一致 |
 | WinGet 官方源 | 已收录 **`1.3.1`**、**`1.4.1`** 与 **`1.5.0`** | [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) 已合并发布（`manifests/z/Zzy-min/qling/1.5.0`） |
-| npm `@qlingzzy/qling` | **`1.4.1`**（`latest`）；**1.5.0 待发布** | `npm view @qlingzzy/qling dist-tags --registry=https://registry.npmjs.org/`（当前 token E401，需先 `npm login`） |
+| npm `@qlingzzy/qling` | **`1.5.0`**（`latest`） | `npm view @qlingzzy/qling dist-tags --registry=https://registry.npmjs.org/` → `{ latest: '1.5.0' }` |
 
 本仓库内 `packaging/scoop/qling.json`、`packaging/scoop-bucket/qling.json`、`packaging/winget/Zzy-min.qling.yaml` 与 `packaging/winget/manifests/Zzy-min/qling/1.5.0/` 均已对齐 `1.5.0` 与真实 ZIP 哈希。`npm run validate:packaging` 输出：
 
@@ -30,7 +30,7 @@ validate-packaging OK (source 1.5.0; published installer 1.5.0; mode source)
 
 ## 发布进度
 
-`1.5.0` 已发布到 GitHub Release、公共 Scoop bucket 与 WinGet 官方源。仅 npm 仍待执行。
+`1.5.0` 已全渠道发布到 GitHub Release、公共 Scoop bucket、WinGet 官方源与 npm。
 
 | 步骤 | 状态 | 证据 |
 |---|---|---|
@@ -42,8 +42,8 @@ validate-packaging OK (source 1.5.0; published installer 1.5.0; mode source)
 | 6. Git tag + GitHub Release | ✅ 完成 | [`v1.5.0`](https://github.com/Zzy-min/qling/releases/tag/v1.5.0)，四个资产均已上传并校验 |
 | 7. Scoop 公共 bucket | ✅ 完成 | `Zzy-min/scoop-qling` 已是 `1.5.0`，hash 与 Release ZIP 一致 |
 | 8. WinGet manifest PR | ✅ 已合并并发布 | [PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170)（Publish Pipeline 已成功，官方源已收录 `1.5.0`） |
-| 9. npm 发布 | ⛔ 待执行 | 需先 `npm login`（当前 token E401） |
-| 10. 文档回填 | ✅ 完成 | README ×2、`docs/install.md` 与本文件已按真实渠道状态更新 |
+| 9. npm 发布 | ✅ 已发布 | `@qlingzzy/qling@1.5.0`（`latest=1.5.0`，`--registry=https://registry.npmjs.org/`） |
+| 10. 文档回填 | ✅ 完成 | README ×2、`docs/install.md` 与本文件已全部同步为 `1.5.0` |
 
 ### 发布产物
 
@@ -96,19 +96,15 @@ validate-packaging OK (source 1.5.0; published installer 1.5.0; mode release)
 winget validate: 清单验证成功
 ```
 
-### 剩余两项的环境问题
+### 发布完成的环境说明
 
-- **git 推送**：`git credential-manager` 中无缓存 GitHub 凭据时会弹窗等待交互，非交互环境下永久挂起。现已改为让 git 使用 `gh auth git-credential`（`gh` 2.106.0，凭据存 keyring），推送不再弹窗。
-- **npm**：`~/.npmrc` 的 `//registry.npmjs.org/:_authToken` 已失效，`npm whoami` 返回 `E401`，需 `npm login`。`.npmrc` 的 `registry` 指向 npmmirror 镜像，发布必须显式加 `--registry=https://registry.npmjs.org/`。
+- **git 推送**：已配置全局使用 `gh auth git-credential`（`gh` 凭据存 keyring），推送不再弹窗。
+- **npm**：`.npmrc` 的默认 `registry` 指向 npmmirror 镜像，发布时已通过显式指定 `--registry=https://registry.npmjs.org/` 成功推送 `@qlingzzy/qling@1.5.0`（`latest: '1.5.0'`）。
 
-### 剩余步骤
+### 全部发布步骤已完成
 
 ```bash
-# npm（先 npm login）
-npm publish --registry=https://registry.npmjs.org/
-npm view @qlingzzy/qling dist-tags --registry=https://registry.npmjs.org/
-
-# 发布完成后把 README.md、README.en.md、docs/install.md 与本文件中的 npm 状态改为 1.5.0
+npm view @qlingzzy/qling dist-tags --registry=https://registry.npmjs.org/   # { latest: '1.5.0' }
 ```
 
 

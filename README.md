@@ -1,7 +1,7 @@
 # 轻灵 Qling
 
 <!-- release-1.5.0-status -->
-源码版本：**1.5.0**。`v1.5.0` 已发布到 GitHub Release、WinGet 官方源与公共 Scoop bucket；仅 npm 仍待发布——各渠道的真实状态见 [分发状态](#分发状态)。
+源码版本：**1.5.0**。`v1.5.0` 已全渠道发布到 GitHub Release、npm、WinGet 官方源与公共 Scoop bucket——各渠道核验状态见 [分发状态](#分发状态)。
 
 [![Node](https://img.shields.io/badge/Node-%E2%89%A522-339933?logo=node.js&logoColor=white)](#安装)
 [![GitHub Release](https://img.shields.io/github/v/release/Zzy-min/qling?label=release)](https://github.com/Zzy-min/qling/releases/latest)
@@ -75,7 +75,7 @@ npm install -g @qlingzzy/qling
 qling --version
 ```
 
-npm 上 `latest` 当前为 **1.4.1**。要从源码运行 1.5.0 的新能力，用下一节的方式。
+npm 上 `latest` 已发布 **1.5.0**（若本机使用国内镜像尚未同步，安装时可显式加 `--registry=https://registry.npmjs.org/`）。
 
 ### 从源码启动
 
@@ -537,12 +537,12 @@ npm run entry:check
 |---|---|---|
 | 源码（`main`） | **`1.5.0`** | `node dist/index.js --version` |
 | GitHub Release | **`v1.5.0`**（最新 Release，附 ZIP / TGZ / `SHA256SUMS`） | `releases/tag/v1.5.0` |
-| npm `@qlingzzy/qling` | **`1.4.1`**（`latest`）；1.5.0 待发布 | `npm view @qlingzzy/qling dist-tags` |
+| npm `@qlingzzy/qling` | **`1.5.0`**（`latest`） | `npm view @qlingzzy/qling dist-tags --registry=https://registry.npmjs.org/` |
 | WinGet | 官方源已收录 **`1.3.1`**、**`1.4.1`** 与 **`1.5.0`**（[PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) 已合并发布） | upstream manifest 目录 |
 | 公共 `Zzy-min/scoop-qling` bucket | **`1.5.0`**（便携 ZIP + hash 与 GitHub Release 对齐） | bucket `qling.json` |
 | Scoop Extras | 未收录（PR #18307 属于无关包） | — |
 
-**1.5.0 已发布到 GitHub Release、WinGet 官方源与公共 Scoop bucket。** 仅 npm 尚未同步（需重新登录后发布）。其余渠道状态与上面表格一致，不要从单一渠道推断其他渠道已同步。
+**1.5.0 已全渠道发布到 GitHub Release、npm、WinGet 官方源与公共 Scoop bucket。** 其余渠道状态与上面表格一致，各渠道仍可能按独立节奏发布，不要从单一渠道推断其他渠道已同步。
 
 安装与校验命令见 [安装指南](docs/install.md)。
 

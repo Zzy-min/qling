@@ -1,7 +1,7 @@
 # 轻灵 Qling 安装指南
 
 <!-- release-1.5.0-status -->
-当前版本 / Current version：源码 **1.5.0**，GitHub Release、WinGet 官方源与公共 Scoop 均已发布 **1.5.0**；仅 npm 仍为 **1.4.1**（待发布）。
+当前版本 / Current version：源码 **1.5.0**，GitHub Release、npm、WinGet 官方源与公共 Scoop 均已发布 **1.5.0**。
 
 
 面向本机开发者与 Windows 用户。产品定位见 [README.md](../README.md)，英文说明见 [README.en.md](../README.en.md)。
@@ -15,11 +15,11 @@
 | [GitHub Release](https://github.com/Zzy-min/qling/releases/latest) | `v1.5.0`，已发布 Windows 便携 ZIP | 无需系统 Node 的最短路径之一 |
 | **[WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/z/Zzy-min/qling)** | 官方源已收录 `1.3.1`、`1.4.1` 与 **`1.5.0`**（[PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) 已合并发布） | Windows 推荐：`winget install --id Zzy-min.qling -e` |
 | 源码 | `main` / `1.5.0` | 开发、贡献或需要完整测试工具链 |
-| [npm](https://www.npmjs.com/package/@qlingzzy/qling) | **`1.4.1` 已发布**（`latest=1.4.1`）；1.5.0 待发布 | 跨平台全局安装 |
+| [npm](https://www.npmjs.com/package/@qlingzzy/qling) | **`1.5.0` 已发布**（`latest=1.5.0`） | 跨平台全局安装 |
 | [公共 Scoop bucket](https://github.com/Zzy-min/scoop-qling) | **`1.5.0`** | Windows：`scoop bucket add qling https://github.com/Zzy-min/scoop-qling && scoop install qling` |
 | [Scoop Extras](https://github.com/ScoopInstaller/Extras) | 未收录（PR #18307 属于无关包） | 尚未进入官方 Extras |
 
-GitHub Release、WinGet、npm 与 Scoop 是独立发布面，不应假定它们版本相同。**1.5.0 已发布到 GitHub Release、WinGet 官方源与公共 Scoop bucket**；仅 npm 仍为 1.4.1。
+GitHub Release、WinGet、npm 与 Scoop 是独立发布面，不应假定它们版本相同。**1.5.0 已全渠道发布到 GitHub Release、npm、WinGet 官方源与公共 Scoop bucket**。
 
 ## 环境要求
 
