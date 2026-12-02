@@ -123,6 +123,9 @@ describe("v1.6.1 Patch 1-6 Wiring & Hardening", () => {
       const flagshipReq = captured[captured.length - 1];
       assert.equal(flagshipReq.model, "flagship-pro");
 
+      // Explicitly trigger compaction (deterministic regardless of local/CI context-window defaults)
+      await agent.compactSessionNow({ recentKeep: 1 });
+
       // Verify Cache-Safe Fork compaction request was captured with parent system + tools + [COMPACTION_REQUEST]
       const compactReq = captured.find((req) =>
         String(req.messages?.[req.messages.length - 1]?.content ?? "").includes("[COMPACTION_REQUEST]")
