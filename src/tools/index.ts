@@ -69,6 +69,29 @@ import { ComputerUseController } from "../computer-use/controller.js";
 import type { ComputerUseTelemetrySink } from "../computer-use/telemetry.js";
 import { CuaMcpDriver, resolveDefaultCuaDriverPath } from "../computer-use/driver.js";
 import { getRuntimeExecutionIdentity, getRuntimeRootsFromEnv } from "../runtime-paths.js";
+import { executeMcpProgram } from "../mcp/code-execution-bridge.js";
+import { KillSwitchController } from "../guard/kill-switch.js";
+
+export const mcpCodeExecTool: ToolDefinition = {
+  name: "mcp_code_exec",
+  description:
+    "Execute a sandboxed JavaScript program (node --permission, zero fs/child/env access) that chains mcp.call(server, tool, args) locally and returns compact aggregated JSON.",
+  parameters: {
+    type: "object",
+    properties: {
+      code: { type: "string" },
+      allowed_tools: { type: "array", items: { type: "string" } },
+      max_calls: { type: "number" },
+      timeout_ms: { type: "number" },
+    },
+    required: ["code"],
+  },
+  readOnly: false,
+  destructive: false,
+  concurrencySafe: false,
+  scenes: ["mcp"],
+  effortHint: "medium",
+};
 
 export const toolSearchTool: ToolDefinition = {
   name: "tool_search",
@@ -310,6 +333,32 @@ export function createToolDispatcher(options: ToolDispatcherOptions = {}): ToolD
     if (toolCall.name === "use_tool") {
       const result = await runUseCatalogTool(toolCall.arguments, registry);
       return { ...result, tool_call_id: toolCall.id };
+    }
+    if (toolCall.name === "mcp_code_exec") {
+      if (!registry) {
+        return {
+          ...toolError("MCP_CATALOG_UNAVAILABLE", "MCP registry is not initialized"),
+          tool_call_id: toolCall.id,
+        };
+      }
+      const code = String(toolCall.arguments.code ?? "");
+      const allowedTools = Array.isArray(toolCall.arguments.allowed_tools)
+        ? toolCall.arguments.allowed_tools.map(String)
+        : undefined;
+      const roots = getRuntimeRootsFromEnv();
+      const killSwitch = new KillSwitchController({ stateDir: roots.fileStateDir });
+      const execRes = await executeMcpProgram(code, {
+        registry,
+        allowedTools,
+        maxCalls: Number(toolCall.arguments.max_calls ?? 16),
+        timeoutMs: Number(toolCall.arguments.timeout_ms ?? 5000),
+        killSwitch,
+      });
+      return {
+        tool_call_id: toolCall.id,
+        output: JSON.stringify(execRes, null, 2),
+        is_error: !execRes.ok,
+      };
     }
 
     const handler = handlers[toolCall.name];

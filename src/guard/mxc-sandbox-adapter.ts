@@ -13,11 +13,13 @@ import {
   type SandboxPathCheck,
 } from "./sandbox-driver.js";
 
-export type MxcBackendMode = "mxc-process" | "mxc-session";
+export type MxcBackendMode = "mxc-process" | "mxc-session" | "docker-microvm";
+export type ContainerCliBackend = "wxc-exec" | "mxc" | "docker" | "bwrap" | "seatbelt";
 
 export interface MxcRuntimeDetection {
   available: boolean;
   binaryPath?: string;
+  backend?: ContainerCliBackend;
   reason?: string;
 }
 
@@ -51,22 +53,71 @@ export function detectMxcRuntime(
   const override = env.QLING_MXC_BIN?.trim();
   if (override) {
     if (existsSync(override)) {
-      return { available: true, binaryPath: override };
+      const base = path.basename(override).toLowerCase();
+      return {
+        available: true,
+        binaryPath: override,
+        backend: base.includes("wxc-exec") ? "wxc-exec" : "mxc",
+      };
     }
     return { available: false, reason: `QLING_MXC_BIN not found: ${override}` };
   }
 
-  const exeName = platform === "win32" ? "mxc.exe" : "mxc";
+  const candidates: Array<{ exe: string; backend: ContainerCliBackend }> =
+    platform === "win32"
+      ? [
+          { exe: "wxc-exec.exe", backend: "wxc-exec" },
+          { exe: "mxc.exe", backend: "mxc" },
+        ]
+      : [
+          { exe: "wxc-exec", backend: "wxc-exec" },
+          { exe: "mxc", backend: "mxc" },
+        ];
   const pathEnv = env.PATH ?? env.Path ?? "";
   const entries = pathEnv.split(path.delimiter).filter(Boolean);
   for (const dir of entries) {
-    const candidate = path.join(dir, exeName);
-    if (existsSync(candidate)) {
-      return { available: true, binaryPath: candidate };
+    for (const c of candidates) {
+      const candidate = path.join(dir, c.exe);
+      if (existsSync(candidate)) {
+        return { available: true, binaryPath: candidate, backend: c.backend };
+      }
     }
   }
 
-  return { available: false, reason: `${exeName} not found on PATH` };
+  return { available: false, reason: `${candidates.map((c) => c.exe).join("/")} not found on PATH` };
+}
+
+export function detectOsContainerRuntime(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform
+): MxcRuntimeDetection {
+  const mxc = detectMxcRuntime(env, platform);
+  if (mxc.available) return mxc;
+
+  const candidates: Array<{ exe: string; backend: ContainerCliBackend }> =
+    platform === "win32"
+      ? [{ exe: "docker.exe", backend: "docker" }]
+      : platform === "darwin"
+        ? [
+            { exe: "sandbox-exec", backend: "seatbelt" },
+            { exe: "docker", backend: "docker" },
+          ]
+        : [
+            { exe: "bwrap", backend: "bwrap" },
+            { exe: "docker", backend: "docker" },
+          ];
+
+  const pathEnv = env.PATH ?? env.Path ?? "";
+  const entries = pathEnv.split(path.delimiter).filter(Boolean);
+  for (const dir of entries) {
+    for (const c of candidates) {
+      const candidate = path.join(dir, c.exe);
+      if (existsSync(candidate)) {
+        return { available: true, binaryPath: candidate, backend: c.backend };
+      }
+    }
+  }
+  return { available: false, reason: "No OS container runtime (wxc-exec/mxc/docker/bwrap/seatbelt) found" };
 }
 
 export function buildMxcLaunchSpec(options: {
@@ -75,6 +126,7 @@ export function buildMxcLaunchSpec(options: {
   command: string;
   args?: string[];
   binaryPath?: string;
+  backend?: ContainerCliBackend;
   egressProxyUrl?: string;
   env?: NodeJS.ProcessEnv;
   allowlistEnvKeys?: string[];
@@ -106,17 +158,52 @@ export function buildMxcLaunchSpec(options: {
   }
 
   const mxcModeFlag = options.mode === "mxc-session" ? "session" : "process";
-  const binaryPath = options.binaryPath ?? "mxc";
-  const args = [
-    "run",
-    "--mode",
-    mxcModeFlag,
-    "--workspace",
-    resolvedWorkspace,
-    "--",
-    options.command,
-    ...(options.args ?? []),
-  ];
+  const backend = options.backend ?? "mxc";
+  const binaryPath = options.binaryPath ?? backend;
+  let args: string[];
+  if (backend === "docker") {
+    args = [
+      "run",
+      "--rm",
+      "--network=host",
+      "-v",
+      `${resolvedWorkspace}:/workspace`,
+      "-w",
+      "/workspace",
+      "node:22-alpine",
+      options.command,
+      ...(options.args ?? []),
+    ];
+  } else if (backend === "bwrap") {
+    args = [
+      "--bind",
+      resolvedWorkspace,
+      resolvedWorkspace,
+      "--chdir",
+      resolvedWorkspace,
+      "--unshare-pid",
+      options.command,
+      ...(options.args ?? []),
+    ];
+  } else if (backend === "seatbelt") {
+    args = [
+      "-p",
+      `(version 1) (allow default) (deny file-write* (subpath "/")) (allow file-write* (subpath "${resolvedWorkspace}"))`,
+      options.command,
+      ...(options.args ?? []),
+    ];
+  } else {
+    args = [
+      "run",
+      "--mode",
+      mxcModeFlag,
+      "--workspace",
+      resolvedWorkspace,
+      "--",
+      options.command,
+      ...(options.args ?? []),
+    ];
+  }
 
   return {
     binaryPath,

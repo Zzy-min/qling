@@ -8,7 +8,7 @@ import { ZeroCredentialEgressProxy } from "./egress-proxy.js";
 import { KillSwitchController } from "./kill-switch.js";
 import {
   buildMxcLaunchSpec,
-  detectMxcRuntime,
+  detectOsContainerRuntime,
   type MxcBackendMode,
   type MxcLaunchSpec,
 } from "./mxc-sandbox-adapter.js";
@@ -62,13 +62,14 @@ export class IsolatedSandboxRuntime {
     const { proxyUrl } = await proxy.start();
 
     const env = req.env ?? this.options.env ?? process.env;
-    const detection = detectMxcRuntime(env);
+    const detection = detectOsContainerRuntime(env);
     const spec = buildMxcLaunchSpec({
       mode: req.mode ?? "mxc-process",
       workspaceDir: req.workspaceDir,
       command: req.command,
       args: req.args,
       binaryPath: detection.binaryPath,
+      backend: detection.backend,
       egressProxyUrl: proxyUrl,
       env,
       allowlistEnvKeys: req.allowlistEnvKeys,

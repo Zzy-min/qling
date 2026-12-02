@@ -24,7 +24,7 @@ import {
   listLocalSessionTasks,
 } from "./session-task-report.js";
 import type { WorkflowRuntime } from "./workflow-runtime.js";
-import { daemonAuthHeaders } from "./daemon-security.js";
+import { daemonAuthHeaders, isAllowedLoopbackOrigin } from "./daemon-security.js";
 import { formatAgUiSseFrame } from "./execution/ag-ui-protocol.js";
 import { KillSwitchController } from "./guard/kill-switch.js";
 import { resolveSandboxDriver } from "./guard/sandbox-driver.js";
@@ -213,9 +213,7 @@ export class DashboardServer {
   }
 
   private sameOriginAllowed(req: http.IncomingMessage): boolean {
-    const origin = req.headers.origin;
-    if (!origin) return true;
-    return origin === `http://127.0.0.1:${this.options.port}` || origin === `http://localhost:${this.options.port}`;
+    return isAllowedLoopbackOrigin(req.headers.origin, this.options.port);
   }
 
   private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {

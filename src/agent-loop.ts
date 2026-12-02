@@ -19,8 +19,11 @@ import { mcpToolsToNativeDefinitions } from "./mcp/bridge.js";
 import { MCP_CATALOG_TOOLS } from "./tools/mcp-catalog.js";
 import { ANCHORED_EDIT_TOOLS } from "./tools/anchored-edit.js";
 import { ApprovalGate } from "./guard/approval.js";
+import { KillSwitchController } from "./guard/kill-switch.js";
 import { MetricsCollector } from "./metrics/collector.js";
 import { AgentTelemetry } from "./metrics/agent-telemetry.js";
+import { TaskCostLedger, type TaskCostSummary } from "./metrics/task-cost-ledger.js";
+import { DurableEventLog } from "./session/durable-event-log.js";
 import { createOtelTraceBridge, type OtelTraceBridge } from "./execution/otel-trace.js";
 import { getPackageVersion } from "./package-version.js";
 import type { Channel } from "./channels/types.js";
@@ -407,6 +410,9 @@ export class AgentLoop extends AgentEventEmitter {
   private skillReviewAbortController: AbortController | null = null;
   private toolFailureTotal = 0;
   private jsonHookRunner: JsonHookRunner | null = null;
+  private readonly killSwitch: KillSwitchController;
+  private readonly costLedger = new TaskCostLedger();
+  private durableEventLog: DurableEventLog | null = null;
 
   constructor(
     config: Partial<AgentConfig> & { llmSources?: LlmFieldSources } = {},
@@ -451,6 +457,7 @@ export class AgentLoop extends AgentEventEmitter {
         process.env.QLING_FILE_STATE_DIR ??
         DEFAULT_QLING_DIR
     );
+    this.killSwitch = new KillSwitchController({ stateDir: this.runtimeRootDir });
     this.runTraceStore = new RunTraceStore({ rootDir: path.join(this.runtimeRootDir, "runs") });
     this.unsubscribeRunTrace = this.executionEventBus.subscribe((event) => {
       const write = this.runTraceStore.append(event).catch(() => undefined);
@@ -1088,6 +1095,12 @@ export class AgentLoop extends AgentEventEmitter {
 
   private async executeRunInternal(iterationBudget?: InnerLoopHost["iterationBudget"]): Promise<InnerLoopOutcome> {
     await this.initPromise;
+    if (this.killSwitch.isActive()) {
+      return {
+        status: "paused",
+        text: "[KILL_SWITCH_ACTIVE] 执行已被全局急停开关中止。",
+      };
+    }
     const workspaceDir = this.config.runtime?.workspaceDir || process.cwd();
     const checkpointStore = this.activeRun ? new (await import("./runtime/run-checkpoint.js")).RunCheckpointStore({
       stateDir: this.config.runtime?.fileStateDir ?? this.runtimeRootDir,
@@ -1608,6 +1621,9 @@ export class AgentLoop extends AgentEventEmitter {
 
   private configureCompactorSummarizer(): void {
     this.compactor.setSummarizer(async ({ systemPrompt, text, maxTokens, promptCache }) => {
+      if (this.killSwitch.isActive()) {
+        throw new Error("KILL_SWITCH_ACTIVE");
+      }
       const policy = resolveModelRetryPolicy();
       const model = this.stickyModel || this.config.model;
       const canForkParentCache = Boolean(
@@ -1746,8 +1762,25 @@ export class AgentLoop extends AgentEventEmitter {
     }
   }
 
+  getTaskCostSummary(): TaskCostSummary {
+    return this.costLedger.summarizeTask(this.sessionId);
+  }
+
+  exportCostOtelAttributes(): Record<string, string | number> {
+    return this.costLedger.exportOtelAttributes(this.sessionId);
+  }
+
+  isKillSwitchActive(): boolean {
+    return this.killSwitch.isActive();
+  }
+
   async shutdown(): Promise<void> {
     this.shutdownPromise ??= this.performShutdown().finally(async () => {
+      try {
+        this.durableEventLog?.close();
+      } catch {
+        // ignore sqlite close error on shutdown
+      }
       this.unsubscribeRunTrace?.();
       await Promise.all(this.pendingRunTraceWrites);
     });
@@ -2262,10 +2295,13 @@ export class AgentLoop extends AgentEventEmitter {
       }
     );
     this.lockedTemporalTier = tierSelection.lockedTier;
+    if (this.killSwitch.isActive()) {
+      throw new Error("KILL_SWITCH_ACTIVE: agent execution halted by KillSwitch");
+    }
     const primary = tierSelection.model;
     const models = [primary, ...policy.fallbackModels.filter((model) => model !== primary)];
     let partial = false;
-    return callModelWithRetry({
+    const response = await callModelWithRetry({
       policy,
       models,
       signal: this.runAbortController?.signal,
@@ -2294,6 +2330,19 @@ export class AgentLoop extends AgentEventEmitter {
       },
       onEvent: (event) => this.noteModelRetry(event, partial),
     });
+    if (response.usage) {
+      const usedModel = this.stickyModel || primary;
+      this.costLedger.recordUsage(this.sessionId, usedModel, response.usage);
+      if (process.env.QLING_DURABLE_EVENT_LOG === "1" && !this.durableEventLog) {
+        this.durableEventLog = new DurableEventLog(path.join(this.runtimeRootDir, "agent-durable.sqlite"));
+        this.durableEventLog.startRun(this.sessionId, this.sessionId, { source: "agent-loop" });
+      }
+      this.durableEventLog?.appendEvent(this.sessionId, "llm_turn", {
+        model: usedModel,
+        usage: response.usage,
+      });
+    }
+    return response;
   }
 
   private isCostBudgetExhausted(): boolean {

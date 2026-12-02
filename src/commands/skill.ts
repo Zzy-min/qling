@@ -2,6 +2,8 @@ import { SlashCommand } from "./types.js";
 import { runSkill, getSkillDirs } from "../tools/skill.js";
 import { listSkills, searchSkills } from "../skills/registry.js";
 import { curateSkillCatalog } from "../skills/skill-catalog.js";
+import { approveAndPromoteSkillDraft, listSkillDrafts } from "../skills/draft-approval.js";
+import { getRuntimeRootsFromEnv } from "../runtime-paths.js";
 import { openOptionPickerOrFallback } from "../tui/option-picker-helpers.js";
 import { formatSkillSummaryLines, summarizeSkillOutput } from "../tui/skill-summary.js";
 
@@ -9,7 +11,7 @@ export const skillCommand: SlashCommand = {
   name: "/skill",
   aliases: ["/技能"],
   description: "技能切换器：选择可执行/可读的本地 skill",
-  usage: "/skill [list|search <query>|name [--full]|archived]",
+  usage: "/skill [list|search <query>|drafts|approve <name>|name [--full]|archived]",
   execute: async (args, context) => {
     const [subcommand, ...rest] = args;
     const normalized = String(subcommand ?? "").trim().toLowerCase();
@@ -144,6 +146,45 @@ export const skillCommand: SlashCommand = {
         return;
       }
       await openSkillPicker(q);
+      return;
+    }
+
+    if (normalized === "drafts") {
+      const roots = getRuntimeRootsFromEnv();
+      const draftsDir = `${roots.fileStateDir}/skill-drafts`;
+      const drafts = await listSkillDrafts(draftsDir);
+      if (drafts.length === 0) {
+        context.writeLine("(暂无待审核技能草案)");
+        return;
+      }
+      for (const d of drafts) {
+        context.writeLine(`- ${d.name}  sha256=${d.sha256.slice(0, 12)}  (${d.draftPath})`);
+      }
+      return;
+    }
+
+    if (normalized === "approve") {
+      const target = rest.join(" ").trim();
+      if (!target) {
+        context.writeError("用法: /skill approve <name>");
+        return;
+      }
+      const roots = getRuntimeRootsFromEnv();
+      const draftsDir = `${roots.fileStateDir}/skill-drafts`;
+      const drafts = await listSkillDrafts(draftsDir);
+      const match = drafts.find((d) => d.name === target);
+      if (!match) {
+        context.writeError(`未找到技能草案: ${target}`);
+        return;
+      }
+      const promoted = await approveAndPromoteSkillDraft({
+        draftPath: match.draftPath,
+        activeSkillsDir: `${roots.fileStateDir}/skills`,
+        ledgerPath: `${roots.fileStateDir}/skill-trust-ledger.json`,
+      });
+      context.writeLine(
+        `✅ 已批准并签入技能 ${promoted.skillName} (sha256=${promoted.sha256.slice(0, 12)})`
+      );
       return;
     }
 

@@ -4,7 +4,11 @@
 // ============================================================
 
 import path from "node:path";
-import { detectMxcRuntime, MxcSandboxDriver } from "./mxc-sandbox-adapter.js";
+import {
+  detectMxcRuntime,
+  detectOsContainerRuntime,
+  MxcSandboxDriver,
+} from "./mxc-sandbox-adapter.js";
 
 export type SandboxDriverKind =
   | "soft-path"
@@ -115,6 +119,17 @@ export function resolveSandboxDriver(
 
   if (normalized === "mxc-process" || normalized === "mxc-session") {
     const detection = detectMxcRuntime(env);
+    if (detection.available) {
+      return {
+        driver: new MxcSandboxDriver(normalized, detection),
+        requestedKind: normalized,
+        fallbackApplied: false,
+      };
+    }
+  }
+
+  if (normalized === "docker-microvm") {
+    const detection = detectOsContainerRuntime(env);
     if (detection.available) {
       return {
         driver: new MxcSandboxDriver(normalized, detection),

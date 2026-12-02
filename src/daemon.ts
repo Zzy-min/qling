@@ -26,11 +26,20 @@ import {
 import { KillSwitchController } from "./guard/kill-switch.js";
 import { DurableEventLog } from "./session/durable-event-log.js";
 import {
+  TemporalDurableAdapter,
+  type DurableExecutionBackend,
+} from "./session/durable-temporal-adapter.js";
+import { HeartbeatRunner } from "./session/heartbeat-runner.js";
+import { ChannelRegistry } from "./channels/registry.js";
+import {
+  createGatewayChallenge,
   getOrCreateDaemonToken,
+  isAllowedLoopbackOrigin,
   isDaemonRequestAuthorized,
   readJsonBody,
   resolveDaemonBinding,
   resolveDaemonBodyLimit,
+  verifyGatewayChallengeResponse,
 } from "./daemon-security.js";
 
 const HOME_DIR = os.homedir();
@@ -120,7 +129,8 @@ export interface DaemonControlPlaneContext {
   missionScheduler: DaemonMissionScheduler;
   activeMissionAgents: Map<string, AgentLoop>;
   killSwitch: KillSwitchController;
-  durableLog: DurableEventLog;
+  durableLog: DurableExecutionBackend;
+  channels?: ChannelRegistry;
 }
 
 export interface DaemonControlPlaneResult {
@@ -170,7 +180,7 @@ export async function handleDaemonControlPlaneRoute(
     return { status: 200, body: await ctx.killSwitch.reset() };
   }
 
-  if (pathname === "/durable/runs" && method === "GET") {
+  if (pathname === "/durable/runs" && method === "GET" && ctx.durableLog instanceof DurableEventLog) {
     const sessionId = searchParams.get("sessionId") || undefined;
     const status = searchParams.get("status") as
       | "running"
@@ -188,17 +198,31 @@ export async function handleDaemonControlPlaneRoute(
     };
   }
 
+  if (pathname === "/channels/approval-callback" && method === "POST") {
+    const data = await readBody();
+    const channelName = String(data.channel ?? "").trim();
+    const requestId = String(data.requestId ?? "").trim();
+    const decision = data.decision === "allow" ? "allow" : "deny";
+    const ch = ctx.channels?.get(channelName) as
+      | { resolveApproval?: (id: string, resp: { requestId: string; decision: "allow" | "deny"; timestamp: number }) => boolean }
+      | undefined;
+    const resolved = ch?.resolveApproval
+      ? ch.resolveApproval(requestId, { requestId, decision, timestamp: Date.now() })
+      : false;
+    return { status: resolved ? 200 : 404, body: { ok: resolved, channel: channelName, requestId } };
+  }
+
   const durableMatch = /^\/durable\/runs\/([^/]+)\/(events|suspend|resume)$/.exec(pathname);
   if (durableMatch) {
     const runId = decodeURIComponent(durableMatch[1]);
     const action = durableMatch[2];
     if (action === "events" && method === "GET") {
-      const run = ctx.durableLog.getRun(runId);
+      const run = await ctx.durableLog.getRun(runId);
       if (!run) {
         return { status: 404, body: { error: `Durable run not found: ${runId}` } };
       }
       const afterSeq = Number(searchParams.get("afterSeq") ?? 0);
-      const resumed = ctx.durableLog.resumeRun(runId, Number.isFinite(afterSeq) ? afterSeq : 0);
+      const resumed = await ctx.durableLog.resumeRun(runId, Number.isFinite(afterSeq) ? afterSeq : 0);
       return { status: 200, body: { run: resumed.run, events: resumed.events } };
     }
     if (action === "suspend" && method === "POST") {
@@ -207,14 +231,14 @@ export async function handleDaemonControlPlaneRoute(
         data.checkpoint && typeof data.checkpoint === "object"
           ? (data.checkpoint as Record<string, unknown>)
           : data;
-      return { status: 200, body: ctx.durableLog.suspendRun(runId, checkpoint) };
+      return { status: 200, body: await ctx.durableLog.suspendRun(runId, checkpoint) };
     }
     if (action === "resume" && method === "POST") {
       const data = await readBody();
       const afterSeq = Number(data.afterSeq ?? searchParams.get("afterSeq") ?? 0);
       return {
         status: 200,
-        body: ctx.durableLog.resumeRun(runId, Number.isFinite(afterSeq) ? afterSeq : 0),
+        body: await ctx.durableLog.resumeRun(runId, Number.isFinite(afterSeq) ? afterSeq : 0),
       };
     }
   }
@@ -260,8 +284,8 @@ export async function handleDaemonControlPlaneRoute(
       promptText,
       sessionId
     );
-    ctx.durableLog.startRun(mission.id, sessionId, { source: "a2a" });
-    ctx.durableLog.appendEvent(mission.id, "a2a_task_submitted", { sessionId });
+    await ctx.durableLog.startRun(mission.id, sessionId, { source: "a2a" });
+    await ctx.durableLog.appendEvent(mission.id, "a2a_task_submitted", { sessionId });
     ctx.missionScheduler.enqueue(mission.id, {
       name: mission.name,
       description: mission.description,
@@ -420,7 +444,32 @@ async function main() {
   const bearerToken = authEnabled ? await getOrCreateDaemonToken(stateDir) : "";
   const activeMissionAgents = new Map<string, AgentLoop>();
   const killSwitch = new KillSwitchController({ stateDir });
-  const durableLog = new DurableEventLog(path.join(stateDir, "durable-events.sqlite"));
+  const durableDbPath = path.join(stateDir, "durable-events.sqlite");
+  const durableLog: DurableExecutionBackend = process.env.QLING_TEMPORAL_BRIDGE_URL
+    ? new TemporalDurableAdapter({
+        dbPath: durableDbPath,
+        temporalBridgeUrl: process.env.QLING_TEMPORAL_BRIDGE_URL,
+      })
+    : new DurableEventLog(durableDbPath);
+  const channels = new ChannelRegistry();
+  const heartbeatIntervalMs = Number(process.env.QLING_HEARTBEAT_INTERVAL_MS);
+  const heartbeatRunner =
+    Number.isFinite(heartbeatIntervalMs) && heartbeatIntervalMs > 0
+      ? new HeartbeatRunner({
+          intervalMs: heartbeatIntervalMs,
+          killSwitch,
+          observe: async () => {
+            const items = manager.listMissions().filter((m) => m.status === "queued");
+            return { hasWork: items.length > 0, context: { queued: items.length } };
+          },
+          reason: async () => ({ shouldAct: true }),
+          act: async () => {
+            const dispatched = missionScheduler.schedule();
+            return { ok: true, summary: `scheduled=${dispatched.length}` };
+          },
+        })
+      : null;
+  heartbeatRunner?.start();
   const rawMaxConcurrent = Number(process.env.QLING_DAEMON_MAX_CONCURRENT_MISSIONS);
   const missionScheduler = new DaemonMissionScheduler({
     manager,
@@ -468,7 +517,33 @@ async function main() {
         return;
       }
 
-      if (authEnabled && !isDaemonRequestAuthorized(req, bearerToken)) {
+      if (!isAllowedLoopbackOrigin(req.headers.origin)) {
+        res.writeHead(403);
+        res.end(JSON.stringify({ error: "Forbidden origin", code: "DAEMON_FORBIDDEN_ORIGIN" }));
+        return;
+      }
+
+      if (url.pathname === "/auth/challenge" && req.method === "POST") {
+        const challengeSecret = bearerToken || "qling-loopback-challenge";
+        res.end(JSON.stringify(createGatewayChallenge(challengeSecret)));
+        return;
+      }
+
+      const challengeHeader = req.headers["x-qling-challenge-response"];
+      const challengeOk =
+        typeof challengeHeader === "string" &&
+        (() => {
+          try {
+            return verifyGatewayChallengeResponse(
+              JSON.parse(challengeHeader),
+              bearerToken || "qling-loopback-challenge"
+            );
+          } catch {
+            return false;
+          }
+        })();
+
+      if (authEnabled && !isDaemonRequestAuthorized(req, bearerToken) && !challengeOk) {
         res.writeHead(401, { "WWW-Authenticate": "Bearer" });
         res.end(JSON.stringify({ error: "Unauthorized", code: "DAEMON_UNAUTHORIZED" }));
         return;
@@ -485,6 +560,7 @@ async function main() {
           activeMissionAgents,
           killSwitch,
           durableLog,
+          channels,
         }
       );
       if (controlResult) {
@@ -687,6 +763,7 @@ async function main() {
   });
 
   const shutdown = () => {
+    heartbeatRunner?.stop();
     try {
       durableLog.close();
     } catch {

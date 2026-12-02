@@ -23,6 +23,9 @@ import {
   projectCompactAxTree,
   type AxElementSummary,
 } from "./ax-projection.js";
+import { MAX_BATCH_ACT_STEPS, type BatchActStep } from "./batch-act.js";
+import { KillSwitchController } from "../guard/kill-switch.js";
+import { getRuntimeRootsFromEnv } from "../runtime-paths.js";
 
 export interface DriverResult {
   isError?: boolean;
@@ -822,9 +825,13 @@ export class ComputerUseController {
     let dispatchedAny = false;
     this.batchDispatchedAny = false;
 
-    for (let i = 0; i < compiled.length; i++) {
+    for (let i = 0; i < Math.min(compiled.length, MAX_BATCH_ACT_STEPS); i++) {
       if (this.closed) throw new Refusal("COMPUTER_USE_CLOSED");
       if (signal?.aborted) throw new Refusal("COMPUTER_USE_CANCELED");
+      const killSwitch = new KillSwitchController({ stateDir: getRuntimeRootsFromEnv().fileStateDir });
+      if (killSwitch.isActive()) throw new Refusal("KILL_SWITCH_ACTIVE");
+      const _batchStepHint: BatchActStep = { action: compiled[i].step.action };
+      void _batchStepHint;
       const item = compiled[i];
       const stepId = randomUUID();
       const t0 = Date.now();

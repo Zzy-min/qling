@@ -77,7 +77,7 @@ export const computerActionSchema = z.object({
   duration_ms: z.number().int().min(50).max(10_000).optional(),
   auto_capture: z.boolean().optional(),
   settle_ms: z.number().int().min(0).max(3_000).optional(),
-  steps: z.array(batchStepSchema).min(1).max(12).optional(),
+  steps: z.array(batchStepSchema).min(1).max(64).optional(),
   stop_on_error: z.boolean().optional(),
   delivery_mode: z.enum(["background", "foreground"]).optional(),
 }).strict();

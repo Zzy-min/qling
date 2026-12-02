@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import * as fs from "node:fs";
 import * as fsp from "node:fs/promises";
 import * as os from "node:os";
@@ -145,4 +145,60 @@ async function readValidToken(tokenPath: string): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+export function isAllowedLoopbackOrigin(
+  origin: string | undefined,
+  expectedPort?: number
+): boolean {
+  if (!origin) return true;
+  if (origin === "null") return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (!isLoopbackHost(parsed.hostname)) return false;
+  if (expectedPort !== undefined) {
+    const portNum = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
+    return portNum === expectedPort;
+  }
+  return true;
+}
+
+export interface GatewayChallenge {
+  nonce: string;
+  expiresAt: number;
+  signature: string;
+}
+
+export function createGatewayChallenge(secret: string, ttlMs = 60_000): GatewayChallenge {
+  const nonce = randomBytes(16).toString("hex");
+  const expiresAt = Date.now() + Math.max(1000, Math.floor(ttlMs));
+  const signature = createHmac("sha256", secret)
+    .update(`${nonce}:${expiresAt}`, "utf8")
+    .digest("hex");
+  return { nonce, expiresAt, signature };
+}
+
+export function verifyGatewayChallengeResponse(
+  input: { nonce: string; expiresAt: number; signature: string },
+  secret: string,
+  nowMs = Date.now()
+): boolean {
+  if (!input.nonce || !Number.isFinite(input.expiresAt) || input.expiresAt < nowMs) {
+    return false;
+  }
+  const expected = createHmac("sha256", secret)
+    .update(`${input.nonce}:${input.expiresAt}`, "utf8")
+    .digest();
+  let provided: Buffer;
+  try {
+    provided = Buffer.from(String(input.signature ?? ""), "hex");
+  } catch {
+    return false;
+  }
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
 }

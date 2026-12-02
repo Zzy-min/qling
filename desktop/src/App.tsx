@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ApprovalsView } from "./components/ApprovalsView";
+import { GovernancePanel } from "./components/GovernancePanel";
 import { ChatWorkbench } from "./components/ChatWorkbench";
 import { CommandPalette } from "./components/CommandPalette";
 import { ComputerUseMiniPip } from "./components/ComputerUseMiniPip";
@@ -228,13 +229,33 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
         ) : null}
 
         {wb.activeView === "approvals" ? (
-          <ApprovalsView
-            client={client}
-            pendingApprovals={wb.pendingApprovals}
-            permissionMode={activeSession.permissionMode}
-            onResolveApproval={wb.resolveApproval}
-            onChangePermissionMode={wb.setPermissionMode}
-          />
+          <div style={{ display: "flex", flexDirection: "column", gap: 12, flex: 1, minHeight: 0, overflow: "auto" }}>
+            <GovernancePanel
+              posture={{
+                killSwitchActive: false,
+                sandboxKind: "soft-path",
+                a2aProtocolVersion: "1.0.0",
+              }}
+              cards={wb.pendingApprovals.map((item) => ({
+                surfaceId: `approval-${item.requestId}`,
+                title: `审批请求：${item.toolName}`,
+                severity: "warning" as const,
+                summary: item.reason ?? "等待人工确认",
+                requestId: item.requestId,
+              }))}
+              onToggleKillSwitch={async (nextActive) => {
+                wb.pushToast(nextActive ? "已在控制面请求激活急停" : "已请求解除急停", nextActive ? "warn" : "info");
+              }}
+              onResolveSurfaceAction={wb.resolveApproval}
+            />
+            <ApprovalsView
+              client={client}
+              pendingApprovals={wb.pendingApprovals}
+              permissionMode={activeSession.permissionMode}
+              onResolveApproval={wb.resolveApproval}
+              onChangePermissionMode={wb.setPermissionMode}
+            />
+          </div>
         ) : null}
 
         {wb.activeView === "settings" ? (

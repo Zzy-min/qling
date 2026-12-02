@@ -35,6 +35,9 @@ import { randomUUID } from "node:crypto";
 import { getSubagentCoordinator, type SubtaskSpec } from "../agents/coordinator.js";
 import { SubagentWorktreeManager } from "../agents/worktree-manager.js";
 import { isRelativePathOwned, normalizeOwnedPaths } from "../agents/ownership.js";
+import { SwarmWaveExecutor } from "../agent/swarm-executor.js";
+import type { AgentCapabilityProfile, SwarmNode } from "../agents/swarm-router.js";
+import { KillSwitchController } from "../guard/kill-switch.js";
 
 const SUBTASK_TOOL_POOL = [
   bashTool,
@@ -166,12 +169,50 @@ function buildRunnerConfig(
 export async function runSubtask(args: {
   task?: string;
   tasks?: unknown;
+  swarm_nodes?: unknown;
   context?: string;
   role?: string;
   max_iterations?: number;
   timeout_ms?: number;
   owned_paths?: unknown;
 }): Promise<ToolResult> {
+  if (Array.isArray(args.swarm_nodes) && args.swarm_nodes.length > 0) {
+    const roots = getRuntimeRootsFromEnv();
+    const killSwitch = new KillSwitchController({ stateDir: roots.fileStateDir });
+    const swarmNodes = args.swarm_nodes as SwarmNode[];
+    const defaultProfiles: AgentCapabilityProfile[] = [
+      { id: "swarm-explore", role: "explore", capabilities: [], maxConcurrency: 4, costTier: "fast" },
+      { id: "swarm-implement", role: "implement", capabilities: [], maxConcurrency: 2, costTier: "balanced" },
+      { id: "swarm-review", role: "review", capabilities: [], maxConcurrency: 4, costTier: "balanced" },
+    ];
+    const executor = new SwarmWaveExecutor({
+      runId: `subtask-swarm-${randomUUID().slice(0, 8)}`,
+      killSwitch,
+      failurePolicy: "continue-independent",
+      executeNode: async ({ node, dependencyOutputs }) => {
+        const depsCtx = Object.keys(dependencyOutputs).length
+          ? `\nUpstream:\n${JSON.stringify(dependencyOutputs)}`
+          : "";
+        const single = await runSubtask({
+          task: node.objective,
+          context: `${args.context ?? ""}${depsCtx}`.trim() || undefined,
+          role: node.role === "implement" || node.role === "review" ? node.role : "explore",
+          max_iterations: args.max_iterations,
+          timeout_ms: args.timeout_ms,
+          owned_paths: node.ownedPaths,
+        });
+        if (single.is_error) {
+          throw new Error(single.output);
+        }
+        return single.output;
+      },
+    });
+    const report = await executor.execute(swarmNodes, defaultProfiles);
+    return {
+      ...toolSuccess(JSON.stringify(report, null, 2)),
+      is_error: report.status !== "succeeded",
+    };
+  }
   // Load the AgentLoop-backed runner only after this tool module is initialized.
   // This keeps direct SDK/tool use from entering the tools -> AgentLoop -> tools ESM cycle.
   const { SubtaskRunner } = await import("../agent/subtask.js");

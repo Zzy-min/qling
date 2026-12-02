@@ -10,6 +10,9 @@ import { stat } from "fs/promises";
 import { ToolDefinition, ToolResult } from "../types.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 import { getRuntimeExecutionIdentity, getRuntimeRootsFromEnv, resolveToolPath } from "../runtime-paths.js";
+import { KillSwitchController } from "../guard/kill-switch.js";
+import { resolveSandboxDriver } from "../guard/sandbox-driver.js";
+import { IsolatedSandboxRuntime, type PreparedSandboxLaunch } from "../guard/sandbox-runtime.js";
 
 const MAX_COMMAND_LENGTH = 5000;
 const MAX_OUTPUT_BYTES = 1024 * 1024; // 1MB per stream
@@ -215,6 +218,10 @@ export async function runBash(
 
   const background = Boolean(args.background);
   const roots = getRuntimeRootsFromEnv();
+  const killSwitch = new KillSwitchController({ stateDir: roots.fileStateDir });
+  if (killSwitch.isActive()) {
+    return toolError("KILL_SWITCH_ACTIVE", "Execution blocked by active KillSwitch");
+  }
   const cwdInput = String(args.cwd ?? ".").trim();
   const cwd = resolveToolPath(cwdInput, roots, "workspace");
   let selectedRuntime = process.env.QLING_CODE_RUNTIME;
@@ -307,17 +314,36 @@ export async function runBash(
   }
 
   const timeoutSec = Math.max(1, Math.min(300, args.timeout ?? 60));
+  const sandboxResolution = resolveSandboxDriver();
+  let preparedIsolation: PreparedSandboxLaunch | null = null;
+  if (!sandboxResolution.fallbackApplied && sandboxResolution.driver.kind !== "soft-path") {
+    const allowedHosts = String(process.env.QLING_EGRESS_ALLOWLIST ?? "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    preparedIsolation = await new IsolatedSandboxRuntime({ killSwitch }).prepareLaunch({
+      mode: sandboxResolution.driver.kind,
+      workspaceDir: roots.workspaceDir ?? cwd,
+      command: launch.shell,
+      args: launch.shellArgs,
+      allowedHosts,
+    });
+  }
 
   return new Promise((resolve) => {
     const timeout = timeoutSec * 1000;
-    const isWinCmd = process.platform === "win32" && launch.shell.toLowerCase() === "cmd.exe";
-    const spawnArgs =
-      isWinCmd && launch.shellArgs.length === 2 && launch.shellArgs[0] === "/c"
+    const isWinCmd = !preparedIsolation && process.platform === "win32" && launch.shell.toLowerCase() === "cmd.exe";
+    const spawnCmd = preparedIsolation ? preparedIsolation.spec.binaryPath : launch.shell;
+    const spawnArgs = preparedIsolation
+      ? preparedIsolation.spec.args
+      : isWinCmd && launch.shellArgs.length === 2 && launch.shellArgs[0] === "/c"
         ? ["/d", "/s", "/c", `"${launch.shellArgs[1]}"`]
         : launch.shellArgs;
-    const proc = spawn(launch.shell, spawnArgs, {
+    const proc = spawn(spawnCmd, spawnArgs, {
       cwd,
-      env: buildSafeEnv(args.env_allowlist ?? [], args.env_inject ?? {}),
+      env: preparedIsolation
+        ? preparedIsolation.spec.env
+        : buildSafeEnv(args.env_allowlist ?? [], args.env_inject ?? {}),
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
       ...(isWinCmd ? { windowsVerbatimArguments: true } : {}),
@@ -480,6 +506,11 @@ export async function runBash(
     }
 
     const cleanup = () => {
+      if (preparedIsolation) {
+        const iso = preparedIsolation;
+        preparedIsolation = null;
+        void iso.dispose().catch(() => undefined);
+      }
       clearTimeout(timer);
       if (killEscalationTimer !== undefined) {
         clearTimeout(killEscalationTimer);
