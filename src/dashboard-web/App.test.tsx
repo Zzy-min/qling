@@ -350,3 +350,54 @@ test("opens permissions, artifacts, and system diagnostic drawers with real API 
   expect(await screen.findByText("v22.23.3")).toBeInTheDocument();
   expect(screen.getByText("96 MB")).toBeInTheDocument();
 });
+
+test("system drawer displays governance posture and toggles kill-switch", async () => {
+  let killActive = false;
+
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.includes("/api/system/overview")) {
+      return new Response(JSON.stringify({
+        nodeVersion: "v22.23.3",
+        platform: "win32",
+        arch: "x64",
+        uptimeSec: 12,
+        memoryRssMb: 64,
+        daemonHealthy: true,
+        permissionMode: "ask",
+        sessionId: "session-test",
+        turnCount: 1,
+        sessionTokens: 100,
+        contextLimit: null,
+        permissions: { defaultMode: "ask", rules: [] },
+      }), { status: 200 });
+    }
+    if (url.includes("/api/governance/kill-switch")) {
+      killActive = !killActive;
+      return new Response(JSON.stringify({
+        killSwitch: { active: killActive },
+        sandbox: { activeKind: "soft-path", fallbackApplied: false },
+        a2a: { protocolVersion: "1.0.0", skillsCount: 3, discoveryPath: "/.well-known/agent-card.json" },
+      }), { status: 200 });
+    }
+    if (url.includes("/api/governance")) {
+      return new Response(JSON.stringify({
+        killSwitch: { active: killActive },
+        sandbox: { activeKind: "soft-path", fallbackApplied: false },
+        a2a: { protocolVersion: "1.0.0", skillsCount: 3, discoveryPath: "/.well-known/agent-card.json" },
+      }), { status: 200 });
+    }
+    return new Response(JSON.stringify(snapshot), { status: 200 });
+  }));
+
+  const user = userEvent.setup();
+  render(<App />);
+  await screen.findByText("扫描依赖边界");
+
+  await user.click(screen.getByRole("button", { name: "系统诊断" }));
+  expect(await screen.findByText("安全治理与急停控制")).toBeInTheDocument();
+  expect(screen.getByText("运行正常")).toBeInTheDocument();
+
+  await user.click(screen.getByRole("button", { name: "触发急停" }));
+  expect(await screen.findByText("急停已激活")).toBeInTheDocument();
+});

@@ -76,6 +76,26 @@ function sendJson(res: http.ServerResponse, status: number, value: unknown): voi
   res.end(JSON.stringify(value));
 }
 
+async function readBoundedJsonBody(
+  req: http.IncomingMessage,
+  maxBytes = 16 * 1024
+): Promise<Record<string, unknown>> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new Error("Request body too large");
+    }
+    chunks.push(buf);
+  }
+  const text = Buffer.concat(chunks).toString("utf8").trim();
+  if (!text) return {};
+  const parsed = JSON.parse(text);
+  return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : {};
+}
+
 function summaryFor(tasks: DashboardTask[]): DashboardSnapshot["summary"] {
   const summary: DashboardSnapshot["summary"] = {
     total: tasks.length,
@@ -280,6 +300,25 @@ export class DashboardServer {
         return;
       }
       if (url.pathname === "/api/governance" && req.method === "GET") {
+        sendJson(res, 200, this.buildGovernanceSnapshot());
+        return;
+      }
+      if (url.pathname === "/api/governance/kill-switch" && req.method === "POST") {
+        const body = await readBoundedJsonBody(req);
+        const roots = getRuntimeRootsFromEnv();
+        const controller = new KillSwitchController({ stateDir: roots.fileStateDir });
+        if (body.action === "engage") {
+          const reason =
+            typeof body.reason === "string" && body.reason.trim()
+              ? body.reason.trim()
+              : "dashboard_operator";
+          await controller.engage(reason, "dashboard");
+        } else if (body.action === "reset") {
+          await controller.reset();
+        } else {
+          sendJson(res, 400, { error: "action must be 'engage' or 'reset'" });
+          return;
+        }
         sendJson(res, 200, this.buildGovernanceSnapshot());
         return;
       }

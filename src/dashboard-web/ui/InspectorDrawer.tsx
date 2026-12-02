@@ -14,6 +14,12 @@ interface PermissionsPayload {
   env?: { guardDefault: string | null; compatMode: string | null };
 }
 
+interface GovernancePayload {
+  killSwitch: { active: boolean; reason?: string; triggeredBy?: string };
+  sandbox: { activeKind: string; fallbackApplied: boolean };
+  a2a: { protocolVersion: string; skillsCount: number; discoveryPath: string };
+}
+
 interface InspectorDrawerProps {
   active: WorkbenchDrawerId;
   snapshot: DashboardSnapshot | null;
@@ -32,6 +38,7 @@ export function InspectorDrawer({
   const [permissions, setPermissions] = useState<PermissionsPayload | null>(null);
   const [artifacts, setArtifacts] = useState<DashboardArtifactItem[]>([]);
   const [overview, setOverview] = useState<DashboardSystemOverview | null>(null);
+  const [governance, setGovernance] = useState<GovernancePayload | null>(null);
   const [expandedPath, setExpandedPath] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -49,9 +56,22 @@ export function InspectorDrawer({
         const body = (await res.json()) as { artifacts?: DashboardArtifactItem[] };
         setArtifacts(Array.isArray(body.artifacts) ? body.artifacts : []);
       } else if (active === "system") {
-        const res = await fetch("/api/system/overview");
-        if (!res.ok) throw new Error(`系统诊断加载失败 (${res.status})`);
-        setOverview((await res.json()) as DashboardSystemOverview);
+        const [sysRes, govRes] = await Promise.all([
+          fetch("/api/system/overview"),
+          fetch("/api/governance").catch(() => null),
+        ]);
+        if (!sysRes.ok) throw new Error(`系统诊断加载失败 (${sysRes.status})`);
+        setOverview((await sysRes.json()) as DashboardSystemOverview);
+        if (govRes && govRes.ok) {
+          const parsedGov = (await govRes.json()) as Partial<GovernancePayload>;
+          if (parsedGov && parsedGov.killSwitch && typeof parsedGov.killSwitch.active === "boolean") {
+            setGovernance(parsedGov as GovernancePayload);
+          } else {
+            setGovernance(null);
+          }
+        } else {
+          setGovernance(null);
+        }
       }
     } catch (err) {
       setError(messageOf(err));
@@ -71,6 +91,23 @@ export function InspectorDrawer({
       const res = await fetch(`/api/control/${action}`, { method: "POST" });
       if (!res.ok) throw new Error(`控制指令失败 (${res.status})`);
       onNotify(action === "pause" ? "已发送运行时暂停信号" : "已发送运行时恢复信号");
+    } catch (err) {
+      onNotify(messageOf(err), "error");
+    }
+  };
+
+  const toggleKillSwitch = async () => {
+    const action = governance?.killSwitch.active ? "reset" : "engage";
+    try {
+      const res = await fetch("/api/governance/kill-switch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      if (!res.ok) throw new Error(`急停控制失败 (${res.status})`);
+      const next = (await res.json()) as GovernancePayload;
+      setGovernance(next);
+      onNotify(next.killSwitch.active ? "已激活全局急停 (KillSwitch)" : "已解除全局急停");
     } catch (err) {
       onNotify(messageOf(err), "error");
     }
@@ -209,32 +246,52 @@ export function InspectorDrawer({
         )}
 
         {active === "system" && !loading && (
-          <div className="overview-grid">
-            <div className="overview-cell">
-              <span>Node 运行时</span>
-              <strong>{overview?.nodeVersion ?? "—"}</strong>
+          <>
+            <div className="overview-grid">
+              <div className="overview-cell">
+                <span>Node 运行时</span>
+                <strong>{overview?.nodeVersion ?? "—"}</strong>
+              </div>
+              <div className="overview-cell">
+                <span>运行平台</span>
+                <strong>{overview ? `${overview.platform} (${overview.arch})` : "win32"}</strong>
+              </div>
+              <div className="overview-cell">
+                <span>内存占用 (RSS)</span>
+                <strong>{overview ? `${overview.memoryRssMb} MB` : "—"}</strong>
+              </div>
+              <div className="overview-cell">
+                <span>运行时长</span>
+                <strong>{overview ? `${overview.uptimeSec}s` : "—"}</strong>
+              </div>
+              <div className="overview-cell">
+                <span>活跃会话轮次</span>
+                <strong>{overview?.turnCount ?? snapshot?.agentLive?.turnCount ?? 0}</strong>
+              </div>
+              <div className="overview-cell">
+                <span>会话 Token 消耗</span>
+                <strong>{compactNumber(overview?.sessionTokens ?? snapshot?.budget?.sessionTokens ?? 0)}</strong>
+              </div>
             </div>
-            <div className="overview-cell">
-              <span>运行平台</span>
-              <strong>{overview ? `${overview.platform} (${overview.arch})` : "win32"}</strong>
-            </div>
-            <div className="overview-cell">
-              <span>内存占用 (RSS)</span>
-              <strong>{overview ? `${overview.memoryRssMb} MB` : "—"}</strong>
-            </div>
-            <div className="overview-cell">
-              <span>运行时长</span>
-              <strong>{overview ? `${overview.uptimeSec}s` : "—"}</strong>
-            </div>
-            <div className="overview-cell">
-              <span>活跃会话轮次</span>
-              <strong>{overview?.turnCount ?? snapshot?.agentLive?.turnCount ?? 0}</strong>
-            </div>
-            <div className="overview-cell">
-              <span>会话 Token 消耗</span>
-              <strong>{compactNumber(overview?.sessionTokens ?? snapshot?.budget?.sessionTokens ?? 0)}</strong>
-            </div>
-          </div>
+            {governance && (
+              <div className="permission-rule-row" style={{ marginTop: "12px" }}>
+                <div className="permission-rule-top">
+                  <strong>安全治理与急停控制</strong>
+                  <span className={`decision-badge ${governance.killSwitch.active ? "decision-deny" : "decision-allow"}`}>
+                    {governance.killSwitch.active ? "急停已激活" : "运行正常"}
+                  </span>
+                </div>
+                <small>
+                  沙箱驱动：{governance.sandbox.activeKind} · A2A 协议：v{governance.a2a.protocolVersion}
+                </small>
+                <div className="workbench-toolbar-group" style={{ marginTop: "8px" }}>
+                  <button type="button" className="control-pill" onClick={() => void toggleKillSwitch()}>
+                    {governance.killSwitch.active ? "解除急停" : "触发急停"}
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
     </section>
