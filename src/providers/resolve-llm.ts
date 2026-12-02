@@ -518,3 +518,89 @@ export function isProviderCredentialReady(
     message: envName ? `未配置环境变量 ${envName}` : "缺少 API Key",
   };
 }
+
+// ============================================================
+// SWE-Router Temporal Tier Routing (Don't Break the Cache)
+// ============================================================
+
+export type TemporalTier = "explorer" | "flagship";
+
+export interface TemporalTierPolicy {
+  primaryModel: string;
+  explorerModel?: string;
+  explorerMaxTurns?: number;
+  env?: EnvLike;
+}
+
+export interface TemporalTierInput {
+  turnIndex: number;
+  lockedTier?: TemporalTier;
+  escalated?: boolean;
+  complexity?: "low" | "medium" | "high";
+  hasMutations?: boolean;
+}
+
+export interface TemporalTierSelection {
+  tier: TemporalTier;
+  model: string;
+  lockedTier: TemporalTier;
+  cacheBoundaryAction: "keep_prefix" | "fork_clean_subtask";
+  reason: string;
+}
+
+export function resolveTemporalTierSelection(
+  policy: TemporalTierPolicy,
+  input: TemporalTierInput
+): TemporalTierSelection {
+  const explorerModel =
+    policy.explorerModel?.trim() ||
+    String(policy.env?.QLING_EXPLORER_MODEL ?? "").trim() ||
+    "";
+  const explorerMaxTurns = Math.max(0, Math.floor(policy.explorerMaxTurns ?? 2));
+  const turnIndex = Math.max(1, Math.floor(input.turnIndex || 1));
+
+  // Once locked on flagship, never downgrade mid-session (Don't Break the Cache).
+  if (input.lockedTier === "flagship" || !explorerModel || explorerModel === policy.primaryModel) {
+    return {
+      tier: "flagship",
+      model: policy.primaryModel,
+      lockedTier: "flagship",
+      cacheBoundaryAction: "keep_prefix",
+      reason:
+        input.lockedTier === "flagship"
+          ? "flagship_locked_preserve_kv_cache"
+          : "no_distinct_explorer_model",
+    };
+  }
+
+  const shouldEscalate =
+    input.escalated === true ||
+    input.complexity === "high" ||
+    input.hasMutations === true ||
+    turnIndex > explorerMaxTurns;
+
+  if (shouldEscalate) {
+    return {
+      tier: "flagship",
+      model: policy.primaryModel,
+      lockedTier: "flagship",
+      cacheBoundaryAction: input.lockedTier === "explorer" ? "fork_clean_subtask" : "keep_prefix",
+      reason:
+        input.hasMutations === true
+          ? "mutations_detected_escalate"
+          : input.complexity === "high"
+            ? "high_complexity_escalate"
+            : input.escalated === true
+              ? "explicit_escalation"
+              : "explorer_turn_budget_reached",
+    };
+  }
+
+  return {
+    tier: "explorer",
+    model: explorerModel,
+    lockedTier: "explorer",
+    cacheBoundaryAction: "keep_prefix",
+    reason: "explorer_phase",
+  };
+}

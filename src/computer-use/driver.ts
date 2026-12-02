@@ -60,6 +60,35 @@ export function computerDriverEnvironment(env: NodeJS.ProcessEnv = process.env):
   return result;
 }
 
+const SNAPSHOT_STRIP_TOOLS = new Set([
+  "click",
+  "double_click",
+  "right_click",
+  "scroll",
+  "press_key",
+  "hotkey",
+  "type_text",
+]);
+
+export function prepareDriverArgs(
+  name: string,
+  args: Record<string, unknown>,
+  props: Record<string, Record<string, unknown>> | undefined
+): Record<string, unknown> {
+  const schemaAcceptsSnapshotOnly =
+    Boolean(props && Object.hasOwn(props, "snapshot_id") && !Object.hasOwn(props, "element_index"));
+  if (
+    SNAPSHOT_STRIP_TOOLS.has(name) &&
+    args.element_index === undefined &&
+    Object.hasOwn(args, "snapshot_id") &&
+    !schemaAcceptsSnapshotOnly
+  ) {
+    const { snapshot_id: _omitted, ...rest } = args;
+    return rest;
+  }
+  return args;
+}
+
 /** Existing local binary only. Never installs, grants existing browser profiles, or replays input. */
 export class CuaMcpDriver implements ComputerUseDriver {
   private client: MCPClient | null = null;
@@ -91,17 +120,9 @@ export class CuaMcpDriver implements ComputerUseDriver {
     }
   }
   async call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<DriverResult> {
-    let driverArgs = args;
-    if (
-      ["click", "double_click", "right_click", "scroll", "press_key", "hotkey", "type_text"].includes(name) &&
-      args.element_index === undefined &&
-      Object.hasOwn(args, "snapshot_id")
-    ) {
-      const { snapshot_id: _omitted, ...rest } = args;
-      driverArgs = rest;
-    }
     const definition = this.schemas.get(name);
     const props = definition?.inputSchema.properties as Record<string, Record<string, unknown>> | undefined;
+    const driverArgs = prepareDriverArgs(name, args, props);
     const required = definition?.inputSchema.required;
     const unexpected = !props ? [] : Object.keys(driverArgs).filter(key => !Object.hasOwn(props, key) || (Array.isArray(props[key].enum) && !props[key].enum.includes(driverArgs[key])));
     const missing = Array.isArray(required) ? required.filter(key => typeof key !== "string" || !Object.hasOwn(driverArgs, key)) : [];

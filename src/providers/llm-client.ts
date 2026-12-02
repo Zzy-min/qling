@@ -10,7 +10,7 @@ import {
   extractProviderUsage,
   type ChatUsage,
 } from "../token-usage.js";
-import type { Message, RawToolCall, ToolDefinition } from "../types.js";
+import type { Message, PromptCacheEnvelope, RawToolCall, ToolDefinition } from "../types.js";
 import {
   classifyModelError,
   parseRetryAfterMs,
@@ -47,6 +47,68 @@ export interface LlmClientOptions {
   provider?: string;
   /** @deprecated Provider retries are owned by AgentLoop; retained for source compatibility. */
   onRetry?: () => void;
+}
+
+export function shouldUseAnthropicCacheControl(
+  provider?: string,
+  endpoint?: string,
+  model?: string
+): boolean {
+  if (provider === "anthropic") return true;
+  if (model && /anthropic|claude/i.test(model)) return true;
+  if (endpoint && /anthropic/i.test(endpoint)) return true;
+  return false;
+}
+
+export function applyPromptCacheToPayload(
+  payload: Record<string, unknown>,
+  promptCache: PromptCacheEnvelope | undefined,
+  context: { provider?: string; endpoint?: string; model?: string; enableCacheControl?: boolean }
+): Record<string, unknown> {
+  if (!promptCache || !promptCache.stablePrefix) return payload;
+  const useAnthropic =
+    context.enableCacheControl === true ||
+    shouldUseAnthropicCacheControl(context.provider, context.endpoint, context.model);
+  if (!useAnthropic) return payload;
+
+  const messages = Array.isArray(payload.messages)
+    ? payload.messages.map((m, idx) => {
+        if (idx === 0 && m && typeof m === "object" && (m as Record<string, unknown>).role === "system") {
+          const blocks: Array<Record<string, unknown>> = [
+            {
+              type: "text",
+              text: promptCache.stablePrefix,
+              cache_control: { type: "ephemeral" },
+            },
+          ];
+          if (promptCache.dynamicSuffix && promptCache.dynamicSuffix.trim().length > 0) {
+            blocks.push({
+              type: "text",
+              text: promptCache.dynamicSuffix,
+            });
+          }
+          return {
+            ...(m as Record<string, unknown>),
+            content: blocks,
+          };
+        }
+        return m;
+      })
+    : payload.messages;
+
+  const tools = Array.isArray(payload.tools) && payload.tools.length > 0
+    ? payload.tools.map((tool, idx, arr) =>
+        idx === arr.length - 1 && tool && typeof tool === "object"
+          ? { ...(tool as Record<string, unknown>), cache_control: { type: "ephemeral" } }
+          : tool
+      )
+    : payload.tools;
+
+  return {
+    ...payload,
+    messages,
+    tools,
+  };
 }
 
 export interface ProviderHttpErrorOptions {
@@ -153,6 +215,7 @@ export class LlmHttpClient {
     tools: ToolDefinition[];
     overrides?: LlmChatOverrides;
     signal?: AbortSignal;
+    promptCache?: PromptCacheEnvelope;
   } & LlmStreamCallbacks): Promise<LlmChatResponse> {
     this.requestModel = input.model;
     if (this.provider === "chatgpt") {
@@ -196,7 +259,7 @@ export class LlmHttpClient {
       ...(message.tool_calls ? { tool_calls: message.tool_calls } : {}),
       ...(message.tool_call_id ? { tool_call_id: message.tool_call_id } : {}),
     }));
-    const payload = {
+    const basePayload = {
       model: input.model,
       messages: wireMessages,
       tools: input.tools.map((t) => ({
@@ -209,6 +272,11 @@ export class LlmHttpClient {
       })),
       ...(input.overrides ?? {}),
     };
+    const payload = applyPromptCacheToPayload(basePayload, input.promptCache, {
+      provider: this.provider,
+      endpoint: this.options.endpoint,
+      model: input.model,
+    });
 
     if (input.stream || isManagedProvider(this.provider)) {
       return this.streamChatCompletions(payload, input);

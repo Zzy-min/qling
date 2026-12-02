@@ -69,7 +69,7 @@ const ALLOWED_ACTIONS: BrowserActAction[] = [
   "console",
 ];
 
-const ENABLED_VALUES = new Set(["1", "true", "on", "yes"]);
+const DISABLED_VALUES = new Set(["0", "false", "off", "no"]);
 
 const VIEWPORT_PRESETS: Record<string, { width: number; height: number }> = {
   desktop: { width: 1280, height: 800 },
@@ -81,16 +81,17 @@ export function isBrowserActEnabled(
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env
 ): boolean {
   const raw = String(env.QLING_BROWSER_ACT ?? "").trim().toLowerCase();
-  return ENABLED_VALUES.has(raw);
+  if (!raw) return true;
+  return !DISABLED_VALUES.has(raw);
 }
 
 export const browserActTool: ToolDefinition = {
   name: "browser_act",
   description:
-    "Interactive browser with cross-step sessions, semantic accessibility snapshot + ref targeting (open/goto -> snapshot -> click/type/select by ref -> verify), multi-tab, viewport resize, console diagnostics, and artifact screenshots. DISABLED by default — QLING_BROWSER_ACT=1. Do not switch to opencli unless the user asked for opencli.",
-  longDescription: `交互式浏览器（Playwright）+ **语义快照 (ref 寻址)** + **跨步会话** + **多标签页** + **失败自诊断**。默认关闭。
+    "Interactive browser with cross-step sessions, semantic accessibility snapshot + ref targeting (open/goto -> snapshot -> click/type/select by ref -> verify), multi-tab, viewport resize, console diagnostics, and artifact screenshots. Enabled by default (opt-out via QLING_BROWSER_ACT=0). Do not switch to opencli unless the user asked for opencli.",
+  longDescription: `交互式浏览器（Playwright）+ **语义快照 (ref 寻址)** + **跨步会话** + **多标签页** + **失败自诊断**。默认启用。
 
-**启用**: \`QLING_BROWSER_ACT=1\`
+**禁用**: 设置 \`QLING_BROWSER_ACT=0\` 可关闭。
 
 **推荐闭环（Playwright MCP / browser-use / grok-build 规范）**:
 1. \`goto\` 打开页面 -> \`snapshot\` 获取带 \`[ref=e1]\` 编号的交互元素树、视口滚动位置与控制台错误摘要
@@ -535,7 +536,7 @@ export async function runBrowserAct(args: {
   if (!isBrowserActEnabled()) {
     return toolError(
       "BROWSER_ACT_DISABLED",
-      "browser_act 默认关闭。启用: QLING_BROWSER_ACT=1。网页搜索用 deepseek_search，只读页面用 deepseek_fetch、url_fetch 或 browser_fetch。见 docs/web-routing.md",
+      "browser_act 已通过 QLING_BROWSER_ACT 关闭。移除或设为 1 即可恢复；网页搜索用 deepseek_search，只读页面用 deepseek_fetch、url_fetch 或 browser_fetch。见 docs/web-routing.md",
       { category: "permission" }
     );
   }

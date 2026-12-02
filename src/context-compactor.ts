@@ -3,7 +3,7 @@
 // 三层压缩策略 + 冲突剪枝 + 防毒验证
 // ============================================================
 
-import { Message } from "./types.js";
+import { Message, type PromptCacheEnvelope } from "./types.js";
 import { repairHistory, type HistoryRepairReport } from "./context-history-repair.js";
 import * as path from "path";
 import { createHash } from "node:crypto";
@@ -21,6 +21,8 @@ export type ContextSummaryCallback = (input: {
   systemPrompt: string;
   text: string;
   maxTokens: number;
+  cacheSafePrefix?: string;
+  promptCache?: PromptCacheEnvelope;
 }) => Promise<string>;
 
 export interface CompactResult {
@@ -630,6 +632,7 @@ export class ContextCompactor {
   private breakerThreshold: number;
   /** 会话级连续摘要失败计数；成功一次（LLM 摘要达标）后清零。 */
   private consecutiveFailures = 0;
+  private promptCache: PromptCacheEnvelope | null = null;
 
   constructor(
     maxTokens = 6000,
@@ -651,6 +654,10 @@ export class ContextCompactor {
 
   setSummarizer(summarizer: ContextSummaryCallback): void {
     this.summarizer = summarizer;
+  }
+
+  setPromptCache(envelope: PromptCacheEnvelope | null): void {
+    this.promptCache = envelope;
   }
 
   /** 会话级熔断状态（供调用方观测/测试）。 */
@@ -1046,6 +1053,12 @@ export class ContextCompactor {
               systemPrompt: system,
               text: text.slice(0, limit),
               maxTokens: 700,
+              ...(this.promptCache
+                ? {
+                    cacheSafePrefix: this.promptCache.stablePrefix,
+                    promptCache: this.promptCache,
+                  }
+                : {}),
             })
           ).trim();
           if (summary.length >= this.minSummaryChars) {

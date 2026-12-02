@@ -87,6 +87,21 @@ import {
   listWorkspaceTree,
   readWorkspaceFileSafe,
 } from "./workspace-service.js";
+import {
+  MAX_TIMELINE_NODES,
+  mapExecutionEventToTimelineStatus,
+  timelineTitleForEvent,
+  hydrateDesktopMessagesFromRaw,
+  hydrateTimelineFromTrace,
+  parseToolResultPayload,
+} from "./message-hydration.js";
+import {
+  loadPreferredAgentMode,
+  savePreferredAgentMode,
+  dispatchDesktopControlRpc,
+} from "./settings-controller.js";
+
+export { mapExecutionEventToTimelineStatus, hydrateDesktopMessagesFromRaw };
 
 export interface DesktopAgentLike {
   waitForInit(): Promise<void>;
@@ -170,199 +185,6 @@ interface ManagedSession {
 }
 
 const STREAM_BATCH_MS = 32;
-const MAX_TIMELINE_NODES = 400;
-
-export function mapExecutionEventToTimelineStatus(event: ExecutionEvent): DesktopTimelineStatus {
-  if (event.status === "awaiting_approval") return "awaiting_approval";
-  if (event.status === "paused") return "paused";
-  if (event.status === "recovering") return "retrying";
-  if (event.status === "failed" || event.status === "exhausted") return "failed";
-  if (event.status === "succeeded") return "succeeded";
-  if (event.status === "canceled" || event.status === "interrupted") return "canceled";
-  if (event.status === "queued") return "queued";
-  if (
-    event.decisionStage === "understand" ||
-    event.decisionStage === "gather" ||
-    event.decisionStage === "analyze" ||
-    event.decisionStage === "plan_decide" ||
-    event.stage === "plan"
-  ) {
-    return "planning";
-  }
-  return "running";
-}
-
-function timelineTitleForEvent(event: ExecutionEvent): string {
-  if (event.tool) {
-    const target = event.toolTarget ? ` · ${event.toolTarget}` : "";
-    return `${event.tool}${target}`;
-  }
-  if (event.decisionStage) {
-    const labels: Record<string, string> = {
-      understand: "理解任务目标",
-      gather: "收集上下文信息",
-      analyze: "分析执行路径",
-      plan_decide: "制定执行计划",
-      act: "执行工具操作",
-      observe: "检查执行结果",
-      verify: "验证任务产物",
-      update_replan: "调整执行策略",
-      finish: "汇总任务结果",
-    };
-    return labels[event.decisionStage] ?? `阶段 · ${event.decisionStage}`;
-  }
-  if (event.type === "run_started") return "开始执行任务";
-  if (event.type === "run_completed") return "任务执行结束";
-  if (event.recoveryAction) return `恢复策略 · ${event.recoveryAction}`;
-  return event.stage ? `${event.stage} · ${event.type}` : event.type;
-}
-
-export function hydrateDesktopMessagesFromRaw(rawMessages: Message[]): DesktopChatMessage[] {
-  const out: DesktopChatMessage[] = [];
-  const toolCallIndex = new Map<string, DesktopMessagePartToolCall>();
-  let turnIndex = 0;
-
-  for (let i = 0; i < rawMessages.length; i++) {
-    const msg = rawMessages[i];
-    if (!msg || msg.role === "system") continue;
-    if (msg.synthetic_reason || msg.synthetic_key) continue;
-
-    if (msg.role === "user") {
-      const displayText = typeof msg.display_text === "string" ? msg.display_text : String(msg.content ?? "");
-      if (isInternalUserNoise(displayText)) continue;
-      turnIndex++;
-      out.push({
-        id: `hist-u-${i}`,
-        role: "user",
-        content: displayText,
-        timestamp: Date.now() - (rawMessages.length - i) * 1000,
-        status: "complete",
-        turnIndex,
-      });
-      continue;
-    }
-
-    if (msg.role === "assistant") {
-      const toolCalls: DesktopMessagePartToolCall[] = [];
-      for (const tc of msg.tool_calls ?? []) {
-        let parsedArgs: Record<string, unknown> = {};
-        try {
-          parsedArgs = tc.function?.arguments ? JSON.parse(tc.function.arguments) : {};
-        } catch {
-          parsedArgs = { raw: tc.function?.arguments ?? "" };
-        }
-        const toolName = tc.function?.name ?? "tool";
-        const part: DesktopMessagePartToolCall = {
-          id: tc.id || `tc-${i}-${toolCalls.length}`,
-          toolName,
-          args: parsedArgs,
-          summary: summarizeToolArguments(toolName, parsedArgs),
-          status: "succeeded",
-          startedAt: Date.now() - (rawMessages.length - i) * 1000,
-        };
-        toolCalls.push(part);
-        toolCallIndex.set(part.id, part);
-      }
-
-      const savedContent = String(msg.content ?? "");
-      const legacyFallback = toolCalls.length === 0 && typeof msg.reasoning_content === "string" &&
-        savedContent.trim() === msg.reasoning_content.trim();
-      const content = legacyFallback ? "" : savedContent;
-      if (!content.trim() && toolCalls.length === 0) continue;
-      const progressText = toolCalls.length > 0 ? content.trim() : "";
-
-      const prev = out[out.length - 1];
-      if (prev && prev.role === "assistant" && prev.turnIndex === turnIndex) {
-        if (toolCalls.length > 0) {
-          prev.toolCalls = [...(prev.toolCalls ?? []), ...toolCalls];
-        }
-        if (progressText) {
-          prev.progressText = prev.progressText ? `${prev.progressText}\n\n${progressText}` : progressText;
-        } else if (toolCalls.length === 0 && content.trim()) {
-          prev.content = prev.content ? `${prev.content}\n\n${content}` : content;
-        }
-      } else {
-        out.push({
-          id: `hist-a-${i}`,
-          role: "assistant",
-          content: toolCalls.length > 0 ? "" : content,
-          progressText: progressText || undefined,
-          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
-          timestamp: Date.now() - (rawMessages.length - i) * 1000,
-          status: "complete",
-          turnIndex,
-        });
-      }
-      continue;
-    }
-
-    if (msg.role === "tool" && msg.tool_call_id) {
-      const part = toolCallIndex.get(msg.tool_call_id);
-      if (part) {
-        const text = String(msg.content ?? "");
-        const isErr = /^Error:|\[Approval Denied\]|\[TOOL_ERROR\]/i.test(text);
-        part.output = text.slice(0, 6000);
-        part.isError = isErr;
-        part.status = isErr ? "failed" : "succeeded";
-      }
-    }
-  }
-
-  return out;
-}
-
-function hydrateTimelineFromTrace(sessionId: string, events: ExecutionEvent[]): DesktopTimelineNode[] {
-  return events.slice(-MAX_TIMELINE_NODES).map((ev, idx) => {
-    const status = mapExecutionEventToTimelineStatus(ev);
-    const kind: DesktopTimelineNode["kind"] = ev.tool
-      ? "tool"
-      : ev.category
-        ? "error"
-        : ev.decisionStage
-          ? "plan"
-          : ev.recoveryAction
-            ? "retry"
-            : ev.completionStatus
-              ? "verdict"
-              : "run";
-    return {
-      id: ev.eventId || `trace-${idx}`,
-      sessionId,
-      runId: ev.runId || "trace",
-      title: timelineTitleForEvent(ev),
-      status,
-      kind,
-      toolName: ev.tool,
-      toolCallId: ev.toolCallId,
-      inputSummary: ev.toolTarget,
-      errorReason: ev.category,
-      stage: ev.decisionStage ?? ev.stage,
-      startedAt: ev.timestamp || Date.now(),
-      durationMs: ev.durationMs,
-      rawEvent: ev,
-    };
-  });
-}
-
-function parseToolResultPayload(name: string, output: string): {
-  toolName: string;
-  text: string;
-  durationMs: number;
-} {
-  try {
-    const parsed = JSON.parse(output) as Record<string, unknown>;
-    if (parsed && typeof parsed === "object" && "output" in parsed) {
-      return {
-        toolName: typeof parsed.tool === "string" ? parsed.tool : name,
-        text: String(parsed.output ?? output),
-        durationMs: typeof parsed.duration === "number" ? parsed.duration : 0,
-      };
-    }
-  } catch {
-    // plain text output
-  }
-  return { toolName: name, text: output, durationMs: 0 };
-}
 
 export class DesktopSessionSupervisor {
   private workspaceDir: string;
@@ -387,29 +209,11 @@ export class DesktopSessionSupervisor {
   }
 
   private async loadPreferredAgentMode(): Promise<DesktopAgentMode | null> {
-    try {
-      const raw = await readFile(this.preferencesPath, "utf8");
-      const parsed = JSON.parse(raw) as { agentMode?: unknown };
-      if (parsed?.agentMode === "agent" || parsed?.agentMode === "plan" || parsed?.agentMode === "auto" || parsed?.agentMode === "turbo") {
-        return parsed.agentMode;
-      }
-      return null;
-    } catch {
-      return null;
-    }
+    return loadPreferredAgentMode(this.preferencesPath);
   }
 
   private async savePreferredAgentMode(mode: DesktopAgentMode): Promise<void> {
-    await mkdir(this.stateDir, { recursive: true });
-    const tmpPath = `${this.preferencesPath}.${randomUUID()}.tmp`;
-    const body = JSON.stringify({ agentMode: mode, updatedAt: Date.now() }, null, 2);
-    try {
-      await writeFile(tmpPath, body, "utf8");
-      await rename(tmpPath, this.preferencesPath);
-    } catch (err) {
-      await rm(tmpPath, { force: true }).catch(() => {});
-      throw err;
-    }
+    return savePreferredAgentMode(this.stateDir, this.preferencesPath, mode);
   }
 
   constructor(options: DesktopSupervisorOptions) {
@@ -1813,302 +1617,27 @@ export class DesktopSessionSupervisor {
         return { mission: updated, missions };
       }
 
-      case "settings.get": {
-        const active = await this.ensureInitialSession();
-        return this.buildSettingsSnapshot(active);
-      }
-
-      case "settings.saveProvider": {
-        const provider = String(params.provider ?? "").trim();
-        const model = String(params.model ?? "").trim();
-        const endpoint = String(params.endpoint ?? "").trim();
-        const apiKey = typeof params.apiKey === "string" ? params.apiKey.trim() : undefined;
-        if (!provider || !model || !endpoint) {
-          throw new Error("Provider、Model 和 Endpoint 不能为空");
-        }
-        const active = await this.ensureInitialSession();
-        const patch = { provider, endpoint, model, ...(apiKey ? { apiKey } : {}) };
-        await enqueueFileOperation(this.envFile, async () => {
-          const sessions = [...this.managedSessions.values()];
-          for (const managed of sessions) managed.agent.validateLlmSessionPatch(patch);
-          await persistProviderEnvFile(this.envFile, patch);
-          for (const managed of sessions) managed.agent.applyLlmSession(patch);
-        });
-        await this.broadcastSessionList();
-        return this.buildSettingsSnapshot(active);
-      }
-
-      case "settings.testConnection": {
-        const active = await this.ensureInitialSession();
-        const endpoint = String(params.endpoint ?? active.agent.getEndpoint()).replace(/\/+$/, "");
-        if (!isHttpEndpoint(endpoint)) throw new Error("endpoint 必须是 http(s) URL");
-        const provider = String(params.provider ?? active.agent.getProvider()).trim() || undefined;
-        const sameAsActive =
-          normalizeLlmEndpoint(endpoint) === normalizeLlmEndpoint(active.agent.getEndpoint())
-          && (provider === undefined || provider === active.agent.getProvider());
-        const apiKey = (typeof params.apiKey === "string" && params.apiKey.trim())
-          ? params.apiKey.trim()
-          : sameAsActive
-            ? active.agent.getApiKey()
-            : "";
-        const started = Date.now();
-        try {
-          // Saved ChatGPT/Grok accounts carry a `qling-auth:<id>` marker instead of a bearer token.
-          // Resolve the managed credential (and provider-specific headers) before hitting /models.
-          let headers: Record<string, string>;
-          try {
-            headers = await managedRequestHeaders({
-              provider: sameAsActive ? (provider ?? active.agent.getProvider()) : provider,
-              endpoint,
-              apiKey: apiKey || undefined,
-              authStateDir: this.stateDir,
-            });
-          } catch (error) {
-            return {
-              ok: false,
-              status: 0,
-              latencyMs: Date.now() - started,
-              message: `连接失败：${error instanceof Error ? error.message : String(error)}`,
-            };
-          }
-          const resp = await axios.get(`${endpoint}/models`, {
-            headers,
-            timeout: 8000,
-            maxRedirects: 0,
-            validateStatus: () => true,
-          });
-          const latencyMs = Date.now() - started;
-          const ok = resp.status >= 200 && resp.status < 300;
-          return {
-            ok,
-            status: resp.status,
-            latencyMs,
-            message: ok
-              ? `连接成功（HTTP ${resp.status} · ${latencyMs}ms）`
-              : `端点返回 HTTP ${resp.status}（${latencyMs}ms），请检查 API Key 或端点路径`,
-          };
-        } catch (err) {
-          return {
-            ok: false,
-            status: 0,
-            latencyMs: Date.now() - started,
-            message: `连接失败：${err instanceof Error ? err.message : String(err)}`,
-          };
-        }
-      }
-
-      case "mcp.list": {
-        const store = await loadMcpStore(path.join(this.stateDir, "mcp-servers.json"));
-        const servers: DesktopMcpServerItem[] = Object.entries(store.servers).map(([name, cfg]) => ({
-          name,
-          command: cfg.command,
-          args: cfg.args ?? [],
-          transport: cfg.transport ?? "stdio",
-          url: cfg.url,
-          enabled: cfg.enabled !== false,
-          preset: cfg.preset,
-          addedAt: cfg.addedAt,
-        }));
-        return { servers };
-      }
-
-      case "mcp.presets": {
-        return {
-          presets: listMcpPresets().map((p) => ({
-            id: p.id,
-            description: p.description,
-            requiredEnv: p.requiredEnv ?? [],
-            transport: p.server.transport ?? "stdio",
-            command: p.server.command,
-            args: p.server.args,
-          })),
-        };
-      }
-
-      case "mcp.addPreset": {
-        const presetId = String(params.presetId ?? "");
-        const name = typeof params.name === "string" && params.name.trim() ? params.name.trim() : undefined;
-        return addMcpPresetToStore(presetId, { name, stateDir: this.stateDir });
-      }
-
-      case "mcp.addCustom": {
-        const name = String(params.name ?? "");
-        const transport = params.transport === "http" ? "http" : "stdio";
-        const command = String(params.command ?? "");
-        const args = Array.isArray(params.args) ? params.args.map(String) : [];
-        const url = typeof params.url === "string" ? params.url : undefined;
-        return addCustomMcpToStore(
-          name,
-          { command, args, enabled: true, transport, url },
-          { stateDir: this.stateDir }
-        );
-      }
-
-      case "mcp.toggle": {
-        const name = String(params.name ?? "");
-        const storePath = path.join(this.stateDir, "mcp-servers.json");
-        const store = await loadMcpStore(storePath);
-        if (!store.servers[name]) throw new Error(`未找到 MCP Server: ${name}`);
-        store.servers[name].enabled = !store.servers[name].enabled;
-        await saveMcpStore(store, storePath);
-        return { ok: true, name, enabled: store.servers[name].enabled };
-      }
-
-      case "mcp.remove": {
-        const name = String(params.name ?? "");
-        return removeMcpFromStore(name, { stateDir: this.stateDir });
-      }
-
-      case "skills.list": {
-        const dirs = getSkillDirs({ cwd: this.workspaceDir });
-        const skills = await listSkills(dirs);
-        const items: DesktopSkillItem[] = skills.map((s) => ({
-          name: s.name,
-          description: s.description,
-          tags: s.tags ?? [],
-          triggers: s.triggers ?? [],
-          path: s.path,
-        }));
-        return { skills: items, dirs };
-      }
-
-      case "skills.read": {
-        const targetPath = path.resolve(String(params.path ?? ""));
-        const dirs = getSkillDirs({ cwd: this.workspaceDir }).map((d) => path.resolve(d));
-        const allowed = dirs.some((dir) => {
-          const rel = path.relative(dir, targetPath);
-          return !rel.startsWith("..") && !path.isAbsolute(rel);
-        });
-        if (!allowed) throw new Error("只能预览受信任技能目录中的 SKILL 文件");
-        const content = await readFile(targetPath, "utf8");
-        return { path: targetPath, content: content.slice(0, 200_000) };
-      }
-
-      case "permissions.get": {
-        const active = await this.ensureInitialSession();
-        const report = buildLocalPermissionsReport({
-          defaultMode: active.agent.getPermissionMode(),
-          rules: this.loadedConfig?.guard?.permissions?.rules,
-        });
-        return report;
-      }
-
-      case "permissions.explain": {
-        const active = await this.ensureInitialSession();
-        const toolName = String(params.toolName ?? "");
-        return explainLocalPermissionDecision(
+      default: {
+        const control = await dispatchDesktopControlRpc(
           {
-            defaultMode: active.agent.getPermissionMode(),
-            rules: this.loadedConfig?.guard?.permissions?.rules,
+            stateDir: this.stateDir,
+            workspaceDir: this.workspaceDir,
+            envFile: this.envFile,
+            loadedConfig: this.loadedConfig,
+            computerUseService: this.computerUseService,
+            pendingApprovalsCount: () => this.approvalBroker.listPending().length,
+            activeSessionsCount: () => this.managedSessions.size,
+            getAgents: () => [...this.managedSessions.values()].map((m) => m.agent),
+            ensureInitialSessionAgent: async () => (await this.ensureInitialSession()).agent,
+            buildSettingsSnapshot: (agent) => this.buildSettingsSnapshot({ agent } as ManagedSession),
+            broadcastSessionList: () => this.broadcastSessionList(),
           },
-          toolName
+          method,
+          params
         );
-      }
-
-      case "memory.report": {
-        return buildLocalMemoryReport(this.stateDir, {
-          count: Math.min(50, Math.max(5, Number(params.limit ?? 20) || 20)),
-        });
-      }
-
-      case "memory.search": {
-        const query = String(params.query ?? "").trim();
-        if (!query) return { query: "", totalMatches: 0, entries: [] };
-        return searchLocalMemoryEntries(this.stateDir, {
-          query,
-          count: 20,
-        });
-      }
-
-      case "system.doctor": {
-        const active = await this.ensureInitialSession();
-        const stats = active.agent.getSessionStats();
-        return buildDoctorReport({
-          workspaceDir: this.workspaceDir,
-          agentLoop: {
-            getWorkspaceDir: () => this.workspaceDir,
-            getSessionStats: () => ({
-              sessionId: stats.sessionId,
-              turnCount: stats.turnCount,
-              tokens: stats.tokens,
-            }),
-            getPermissionMode: () => active.agent.getPermissionMode(),
-          },
-          writeLine: () => {},
-          writeError: () => {},
-        });
-      }
-
-      case "system.overview": {
-        const mem = process.memoryUsage();
-        const active = await this.ensureInitialSession();
-        const stats = active.agent.getSessionStats();
-        return {
-          version: getPackageVersion(),
-          nodeVersion: process.version,
-          platform: process.platform,
-          arch: process.arch,
-          pid: process.pid,
-          uptimeSec: Math.floor(process.uptime()),
-          rssMb: Math.round((mem.rss / 1024 / 1024) * 10) / 10,
-          heapUsedMb: Math.round((mem.heapUsed / 1024 / 1024) * 10) / 10,
-          workspaceDir: this.workspaceDir,
-          stateDir: this.stateDir,
-          activeSessionsCount: this.managedSessions.size,
-          pendingApprovalsCount: this.approvalBroker.listPending().length,
-          sessionTokens: stats.tokens,
-          turnCount: stats.turnCount,
-          toolCount: active.agent.getToolCount(),
-        };
-      }
-
-      case "computerUse.status": {
-        return this.computerUseService.getStatus();
-      }
-
-      case "computerUse.listWindows": {
-        return this.computerUseService.listWindows();
-      }
-
-      case "computerUse.capture": {
-        return this.computerUseService.captureWindow({
-          pid: Number(params.pid),
-          windowId: Number(params.windowId),
-          windowTitle: typeof params.windowTitle === "string" ? params.windowTitle : undefined,
-          appName: typeof params.appName === "string" ? params.appName : undefined,
-        });
-      }
-
-      case "computerUse.startStream": {
-        return this.computerUseService.startStream({
-          pid: Number(params.pid),
-          windowId: Number(params.windowId),
-          windowTitle: typeof params.windowTitle === "string" ? params.windowTitle : undefined,
-          appName: typeof params.appName === "string" ? params.appName : undefined,
-          intervalMs: params.intervalMs !== undefined ? Number(params.intervalMs) : undefined,
-        });
-      }
-
-      case "computerUse.stopStream": {
-        return this.computerUseService.stopStream();
-      }
-
-      case "computerUse.pause": {
-        return this.computerUseService.pause();
-      }
-
-      case "computerUse.resume": {
-        return this.computerUseService.resume();
-      }
-
-      case "computerUse.takeover": {
-        return this.computerUseService.takeover(
-          typeof params.sessionId === "string" ? params.sessionId : undefined
-        );
-      }
-
-      default:
+        if (control.handled) return control.result;
         throw new Error(`未知 Desktop RPC 方法：${method}`);
+      }
     }
   }
 }

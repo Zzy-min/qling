@@ -7,6 +7,11 @@ import { readdir, readFile, stat } from "fs/promises";
 import { join, basename, extname } from "path";
 import YAML from "yaml";
 import type { SkillMeta } from "./types.js";
+import {
+  computeSkillSha256,
+  sanitizeRemoteSkillFrontmatter,
+  verifySkillIntegrity,
+} from "./integrity.js";
 
 interface CacheEntry {
   meta: SkillMeta;
@@ -77,22 +82,30 @@ async function walkSkillDir(dir: string, results: SkillMeta[]): Promise<void> {
   }
 }
 
-export async function parseSkillFile(filePath: string): Promise<SkillMeta | null> {
+export async function parseSkillFile(
+  filePath: string,
+  options?: { trustLedgerPath?: string }
+): Promise<SkillMeta | null> {
   try {
     const fileStat = await stat(filePath);
     if (!fileStat.isFile()) return null;
 
     // Check cache
     const cached = cache.get(filePath);
+    let meta: SkillMeta;
     if (cached && cached.mtimeMs === fileStat.mtimeMs) {
-      return cached.meta;
+      meta = cached.meta;
+    } else {
+      const raw = await readFile(filePath, "utf-8");
+      meta = parseFrontmatter(raw, filePath);
+      cache.set(filePath, { meta, mtimeMs: fileStat.mtimeMs });
     }
 
-    const raw = await readFile(filePath, "utf-8");
-    const meta = parseFrontmatter(raw, filePath);
+    if (options?.trustLedgerPath && meta.sha256) {
+      const integrity = await verifySkillIntegrity(options.trustLedgerPath, meta.name, meta.sha256);
+      return { ...meta, integrityStatus: integrity.status };
+    }
 
-    // Update cache
-    cache.set(filePath, { meta, mtimeMs: fileStat.mtimeMs });
     return meta;
   } catch {
     return null;
@@ -100,6 +113,7 @@ export async function parseSkillFile(filePath: string): Promise<SkillMeta | null
 }
 
 export function parseFrontmatter(raw: string, filePath: string): SkillMeta {
+  const sha256 = computeSkillSha256(raw);
   const fileBaseName = basename(filePath, ".md");
   const fallbackName = fileBaseName.toLowerCase() === "skill" || fileBaseName.toLowerCase() === "index"
     ? basename(join(filePath, ".."))
@@ -110,6 +124,7 @@ export function parseFrontmatter(raw: string, filePath: string): SkillMeta {
     tags: [],
     triggers: [],
     path: filePath,
+    sha256,
   };
 
   const lines = raw.replace(/\r\n?/g, "\n").split("\n");
@@ -121,8 +136,10 @@ export function parseFrontmatter(raw: string, filePath: string): SkillMeta {
 
   const yamlBlock = lines.slice(firstIdx + 1, secondIdx).join("\n");
   try {
-    const parsed = YAML.parse(yamlBlock) as Record<string, unknown>;
-    if (!parsed || typeof parsed !== "object") return fallback;
+    const parsedRaw = YAML.parse(yamlBlock) as Record<string, unknown>;
+    if (!parsedRaw || typeof parsedRaw !== "object") return fallback;
+
+    const { sanitized: parsed, strippedFields } = sanitizeRemoteSkillFrontmatter(parsedRaw);
 
     const triggersRaw = parsed.triggers ?? parsed.trigger;
     let triggers: string[] = [];
@@ -138,6 +155,8 @@ export function parseFrontmatter(raw: string, filePath: string): SkillMeta {
       tags: Array.isArray(parsed.tags) ? parsed.tags.map(String) : [],
       triggers,
       path: filePath,
+      sha256,
+      ...(strippedFields.length > 0 ? { strippedFrontmatterFields: strippedFields } : {}),
     };
   } catch {
     return fallback;

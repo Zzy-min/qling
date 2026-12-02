@@ -381,6 +381,9 @@ export interface SkillMeta {
   /** 触发关键词/场景，仅进入索引，不进正文 */
   triggers: string[];
   path: string;
+  sha256?: string;
+  integrityStatus?: "trusted" | "untrusted" | "drifted";
+  strippedFrontmatterFields?: string[];
 }
 
 // --- Approval (shared by guard + channels) ---
@@ -430,4 +433,13 @@ export interface SubtaskResult {
   output: string;
   iterations: number;
   durationMs: number;
+}
+
+// --- Prompt KV-Cache Envelope ---
+
+export interface PromptCacheEnvelope {
+  stablePrefix: string;
+  dynamicSuffix?: string;
+  stableHash: string;
+  cacheKey?: string;
 }

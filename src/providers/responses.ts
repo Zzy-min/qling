@@ -1,10 +1,10 @@
 import type { AxiosInstance } from 'axios';
-import type { Message, ToolDefinition, RawToolCall } from '../types.js';
+import type { Message, PromptCacheEnvelope, ToolDefinition, RawToolCall } from '../types.js';
 import { extractProviderUsage } from '../token-usage.js';
 import type { LlmChatResponse, LlmStreamCallbacks } from './llm-client.js';
 import { resolveStreamIdleMs } from './model-retry.js';
 
-export function responsesPayload(input: { model: string; systemPrompt: string; messages: Message[]; tools: ToolDefinition[] }): Record<string, unknown> {
+export function responsesPayload(input: { model: string; systemPrompt: string; messages: Message[]; tools: ToolDefinition[]; promptCache?: PromptCacheEnvelope }): Record<string, unknown> {
   const history: Record<string, unknown>[] = [];
   for (const message of input.messages) {
     if (message.role === 'tool') {
@@ -14,8 +14,12 @@ export function responsesPayload(input: { model: string; systemPrompt: string; m
     if (message.content) history.push({ role: message.role === 'system' ? 'developer' : message.role, content: message.content });
     for (const call of message.tool_calls ?? []) history.push({ type: 'function_call', call_id: call.id, namespace: 'qling', name: call.function.name, arguments: call.function.arguments });
   }
+  const cacheKey = input.promptCache?.stableHash
+    ? (input.promptCache.cacheKey ?? input.promptCache.stableHash.slice(0, 32))
+    : undefined;
   return {
     model: input.model, instructions: input.systemPrompt, input: history, store: false, stream: true,
+    ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
     ...(input.tools.length ? { tools: [{ type: 'namespace', name: 'qling', description: 'Qling local tools', tools: input.tools.map(t => ({ type: 'function', name: t.name, description: t.description, parameters: t.parameters })) }] } : {}),
   };
 }

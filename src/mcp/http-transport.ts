@@ -4,15 +4,23 @@
 // ============================================================
 
 import type { MCPMessage } from "./types.js";
+import { assertSafeHttpUrl, type SafeHttpUrlOptions } from "../utils/ssrf-guard.js";
 
 export type MessageHandler = (msg: MCPMessage) => void;
 export type ErrorHandler = (err: Error) => void;
 export type CloseHandler = () => void;
 
+export interface HttpTransportSecurityOptions {
+  allowLoopback?: boolean;
+  allowPrivateNetwork?: boolean;
+  resolveDns?: boolean;
+}
+
 export class HttpTransport {
   private url: string;
   private headers: Record<string, string>;
   private timeout: number;
+  private securityOptions: HttpTransportSecurityOptions;
   private sessionId: string | null = null;
   private messageHandler: MessageHandler | null = null;
   private errorHandler: ErrorHandler | null = null;
@@ -22,13 +30,26 @@ export class HttpTransport {
     url: string,
     headers?: Record<string, string>,
     timeout?: number,
+    securityOptions?: HttpTransportSecurityOptions,
   ) {
     this.url = url;
     this.headers = { ...headers };
     this.timeout = timeout ?? 30_000;
+    this.securityOptions = securityOptions ?? {};
   }
 
   async send(msg: MCPMessage, signal?: AbortSignal): Promise<void> {
+    const safeUrlOptions: SafeHttpUrlOptions = {
+      allowLoopback:
+        this.securityOptions.allowLoopback ??
+        (process.env.QLING_MCP_BLOCK_LOOPBACK !== "1"),
+      allowPrivateNetwork:
+        this.securityOptions.allowPrivateNetwork ??
+        (process.env.QLING_MCP_ALLOW_PRIVATE_NETWORK === "1"),
+      resolveDns: this.securityOptions.resolveDns,
+    };
+    await assertSafeHttpUrl(this.url, safeUrlOptions);
+
     const reqHeaders: Record<string, string> = {
       "content-type": "application/json",
       accept: "application/json, text/event-stream",
@@ -55,6 +76,7 @@ export class HttpTransport {
         headers: reqHeaders,
         body: JSON.stringify(msg),
         signal: controller.signal,
+        redirect: "error",
       });
 
       if (!res.ok) {

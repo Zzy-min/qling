@@ -61,14 +61,20 @@ export class CognitiveIndex {
         metadata TEXT,
         last_seen INTEGER NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS kg_edges (
+        CREATE TABLE IF NOT EXISTS kg_edges (
         source TEXT NOT NULL,
         target TEXT NOT NULL,
         relation TEXT NOT NULL, -- uses, writes, reads, part_of
         weight REAL DEFAULT 1.0,
+        valid_from TEXT,
+        valid_to TEXT,
+        observed_at TEXT,
+        superseded_by TEXT,
         PRIMARY KEY (source, target, relation)
       );
     `);
+
+    this.migrateBiTemporalColumns();
 
     // 3. 经验蒸馏表 (Best Practices)
     this.db.exec(`
@@ -106,24 +112,70 @@ export class CognitiveIndex {
     }
   }
 
+  private migrateBiTemporalColumns(): void {
+    const edgeCols = new Set(
+      (this.db.prepare("PRAGMA table_info(kg_edges)").all() as Array<{ name: string }>).map(
+        (c) => c.name
+      )
+    );
+    if (!edgeCols.has("valid_from")) {
+      this.db.exec("ALTER TABLE kg_edges ADD COLUMN valid_from TEXT");
+    }
+    if (!edgeCols.has("valid_to")) {
+      this.db.exec("ALTER TABLE kg_edges ADD COLUMN valid_to TEXT");
+    }
+    if (!edgeCols.has("observed_at")) {
+      this.db.exec("ALTER TABLE kg_edges ADD COLUMN observed_at TEXT");
+    }
+    if (!edgeCols.has("superseded_by")) {
+      this.db.exec("ALTER TABLE kg_edges ADD COLUMN superseded_by TEXT");
+    }
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_kg_edges_active ON kg_edges(source, relation) WHERE valid_to IS NULL"
+    );
+
+    const embCols = new Set(
+      (this.db.prepare("PRAGMA table_info(embeddings)").all() as Array<{ name: string }>).map(
+        (c) => c.name
+      )
+    );
+    if (!embCols.has("scope_key")) {
+      this.db.exec("ALTER TABLE embeddings ADD COLUMN scope_key TEXT");
+    }
+    if (!embCols.has("valid_to")) {
+      this.db.exec("ALTER TABLE embeddings ADD COLUMN valid_to TEXT");
+    }
+    this.db.exec(
+      "CREATE INDEX IF NOT EXISTS idx_embeddings_scope_active ON embeddings(scope_key, valid_to)"
+    );
+  }
+
   // --- 向量操作 ---
 
-  upsertVector(entry: PersistedEntry, vector: number[]): void {
+  upsertVector(
+    entry: PersistedEntry,
+    vector: number[],
+    opts?: { scopeKey?: string; validTo?: string | null }
+  ): void {
     const vectorBuffer = Buffer.from(new Float32Array(vector).buffer);
     const stmt = this.db.prepare(`
-      INSERT INTO embeddings (id, content, vector, metadata, created_at)
-      VALUES (?, ?, ?, ?, ?)
+      INSERT INTO embeddings (id, content, vector, metadata, created_at, scope_key, valid_to)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(id) DO UPDATE SET
         content = excluded.content,
         vector = excluded.vector,
-        metadata = excluded.metadata
+        metadata = excluded.metadata,
+        scope_key = COALESCE(excluded.scope_key, embeddings.scope_key),
+        valid_to = excluded.valid_to
     `);
     stmt.run(
       entry.id,
       entry.content,
       vectorBuffer,
       JSON.stringify({ source: entry.source, importance: entry.importance }),
-      entry.createdAt
+      entry.createdAt,
+      opts?.scopeKey ?? null,
+      opts?.validTo ?? null
     );
   }
 
@@ -133,7 +185,11 @@ export class CognitiveIndex {
     return this.db.prepare("DELETE FROM embeddings WHERE id = ?").run(id).changes > 0;
   }
 
-  searchVector(queryVector: number[], limit: number = 10): SemanticSearchResult[] {
+  searchVector(
+    queryVector: number[],
+    limit: number = 10,
+    opts?: { scopeKey?: string; includeExpired?: boolean }
+  ): SemanticSearchResult[] {
     if (!Number.isFinite(limit) || limit <= 0) return [];
     const capacity = Math.floor(limit);
     if (!capacity) return [];
@@ -142,8 +198,18 @@ export class CognitiveIndex {
     const heap: Candidate[] = [];
     const worse = (a: Candidate, b: Candidate) => a.score < b.score || (a.score === b.score && a.order > b.order);
     const queryNorm = Math.sqrt(queryVector.reduce((sum, value) => sum + value * value, 0));
+    const whereClauses: string[] = [];
+    const params: unknown[] = [];
+    if (!opts?.includeExpired) {
+      whereClauses.push("valid_to IS NULL");
+    }
+    if (opts?.scopeKey !== undefined) {
+      whereClauses.push("scope_key = ?");
+      params.push(opts.scopeKey);
+    }
+    const whereSql = whereClauses.length > 0 ? ` WHERE ${whereClauses.join(" AND ")}` : "";
     let order = 0;
-    for (const row of this.db.prepare("SELECT id, vector FROM embeddings").iterate() as Iterable<{ id: string; vector: Buffer }>) {
+    for (const row of this.db.prepare(`SELECT id, vector FROM embeddings${whereSql}`).iterate(...params) as Iterable<{ id: string; vector: Buffer }>) {
       const vector = new Float32Array(row.vector.buffer, row.vector.byteOffset, row.vector.byteLength / 4);
       let dot = 0, norm = 0;
       if (vector.length === queryVector.length) {
@@ -195,7 +261,12 @@ export class CognitiveIndex {
 
   // --- 知识图谱操作 ---
 
-  link(source: { id: string, type: string, label: string }, relation: string, target: { id: string, type: string, label: string }): void {
+  link(
+    source: { id: string; type: string; label: string },
+    relation: string,
+    target: { id: string; type: string; label: string },
+    opts?: { validFrom?: string; observedAt?: string; weight?: number }
+  ): void {
     const upsertNode = this.db.prepare(`
       INSERT INTO kg_nodes (id, type, label, last_seen)
       VALUES (?, ?, ?, ?)
@@ -203,17 +274,141 @@ export class CognitiveIndex {
     `);
 
     const upsertEdge = this.db.prepare(`
-      INSERT INTO kg_edges (source, target, relation, weight)
-      VALUES (?, ?, ?, 1.0)
-      ON CONFLICT(source, target, relation) DO UPDATE SET weight = weight + 0.1
+      INSERT INTO kg_edges (source, target, relation, weight, valid_from, valid_to, observed_at, superseded_by)
+      VALUES (?, ?, ?, ?, ?, NULL, ?, NULL)
+      ON CONFLICT(source, target, relation) DO UPDATE SET
+        weight = weight + 0.1,
+        valid_from = COALESCE(kg_edges.valid_from, excluded.valid_from),
+        valid_to = NULL,
+        observed_at = excluded.observed_at,
+        superseded_by = NULL
     `);
 
     const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const validFrom = opts?.validFrom ?? nowIso;
+    const observedAt = opts?.observedAt ?? nowIso;
+    const weight = opts?.weight ?? 1.0;
     this.db.transaction(() => {
       upsertNode.run(source.id, source.type, source.label, now);
       upsertNode.run(target.id, target.type, target.label, now);
-      upsertEdge.run(source.id, target.id, relation);
+      upsertEdge.run(source.id, target.id, relation, weight, validFrom, observedAt);
     })();
+  }
+
+  invalidateEdge(
+    source: string,
+    relation: string,
+    target?: string,
+    opts?: { validTo?: string; supersededBy?: string }
+  ): number {
+    const validTo = opts?.validTo ?? new Date().toISOString();
+    const supersededBy = opts?.supersededBy ?? null;
+    if (target !== undefined) {
+      return this.db
+        .prepare(
+          `UPDATE kg_edges
+           SET valid_to = ?, superseded_by = COALESCE(?, superseded_by)
+           WHERE source = ? AND relation = ? AND target = ? AND valid_to IS NULL`
+        )
+        .run(validTo, supersededBy, source, relation, target).changes;
+    }
+    return this.db
+      .prepare(
+        `UPDATE kg_edges
+         SET valid_to = ?, superseded_by = COALESCE(?, superseded_by)
+         WHERE source = ? AND relation = ? AND valid_to IS NULL`
+      )
+      .run(validTo, supersededBy, source, relation).changes;
+  }
+
+  supersedeEdge(
+    source: { id: string; type?: string; label?: string } | string,
+    relation: string,
+    newTarget: { id: string; type?: string; label?: string } | string,
+    opts?: { weight?: number; validAt?: string }
+  ): { invalidatedCount: number; validFrom: string } {
+    const srcObj =
+      typeof source === "string"
+        ? { id: source, type: "entity", label: source }
+        : { id: source.id, type: source.type ?? "entity", label: source.label ?? source.id };
+    const tgtObj =
+      typeof newTarget === "string"
+        ? { id: newTarget, type: "entity", label: newTarget }
+        : { id: newTarget.id, type: newTarget.type ?? "entity", label: newTarget.label ?? newTarget.id };
+
+    const validAt = opts?.validAt ?? new Date().toISOString();
+    let invalidatedCount = 0;
+
+    this.db.transaction(() => {
+      invalidatedCount = this.db
+        .prepare(
+          `UPDATE kg_edges
+           SET valid_to = ?, superseded_by = ?
+           WHERE source = ? AND relation = ? AND target != ? AND valid_to IS NULL`
+        )
+        .run(validAt, tgtObj.id, srcObj.id, relation, tgtObj.id).changes;
+
+      this.link(srcObj, relation, tgtObj, {
+        validFrom: validAt,
+        observedAt: validAt,
+        weight: opts?.weight,
+      });
+    })();
+
+    return { invalidatedCount, validFrom: validAt };
+  }
+
+  getActiveEdges(
+    source?: string,
+    relation?: string,
+    opts?: { includeHistorical?: boolean; asOf?: string }
+  ): Array<{
+    source: string;
+    target: string;
+    relation: string;
+    weight: number;
+    valid_from: string | null;
+    valid_to: string | null;
+    observed_at: string | null;
+    superseded_by: string | null;
+  }> {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+
+    if (source !== undefined) {
+      clauses.push("source = ?");
+      params.push(source);
+    }
+    if (relation !== undefined) {
+      clauses.push("relation = ?");
+      params.push(relation);
+    }
+    if (opts?.asOf) {
+      clauses.push("(valid_from IS NULL OR valid_from <= ?)");
+      clauses.push("(valid_to IS NULL OR valid_to > ?)");
+      params.push(opts.asOf, opts.asOf);
+    } else if (!opts?.includeHistorical) {
+      clauses.push("valid_to IS NULL");
+    }
+
+    const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    return this.db
+      .prepare(
+        `SELECT source, target, relation, weight, valid_from, valid_to, observed_at, superseded_by
+         FROM kg_edges ${whereSql}
+         ORDER BY observed_at DESC, weight DESC`
+      )
+      .all(...params) as Array<{
+      source: string;
+      target: string;
+      relation: string;
+      weight: number;
+      valid_from: string | null;
+      valid_to: string | null;
+      observed_at: string | null;
+      superseded_by: string | null;
+    }>;
   }
 
   linkSessionToEntities(sessionId: string, summary: string, files: string[], tasks: string[]): void {

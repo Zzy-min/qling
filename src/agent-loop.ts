@@ -122,10 +122,16 @@ import {
   stagesSummary,
 } from "./execution/verification-loop.js";
 import {
-  assembleSystemPrompt,
+  assembleStructuredSystemPrompt,
   buildPromptInspectSnapshot,
   reflectiveThink,
 } from "./agent/system-prompt.js";
+import { executeAgentShutdown } from "./agent/lifecycle-shutdown.js";
+import {
+  emitModelRetryExecutionEvent,
+  handleModelRetryTelemetry,
+  type ModelRetryTelemetryHost,
+} from "./agent/telemetry-bridge.js";
 import { selectToolsForRequest } from "./harness/tool-capability.js";
 import {
   canWriteMidTurnCheckpoint,
@@ -219,6 +225,7 @@ export class AgentLoop extends AgentEventEmitter {
   private memoryStore: MemoryStore;
   private verifier: VerificationAgent;
   private compactor: ContextCompactor;
+  private lastPromptCache: import("./types.js").PromptCacheEnvelope | undefined;
   private knowledgeAdapter: KnowledgeAgentAdapter;
   private workflowRuntime: WorkflowRuntime;
   private wal: WriteAheadLog | null = null;
@@ -1595,7 +1602,7 @@ export class AgentLoop extends AgentEventEmitter {
   }
 
   private configureCompactorSummarizer(): void {
-    this.compactor.setSummarizer(async ({ systemPrompt, text, maxTokens }) => {
+    this.compactor.setSummarizer(async ({ systemPrompt, text, maxTokens, promptCache }) => {
       const policy = resolveModelRetryPolicy();
       const model = this.stickyModel || this.config.model;
       const response = await callModelWithRetry({
@@ -1613,6 +1620,7 @@ export class AgentLoop extends AgentEventEmitter {
           tools: [],
           overrides: { max_tokens: maxTokens, temperature: 0 },
           signal: this.runAbortController?.signal,
+          promptCache: promptCache ?? this.lastPromptCache,
         }),
         onEvent: (event) => this.noteModelRetry(event, false),
       });
@@ -1701,79 +1709,85 @@ export class AgentLoop extends AgentEventEmitter {
   }
 
   private async performShutdown(): Promise<void> {
-    this.cancelActiveRun();
-    await this.waitForBackgroundTerminations();
-    try {
-      const { getBackgroundTaskRegistry } = await import("./runtime/background-tasks.js");
-      await getBackgroundTaskRegistry(this.runtimeRootDir).terminateOwned({
-        workspaceDir: this.getWorkspaceDir(),
-        sessionId: this.sessionId,
-        leaseToken: this.sessionLease?.token,
-      });
-    } catch (error) {
-      this.emit("background_cancel_failed", this.activeRun?.runId ?? "session", error instanceof Error ? error.message : String(error));
-    }
-    this.sessionLease?.release();
-    this.sessionLease = null;
-    try {
-      await this.initPromise;
-    } catch {
-      // ignore init failure in shutdown path
-    }
-    this.approvalGate.cancelAll();
-    if (this.sessionActor) {
-      await this.sessionActor.close();
-      this.sessionActor = null;
-      this.sessionActorId = null;
-    }
-    this.runtimeJournal?.close();
-    this.runtimeJournal = null;
-    if (this.jsonHookRunner) {
-      await this.jsonHookRunner.sessionEnd({ sessionId: this.sessionId, status: "shutdown" });
-    }
-    if (this.metricsCollector && this.metricsFlushTimer) {
-      this.metricsCollector.stopAutoFlush(this.metricsFlushTimer);
-      this.metricsFlushTimer = null;
-    }
-    if (this.telemetry) {
-      this.telemetry.recordSessionEnd();
-      await this.telemetry.flush();
-    }
-    this.cancelBackgroundSkillReview();
-    this.unsubscribeOtelEvents?.();
-    this.unsubscribeOtelEvents = null;
-    if (this.otelTraceBridge) {
-      try {
-        await this.otelTraceBridge.shutdown();
-      } catch {
-        console.error("[OTEL] metadata-only export shutdown incomplete");
-      }
-      this.otelTraceBridge = null;
-    }
-    if (this.metricsCollector) {
-      const retentionDays = Number(process.env.QLING_METRICS_RETENTION_DAYS ?? "30");
-      if (retentionDays > 0) {
-        await this.metricsCollector.purgeOldEntries(retentionDays);
-      }
-    }
-    if (this.channel) {
-      await this.channel.stop();
-    }
-    await this.runtimeServices.shutdown();
-    if (this.dashboardServer) {
-      this.dashboardServer.stop();
-    }
-    try {
-      if (this.messages.length > 0) {
-        await this.linkSessionGraph();
-      }
-    } catch (err) {
-      console.error("[Memory] linkSessionGraph error:", err);
-    }
-    await this.memoryStore.shutdown();
-    if (this.wal) {
-      await this.wal.close();
-    }
+    await executeAgentShutdown({
+      sessionId: this.sessionId,
+      runtimeRootDir: this.runtimeRootDir,
+      activeRunId: this.activeRun?.runId,
+      sessionLeaseToken: this.sessionLease?.token,
+      initPromise: this.initPromise,
+      getWorkspaceDir: () => this.getWorkspaceDir(),
+      cancelActiveRun: () => this.cancelActiveRun(),
+      waitForBackgroundTerminations: () => this.waitForBackgroundTerminations(),
+      releaseSessionLease: () => {
+        this.sessionLease?.release();
+        this.sessionLease = null;
+      },
+      emit: (event, ...args) => this.emit(event, ...args),
+      cancelAllApprovals: () => this.approvalGate.cancelAll(),
+      closeSessionActor: async () => {
+        if (this.sessionActor) {
+          await this.sessionActor.close();
+          this.sessionActor = null;
+          this.sessionActorId = null;
+        }
+      },
+      closeRuntimeJournal: () => {
+        this.runtimeJournal?.close();
+        this.runtimeJournal = null;
+      },
+      notifyJsonHooksSessionEnd: async () => {
+        if (this.jsonHookRunner) {
+          await this.jsonHookRunner.sessionEnd({ sessionId: this.sessionId, status: "shutdown" });
+        }
+      },
+      stopMetricsAndPurge: async (retentionDays) => {
+        if (this.metricsCollector && this.metricsFlushTimer) {
+          this.metricsCollector.stopAutoFlush(this.metricsFlushTimer);
+          this.metricsFlushTimer = null;
+        }
+        if (this.metricsCollector && retentionDays > 0) {
+          await this.metricsCollector.purgeOldEntries(retentionDays);
+        }
+      },
+      flushTelemetrySessionEnd: async () => {
+        if (this.telemetry) {
+          this.telemetry.recordSessionEnd();
+          await this.telemetry.flush();
+        }
+      },
+      cancelBackgroundSkillReview: () => this.cancelBackgroundSkillReview(),
+      shutdownOtelBridge: async () => {
+        this.unsubscribeOtelEvents?.();
+        this.unsubscribeOtelEvents = null;
+        if (this.otelTraceBridge) {
+          try {
+            await this.otelTraceBridge.shutdown();
+          } catch {
+            console.error("[OTEL] metadata-only export shutdown incomplete");
+          }
+          this.otelTraceBridge = null;
+        }
+      },
+      stopChannel: async () => {
+        if (this.channel) {
+          await this.channel.stop();
+        }
+      },
+      shutdownRuntimeServices: () => this.runtimeServices.shutdown(),
+      stopDashboardServer: () => {
+        if (this.dashboardServer) {
+          this.dashboardServer.stop();
+        }
+      },
+      hasMessages: () => this.messages.length > 0,
+      linkSessionGraph: () => this.linkSessionGraph(),
+      shutdownMemoryStore: () => this.memoryStore.shutdown(),
+      closeWal: async () => {
+        if (this.wal) {
+          await this.wal.close();
+        }
+      },
+    });
   }
 
   private async linkSessionGraph(): Promise<void> {
@@ -2130,7 +2144,7 @@ export class AgentLoop extends AgentEventEmitter {
   }
 
   private async buildSystemPrompt(): Promise<string> {
-    const base = await assembleSystemPrompt({
+    const structured = await assembleStructuredSystemPrompt({
       baseSystemPrompt: this.config.systemPrompt,
       sectionRegistry: this.sectionRegistry,
       memoryStore: this.memoryStore,
@@ -2143,9 +2157,17 @@ export class AgentLoop extends AgentEventEmitter {
       runtimeRootDir: this.runtimeRootDir,
     });
     if (this.isPlanMode()) {
-      return `${base}\n\n${buildPlanModeSystemAddon()}`;
+      const addon = buildPlanModeSystemAddon();
+      this.lastPromptCache = {
+        ...structured.promptCache,
+        dynamicSuffix: [structured.promptCache.dynamicSuffix, addon].filter(Boolean).join("\n\n"),
+      };
+      this.compactor.setPromptCache(this.lastPromptCache);
+      return `${structured.rendered}\n\n${addon}`;
     }
-    return base;
+    this.lastPromptCache = structured.promptCache;
+    this.compactor.setPromptCache(this.lastPromptCache);
+    return structured.rendered;
   }
 
   private async chat(systemPrompt: string, overrides: Record<string, any> = {}): Promise<LlmChatResponse> {
@@ -2190,6 +2212,7 @@ export class AgentLoop extends AgentEventEmitter {
           messages: this.messages,
           tools: requestTools,
           overrides,
+          promptCache: this.lastPromptCache,
           signal: this.runAbortController?.signal,
           stream: Boolean(this.config.experimental?.streaming),
           onTextDelta: (delta) => {
@@ -2213,90 +2236,27 @@ export class AgentLoop extends AgentEventEmitter {
     }).exhausted;
   }
 
+  private modelRetryTelemetryHost(): ModelRetryTelemetryHost {
+    return {
+      sessionId: this.sessionId,
+      getActiveRunId: () => this.activeRun?.runId,
+      incrementRetryCount: () => { this.retryCountTotal++; },
+      setLlmActivityNotice: (notice) => { this.llmActivityNotice = notice; },
+      setStickyModel: (model) => { this.stickyModel = model; },
+      emit: (event, ...args) => this.emit(event, ...args),
+      emitExecutionEvent: (ev) => this.executionEventBus.emit(ev),
+    };
+  }
+
   private noteModelRetry(event: ModelRetryEvent, partialText: boolean): void {
-    if (event.type === "model_retry") {
-      this.retryCountTotal++;
-      this.llmActivityNotice = `↻ retry ${event.attempt}/${event.max}`;
-      this.emit("model_retry", {
-        attempt: event.attempt,
-        max: event.max,
-        delayMs: event.delayMs,
-        kind: event.kind,
-        status: event.status,
-        model: event.model,
-      });
-      if (partialText) {
-        try {
-          this.emit(
-            "response_delta",
-            `\n[模型连接中断，已丢弃上段输出，第 ${event.attempt}/${event.max} 次重试…]\n`,
-          );
-        } catch { /* TUI rendering is best-effort */ }
-      }
-      console.error(
-        `[model-retry] ${event.kind} ${event.attempt}/${event.max} wait ${event.delayMs}ms model=${event.model}` +
-          (event.status ? ` status=${event.status}` : ""),
-      );
-      this.emitModelRetryExecution("model_retry_scheduled", {
-        attempt: event.attempt,
-        max: event.max,
-        delayMs: event.delayMs,
-        kind: event.kind,
-        status: event.status,
-        requestId: event.requestId,
-        model: event.model,
-      });
-      return;
-    }
-    if (event.type === "model_fallback") {
-      this.stickyModel = event.to;
-      this.emit("model_fallback", { from: event.from, to: event.to, reason: event.reason });
-      const notice = `\n[已切换到备用模型 ${event.to}]\n`;
-      try { this.emit("response_delta", notice); } catch { /* TUI rendering is best-effort */ }
-      this.emit("repair", `已切换到备用模型 ${event.to}`, "model_fallback", event.reason);
-      console.error(`[model-fallback] ${event.from} -> ${event.to} (${event.reason})`);
-      this.emitModelRetryExecution("model_fallback_activated", {
-        from: event.from,
-        to: event.to,
-        kind: event.reason,
-      });
-      return;
-    }
-    if (event.type === "model_retry_recovered") {
-      this.llmActivityNotice = null;
-      this.emitModelRetryExecution("model_retry_recovered", {
-        attempts: event.attempts,
-        elapsedMs: event.elapsedMs,
-        model: event.model,
-      });
-      return;
-    }
-    this.llmActivityNotice = null;
-    this.emitModelRetryExecution("model_retry_exhausted", {
-      attempts: event.attempts,
-      elapsedMs: event.elapsedMs,
-      lastKind: event.lastKind,
-      models: event.models,
-      status: event.status,
-      requestId: event.requestId,
-      model: event.model,
-    });
+    handleModelRetryTelemetry(this.modelRetryTelemetryHost(), event, partialText);
   }
 
   private emitModelRetryExecution(
     type: string,
     modelRetry: NonNullable<ExecutionEvent["modelRetry"]>,
   ): void {
-    const runId = this.activeRun?.runId;
-    if (!runId) return;
-    this.executionEventBus.emit({
-      runId,
-      sessionId: this.sessionId,
-      type,
-      stage: "provider",
-      status: type === "model_retry_exhausted" ? "failed" : "recovering",
-      modelRetry,
-    });
+    emitModelRetryExecutionEvent(this.modelRetryTelemetryHost(), type, modelRetry);
   }
 
   /** Exposed for doctor / status: current staged verification plan. */

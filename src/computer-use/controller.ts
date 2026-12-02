@@ -38,6 +38,7 @@ interface Snapshot {
   driverGeneration?: number;
   frameHash?: string;
   windowGeometry?: string;
+  layoutLeaseHash?: string;
   elements: Set<number>;
   elementBboxes: Map<number, ComputerUseBbox>;
   elementLabels: Map<number, string>;
@@ -251,23 +252,27 @@ export class ComputerUseController {
     approved: Snapshot,
     signal?: AbortSignal
   ): Promise<string> {
-    const geometryBefore = await this.windowGeometry(approved.pid, Number(approved.window), signal);
+    const layoutBefore = await this.windowLayoutState(approved.pid, Number(approved.window), signal);
     if (this.closed) throw new Refusal("COMPUTER_USE_CLOSED");
     if (signal?.aborted) throw new Refusal("COMPUTER_USE_CANCELED");
-    if (!geometryBefore || geometryBefore !== approved.windowGeometry) throw new Refusal("STALE_OBSERVATION");
+    if (!layoutBefore || layoutBefore.geometry !== approved.windowGeometry) throw new Refusal("STALE_OBSERVATION");
+    if (approved.layoutLeaseHash && layoutBefore.leaseHash !== approved.layoutLeaseHash) {
+      this.snapshot = null;
+      throw new Refusal("GUI_FRAME_STALE", "Window layout lease changed since capture; call capture again.");
+    }
     const frame = await this.options.driver.call("get_window_state", {
       pid: approved.pid, window_id: approved.window, max_elements: 1,
     }, signal);
     if (this.closed) throw new Refusal("COMPUTER_USE_CLOSED");
     if (signal?.aborted) throw new Refusal("COMPUTER_USE_CANCELED");
-    const geometry = await this.windowGeometry(approved.pid, Number(approved.window), signal);
+    const layoutAfter = await this.windowLayoutState(approved.pid, Number(approved.window), signal);
     if (this.closed) throw new Refusal("COMPUTER_USE_CLOSED");
     if (signal?.aborted) throw new Refusal("COMPUTER_USE_CANCELED");
     const data = payload(frame);
     const encoded = frame.content?.find(part => part.type === "image")?.data ?? data.screenshot_png_b64;
     const bytes = typeof encoded === "string" ? decodeValidatedPng(encoded) : undefined;
     if (
-      !geometry || geometry !== approved.windowGeometry ||
+      !layoutAfter || layoutAfter.geometry !== approved.windowGeometry ||
       frame.isError || data.ok === false || data.pid !== approved.pid ||
       String(data.window_id) !== String(approved.window) ||
       approved.driverGeneration !== this.options.driver.generation ||
@@ -275,6 +280,10 @@ export class ComputerUseController {
       !bytes || createHash("sha256").update(bytes).digest("hex") !== approved.frameHash
     ) {
       throw new Refusal("STALE_OBSERVATION");
+    }
+    if (approved.layoutLeaseHash && layoutAfter.leaseHash !== approved.layoutLeaseHash) {
+      this.snapshot = null;
+      throw new Refusal("GUI_FRAME_STALE", "Window layout lease changed since capture; call capture again.");
     }
     return data.snapshot_id;
   }
@@ -618,7 +627,9 @@ export class ComputerUseController {
             ? "Always pass the exact snapshot_id returned by your most recent computer_use capture (or post_capture) call for every input action."
             : error.code === "CAPTURE_REQUIRED"
               ? "Call computer_use(action='capture', pid, window_id) first (or use auto_capture:true on input actions) to get a fresh one-use snapshot_id."
-              : undefined;
+              : error.code === "STALE_OBSERVATION" || error.code === "GUI_FRAME_STALE"
+                ? "Window layout or frame changed since capture; call computer_use(action='capture') again to refresh snapshot_id and layout lease."
+                : undefined;
         return reply(action, false, "blocked", {
           code: error.code,
           ...(hint ? { hint } : {}),
@@ -991,7 +1002,11 @@ export class ComputerUseController {
     return result;
   }
 
-  private async windowGeometry(pid: number, window: number, signal?: AbortSignal): Promise<string | undefined> {
+  private async windowLayoutState(
+    pid: number,
+    window: number,
+    signal?: AbortSignal
+  ): Promise<{ geometry: string; leaseHash: string } | undefined> {
     const { result, data } = await this.callObservationWithReconnect("list_windows", {}, signal);
     const windows = data.windows;
     if (result.isError || data.ok === false || !Array.isArray(windows)) return;
@@ -1001,14 +1016,35 @@ export class ComputerUseController {
     if (match.is_on_screen !== true || match.minimized !== false || !match.bounds) return;
     const { x, y, width, height } = match.bounds;
     if (![x, y, width, height].every(Number.isSafeInteger) || width <= 0 || height <= 0) return;
-    return JSON.stringify([x, y, width, height]);
+    const geometry = JSON.stringify([x, y, width, height]);
+    const leaseHash = createHash("sha256")
+      .update(
+        JSON.stringify([
+          pid,
+          window,
+          x,
+          y,
+          width,
+          height,
+          String(match.title ?? ""),
+          Boolean(match.is_on_screen),
+          Boolean(match.minimized),
+          Boolean(match.focused ?? match.is_focused ?? false),
+        ])
+      )
+      .digest("hex");
+    return { geometry, leaseHash };
+  }
+
+  private async windowGeometry(pid: number, window: number, signal?: AbortSignal): Promise<string | undefined> {
+    return (await this.windowLayoutState(pid, window, signal))?.geometry;
   }
 
   private async captureInternal(args: ComputerAction, owner: string, signal?: AbortSignal): Promise<CapturePayloadSummary> {
     if (!args.pid || args.window_id === undefined) throw new Refusal("EXACT_TARGET_REQUIRED");
     const window = Number(args.window_id);
     if (!Number.isSafeInteger(window) || window < 1) throw new Refusal("INVALID_WINDOW_ID");
-    const geometryBefore = await this.windowGeometry(args.pid, window, signal);
+    const layoutBefore = await this.windowLayoutState(args.pid, window, signal);
     const maxElements = args.include_elements === false ? 1 : (args.max_elements ?? 300);
     const { result, data } = await this.callObservationWithReconnect(
       "get_window_state",
@@ -1083,8 +1119,9 @@ export class ComputerUseController {
       this.duplicateHash = hash;
     }
 
-    const geometryAfter = dimensions && geometryBefore ? await this.windowGeometry(args.pid, window, signal) : undefined;
-    const windowGeometry = geometryBefore === geometryAfter ? geometryAfter : undefined;
+    const layoutAfter = dimensions && layoutBefore ? await this.windowLayoutState(args.pid, window, signal) : undefined;
+    const windowGeometry = layoutBefore?.geometry === layoutAfter?.geometry ? layoutAfter?.geometry : undefined;
+    const layoutLeaseHash = layoutBefore?.leaseHash === layoutAfter?.leaseHash ? layoutAfter?.leaseHash : undefined;
     if (signal?.aborted) throw new Refusal("COMPUTER_USE_CANCELED");
 
     const elementBboxes = new Map<number, ComputerUseBbox>();
@@ -1106,6 +1143,7 @@ export class ComputerUseController {
       driverGeneration: this.options.driver.generation,
       frameHash,
       windowGeometry,
+      ...(layoutLeaseHash ? { layoutLeaseHash } : {}),
       ...(typeof data.snapshot_id === "string" ? { nativeId: data.snapshot_id } : {}),
       elements: new Set(allElements.filter(e => e.enabled).map(e => e.index)),
       elementBboxes,
@@ -1163,6 +1201,7 @@ export class ComputerUseController {
         input_available: elementInput || coordinateInput,
         element_input_available: elementInput,
         coordinate_input_available: coordinateInput,
+        ...(layoutLeaseHash ? { layout_lease_hash: layoutLeaseHash } : {}),
         ...(dimensions && !windowGeometry ? { coordinate_input_blocked_reason: "WINDOW_GEOMETRY_UNAVAILABLE" } : {}),
         degraded: data.degraded === true || allElements.length === 0,
         ...(typeof data.degraded_reason === "string" ? { degraded_reason: data.degraded_reason.slice(0, 1000) } : {}),

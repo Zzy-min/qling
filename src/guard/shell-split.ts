@@ -12,8 +12,18 @@ export interface ShellSplitResult {
   complex: boolean;
 }
 
-/** 会被 shell -c 语义包裹的解释器 */
+/** 会被 -c / -e / -command 语义包裹的解释器 */
 const SHELL_NAMES = new Set(["bash", "sh", "zsh", "dash", "ksh", "ash", "fish"]);
+const POWERSHELL_NAMES = new Set(["pwsh", "powershell"]);
+const CMD_NAMES = new Set(["cmd"]);
+const PYTHON_NAMES = new Set(["python", "python3", "py"]);
+const JS_RUNTIME_NAMES = new Set(["node", "deno", "bun"]);
+const SCRIPT_INLINE_NAMES = new Map<string, RegExp>([
+  ["perl", /^-e$/i],
+  ["ruby", /^-e$/i],
+  ["php", /^-r$/i],
+]);
+const DANGEROUS_GIT_CONFIG_RE = /^(?:core\.(?:sshcommand|fsmonitor|pager|editor)|credential\.helper|diff\.external|alias\..*)=/i;
 
 /** 命令包装器：去掉后才是真正的目标命令 */
 const WRAPPER_COMMANDS = new Set([
@@ -192,25 +202,108 @@ export function splitShell(cmd: string): ShellSplitResult {
   return { segments, complex: detectComplex(raw, segments) };
 }
 
+/** 检测引号之外是否存在文件写重定向（保留 2>&1 / >&2 等 fd 合并） */
+function hasUnquotedFileRedirect(raw: string): boolean {
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "'") {
+      const end = raw.indexOf("'", i + 1);
+      if (end === -1) break;
+      i = end + 1;
+      continue;
+    }
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < raw.length) {
+        if (raw[j] === "\\") {
+          j += 2;
+          continue;
+        }
+        if (raw[j] === '"') {
+          j += 1;
+          break;
+        }
+        j += 1;
+      }
+      i = j;
+      continue;
+    }
+    if (ch === ">") {
+      const next = raw[i + 1];
+      // fd-to-fd duplication such as `2>&1`, `1>&2`, `>&2`
+      if (next === "&" && /^\d+/.test(raw.slice(i + 2))) {
+        i += 2;
+        continue;
+      }
+      return true;
+    }
+    if (ch === "&" && raw[i + 1] === ">") {
+      return true;
+    }
+    i += 1;
+  }
+  return false;
+}
+
 /** 复杂（无法静态判定）语法检测 */
 function detectComplex(raw: string, segments: string[][]): boolean {
   if (
     raw.includes("$(") ||
     raw.includes("`") ||
     raw.includes("<(") ||
-    /<<-?/.test(raw)
+    /<<-?/.test(raw) ||
+    hasUnquotedFileRedirect(raw)
   ) {
     return true;
   }
   for (const seg of segments) {
     const words = unwrap(seg);
     const head = words[0] ? commandBasename(words[0]) : "";
+    const args = words.slice(1);
     if (head === "eval") return true;
     if (
       SHELL_NAMES.has(head) &&
-      words.slice(1).some((w) => /^-[A-Za-z]*c/i.test(w) || w === "--command")
+      args.some((w) => /^-[A-Za-z]*c/i.test(w) || w === "--command")
     ) {
       return true;
+    }
+    if (
+      POWERSHELL_NAMES.has(head) &&
+      args.some((w) => /^-(?:c|comm(?:a|an|and)?|enc(?:o|od|ode|oded|odedc|odedco|odedcom|odedcomm|odedcomma|odedcomman|odedcommand)?|f|file)$/i.test(w))
+    ) {
+      return true;
+    }
+    if (CMD_NAMES.has(head) && args.some((w) => /^\/[ck]$/i.test(w))) {
+      return true;
+    }
+    if (PYTHON_NAMES.has(head) && args.some((w) => /^-c$/i.test(w) || /^-c.+/.test(w))) {
+      return true;
+    }
+    if (
+      JS_RUNTIME_NAMES.has(head) &&
+      args.some((w) => /^-(?:e|p)$/i.test(w) || w === "--eval" || w === "--print")
+    ) {
+      return true;
+    }
+    const inlineRe = SCRIPT_INLINE_NAMES.get(head);
+    if (inlineRe && args.some((w) => inlineRe.test(w))) {
+      return true;
+    }
+    if (head === "git") {
+      for (let idx = 0; idx < args.length; idx++) {
+        const arg = args[idx];
+        if (arg === "-c" && idx + 1 < args.length && DANGEROUS_GIT_CONFIG_RE.test(args[idx + 1])) {
+          return true;
+        }
+        if (arg.startsWith("-c") && arg.length > 2 && DANGEROUS_GIT_CONFIG_RE.test(arg.slice(2))) {
+          return true;
+        }
+      }
     }
   }
   return false;

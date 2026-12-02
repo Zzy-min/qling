@@ -54,9 +54,13 @@ function failingBrowser() {
   };
 }
 
-test("browser_act: disabled by default", () => {
-  assert.equal(isBrowserActEnabled({}), false);
+test("browser_act: enabled by default and opt-out via env", () => {
+  assert.equal(isBrowserActEnabled({}), true);
+  assert.equal(isBrowserActEnabled({ QLING_BROWSER_ACT: "" }), true);
   assert.equal(isBrowserActEnabled({ QLING_BROWSER_ACT: "0" }), false);
+  assert.equal(isBrowserActEnabled({ QLING_BROWSER_ACT: "false" }), false);
+  assert.equal(isBrowserActEnabled({ QLING_BROWSER_ACT: "off" }), false);
+  assert.equal(isBrowserActEnabled({ QLING_BROWSER_ACT: "no" }), false);
 });
 
 test("browser_act: enabled via env", () => {
@@ -71,15 +75,15 @@ test("browser_act tool definition", () => {
   assert.ok(browserActTool.parameters.properties.session);
 });
 
-test("runBrowserAct: refuses when disabled", async () => {
+test("runBrowserAct: refuses when disabled via QLING_BROWSER_ACT=0", async () => {
   const prev = process.env.QLING_BROWSER_ACT;
-  delete process.env.QLING_BROWSER_ACT;
+  process.env.QLING_BROWSER_ACT = "0";
   try {
     const r = await runBrowserAct({ action: "goto", url: "https://example.com" });
     assert.equal(r.is_error, true);
     assert.match(
       String(r.output ?? r.error?.message ?? ""),
-      /BROWSER_ACT_DISABLED|默认关闭|QLING_BROWSER_ACT/
+      /BROWSER_ACT_DISABLED|QLING_BROWSER_ACT/
     );
   } finally {
     if (prev === undefined) delete process.env.QLING_BROWSER_ACT;

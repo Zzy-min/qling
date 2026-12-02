@@ -86,16 +86,23 @@ import {
   type TuiMode,
 } from "./fullscreen.js";
 import { readClipboardText, writeClipboardText } from "../runtime/clipboard.js";
+import {
+  overlayWheelStep,
+  displayWidth as sw,
+  trunc,
+  fmtDur,
+  wrapInputVisualLines as wrapInputVisualLinesHelper,
+  formatByteSize as formatByteSizeHelper,
+  countInputLines as countInputLinesHelper,
+  formatInputFrameBorder as formatInputFrameBorderHelper,
+} from "./input-layout.js";
+import {
+  groupSlashItems as groupSlashItemsHelper,
+  applySlashCollapse as applySlashCollapseHelper,
+  filterSlashItems as filterSlashItemsHelper,
+} from "./slash-picker-filter.js";
 
-/**
- * 将 SGR 滚轮行增量换算为选择器步数。
- * 约定与全屏正文一致：lineDelta > 0 = 滚轮向上 = 选择更靠前的项。
- */
-export function overlayWheelStep(lineDelta: number, linesPerNotch = 3): number {
-  if (lineDelta === 0) return 0;
-  const notches = Math.max(1, Math.round(Math.abs(lineDelta) / Math.max(1, linesPerNotch)));
-  return lineDelta > 0 ? -notches : notches;
-}
+export { overlayWheelStep };
 
 // ── ANSI 颜色工具（短别名兼容既有调用） ─────────────────
 
@@ -111,33 +118,6 @@ const S = {
   y: paint.warn,
   m: paint.magenta,
 };
-
-// ── 显示宽度工具 ────────────────────────────────────────
-
-const sw = (s: string): number => stringWidth(s);
-
-function trunc(s: string, maxW: number): string {
-  if (sw(s) <= maxW) return s;
-  let col = 0;
-  let i = 0;
-  while (i < s.length && col < maxW - 1) {
-    const cw = sw(s[i]);
-    if (col + cw > maxW - 1) break;
-    col += cw;
-    i++;
-  }
-  return s.slice(0, i) + "…";
-}
-
-// ── Duration 格式化 ─────────────────────────────────────
-
-function fmtDur(ms: number): string {
-  if (ms < 1000) return `${ms}ms`;
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  const m = Math.floor(ms / 60_000);
-  const s = Math.floor((ms % 60_000) / 1000);
-  return `${m}m ${s}s`;
-}
 
 // ── StreamUI 主类 ──────────────────────────────────────
 
@@ -1371,59 +1351,15 @@ export class StreamUI {
     cursorRow: number;
     cursorCol: number;
   } {
-    if (width <= 0) {
-      return { lines: [value], cursorRow: 0, cursorCol: 0 };
-    }
-    const lines: string[] = [""];
-    let currentWidth = 0;
-    let cursorRow = 0;
-    let cursorCol = 0;
-    let charIndex = 0;
-
-    const chars = Array.from(value);
-    for (const ch of chars) {
-      if (charIndex === cursor) {
-        cursorRow = lines.length - 1;
-        cursorCol = currentWidth;
-      }
-
-      if (ch === "\n") {
-        lines.push("");
-        currentWidth = 0;
-        charIndex += 1;
-        continue;
-      }
-
-      const w = sw(ch);
-      if (currentWidth + w > width) {
-        lines.push("");
-        currentWidth = 0;
-      }
-
-      lines[lines.length - 1] += ch;
-      currentWidth += w;
-      charIndex += ch.length;
-    }
-
-    if (charIndex === cursor) {
-      cursorRow = lines.length - 1;
-      cursorCol = currentWidth;
-    }
-
-    return { lines, cursorRow, cursorCol };
+    return wrapInputVisualLinesHelper(value, width, cursor);
   }
 
   private formatByteSize(value: string): string {
-    const bytes = Buffer.byteLength(value, "utf8");
-    if (bytes < 1024) return `${bytes} B`;
-    const kb = bytes / 1024;
-    if (kb < 10) return `${kb.toFixed(1)} KB`;
-    return `${Math.round(kb)} KB`;
+    return formatByteSizeHelper(value);
   }
 
   private countInputLines(value: string): number {
-    if (!value) return 0;
-    return value.split("\n").length;
+    return countInputLinesHelper(value);
   }
 
   /**
@@ -1471,19 +1407,7 @@ export class StreamUI {
   }
 
   private formatInputFrameBorder(left: string, right: string, label: string, totalWidth: number): string {
-    const h = getBorderChars().h;
-    if (!label) {
-      return left + h.repeat(totalWidth - 2) + right;
-    }
-    const text = " " + label + " ";
-    const textLen = sw(text);
-    const borderLen = totalWidth - 2;
-    if (borderLen <= textLen) {
-      return left + text.slice(0, borderLen) + right;
-    }
-    const leftDash = Math.floor((borderLen - textLen) / 2);
-    const rightDash = borderLen - textLen - leftDash;
-    return left + h.repeat(leftDash) + text + h.repeat(rightDash) + right;
+    return formatInputFrameBorderHelper(left, right, label, totalWidth);
   }
 
   private syncCursor(): void {
@@ -1825,29 +1749,7 @@ export class StreamUI {
    * 搜索时由 filterSlashItems 丢弃 section，只保留命中的命令。
    */
   private groupSlashItems(items: OptionPickerItem[]): OptionPickerItem[] {
-    const order = ["常用", "上下文", "Git", "记忆", "连接器", "高级"];
-    const groups = new Map<string, OptionPickerItem[]>();
-    for (const item of items) {
-      const key = item.tag || "其他";
-      const bucket = groups.get(key);
-      if (bucket) bucket.push(item);
-      else groups.set(key, [item]);
-    }
-    const keys = [
-      ...order.filter((key) => groups.has(key)),
-      ...Array.from(groups.keys()).filter((key) => !order.includes(key)),
-    ];
-    return keys.flatMap((label) => [
-      {
-        id: "",
-        label,
-        section: true,
-        disabled: true,
-        collapsible: true,
-        sectionCount: groups.get(label)?.length ?? 0,
-      } as OptionPickerItem,
-      ...(groups.get(label) ?? []),
-    ]);
+    return groupSlashItemsHelper(items);
   }
 
   /** 收起的分组只保留标题，不渲染组内命令。 */
@@ -1855,166 +1757,14 @@ export class StreamUI {
     items: OptionPickerItem[],
     collapsed: Set<string>
   ): OptionPickerItem[] {
-    const out: OptionPickerItem[] = [];
-    let skip = false;
-    for (const item of items) {
-      if (item.section) {
-        skip = collapsed.has(item.label);
-        out.push({ ...item, collapsed: skip });
-      } else if (!skip) {
-        out.push(item);
-      }
-    }
-    return out;
+    return applySlashCollapseHelper(items, collapsed);
   }
 
-  /** 对标 Grok FuzzyMatcher：字符按顺序出现即可命中（如 thm → /theme）。 */
-  private isSubsequence(text: string, needle: string): boolean {
-    if (needle.length < 3) return false;
-    let cursor = 0;
-    for (const ch of needle) {
-      const at = text.indexOf(ch, cursor);
-      if (at < 0) return false;
-      cursor = at + 1;
-    }
-    return true;
-  }
-
-  /**
-   * Nucleo 风格细节分：连续匹配长度、起始位置、词边界。
-   * 只作为同一档位内的排序权重（0–100），不改变精确/前缀/包含的层级。
-   */
-  private fuzzyDetailScore(text: string, needle: string): number {
-    if (!needle) return 0;
-    const index = text.indexOf(needle);
-    if (index >= 0) {
-      const boundary =
-        index === 0 || /[\/_\-\s.]/.test(text[index - 1] ?? "") ? 18 : 0;
-      const continuous = Math.min(30, needle.length * 6);
-      return Math.max(
-        0,
-        50 + continuous + boundary - Math.min(20, index * 2)
-      );
-    }
-    if (needle.length < 3) return 0;
-    const points: number[] = [];
-    let cursor = 0;
-    for (const ch of needle) {
-      const at = text.indexOf(ch, cursor);
-      if (at < 0) return 0;
-      points.push(at);
-      cursor = at + 1;
-    }
-    let maxRun = 1;
-    let run = 1;
-    for (let i = 1; i < points.length; i++) {
-      if (points[i] === points[i - 1]! + 1) run += 1;
-      else run = 1;
-      maxRun = Math.max(maxRun, run);
-    }
-    const first = points[0] ?? 0;
-    const last = points[points.length - 1] ?? first;
-    const gaps = Math.max(0, last - first + 1 - points.length);
-    const boundary =
-      first === 0 || /[\/_\-\s.]/.test(text[first - 1] ?? "") ? 15 : 0;
-    return Math.max(0, 35 + maxRun * 5 + boundary - first * 2 - gaps * 4);
-  }
-
-  /**
-   * 按输入检索最近命令 / skill：前缀匹配优先，其次包含匹配。
-   * 空或仅 `/` 时返回全量（保留分类分组顺序）。
-   * 搜索时丢弃 section 行，只返回可执行命令。
-   *
-   * 斜杠带参数：`/dashboard web` 只按命令名段 `dashboard` 过滤，
-   * 避免参数 token 把合法命令滤成「无匹配」。
-   * skill 切换器（无前导 /）：空格分 token 全匹配 id/label/desc。
-   */
   private filterSlashItems(
     all: OptionPickerItem[],
     prefix: string
   ): OptionPickerItem[] {
-    const raw = prefix.trim();
-    const p = raw.toLowerCase();
-    if (!p || p === "/") {
-      // Grok 命令面板保留目录分组顺序；空查询不再按 id 重排
-      return [...all];
-    }
-
-    // 斜杠命令：过滤键 = 命令名（第一段），忽略后续参数
-    const isSlashCmd = raw.startsWith("/");
-    const cmdHead = isSlashCmd
-      ? raw.split(/\s+/)[0]!.toLowerCase()
-      : p;
-    const rest = cmdHead.replace(/^\//, "").trim();
-    const freeTokens = isSlashCmd
-      ? []
-      : p.split(/\s+/).filter(Boolean);
-
-    const scored: Array<{ item: OptionPickerItem; score: number }> = [];
-    for (const it of all) {
-      if (it.section) continue;
-      const id = it.id.toLowerCase();
-      const label = it.label.toLowerCase();
-      const desc = (it.description || "").toLowerCase();
-      const hint = (it.hint || "").toLowerCase();
-      const tag = (it.tag || "").toLowerCase();
-      const aliases = (it.aliases ?? []).map((alias) => alias.toLowerCase());
-      const hay = `${id} ${label} ${desc} ${hint} ${tag} ${aliases.join(" ")}`;
-      const aliasExact = aliases.some(
-        (alias) => alias === cmdHead || alias === `/${rest}` || alias === rest
-      );
-      const aliasPrefix = aliases.some(
-        (alias) => alias.startsWith(cmdHead) || alias.startsWith(`/${rest}`)
-      );
-      const aliasContains = aliases.some(
-        (alias) => alias.includes(cmdHead) || alias.includes(rest)
-      );
-      let score = -1;
-      if (aliasExact || id === cmdHead || id === `/${rest}` || label === rest || label === cmdHead) {
-        score = 100;
-      } else if (aliasPrefix || id.startsWith(cmdHead) || id.startsWith(`/${rest}`)) {
-        score = 90 - Math.min(20, id.length - Math.min(id.length, cmdHead.length));
-      } else if (aliasContains || id.includes(cmdHead) || label.startsWith(rest)) score = 70;
-      else if (label.includes(rest) || desc.includes(rest) || hint.includes(rest) || tag.includes(rest)) score = 40;
-      else if (
-        isSlashCmd &&
-        rest.length >= 3 &&
-        (aliases.some((alias) => this.isSubsequence(alias.replace(/^\/+/, ""), rest)) ||
-          this.isSubsequence(id.replace(/^\/+/, ""), rest) ||
-          this.isSubsequence(label.replace(/^\/+/, ""), rest))
-      ) {
-        // 子序列命中排在包含匹配之后，仍可发现 /thm → /theme
-        score = 30;
-      } else if (
-        freeTokens.length > 1 &&
-        freeTokens.every((t) => hay.includes(t))
-      ) {
-        score = 55;
-      } else if (
-        freeTokens.length === 1 &&
-        (id.includes(freeTokens[0]!) ||
-          label.includes(freeTokens[0]!) ||
-          desc.includes(freeTokens[0]!))
-      ) {
-        score = 45;
-      }
-      if (score >= 0) {
-        const detail = Math.max(
-          this.fuzzyDetailScore(id.replace(/^\/+/, ""), rest),
-          this.fuzzyDetailScore(label.replace(/^\/+/, ""), rest),
-          ...aliases.map((alias) =>
-            this.fuzzyDetailScore(alias.replace(/^\/+/, ""), rest)
-          )
-        );
-        // 细节分只做档位内排序（最多 +10）
-        scored.push({ item: it, score: score + detail / 10 });
-      }
-    }
-    scored.sort(
-      (a, b) =>
-        b.score - a.score || a.item.id.localeCompare(b.item.id)
-    );
-    return scored.map((s) => s.item);
+    return filterSlashItemsHelper(all, prefix);
   }
 
   /** 斜杠切换器打开时：按当前输入重过滤并原地重画 */

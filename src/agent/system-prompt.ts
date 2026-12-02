@@ -10,7 +10,7 @@ import {
   buildSystemPrompt,
   buildReflectionPrompt,
 } from "../pipeline/sections.js";
-import type { PromptSectionRegistry } from "../types.js";
+import type { PromptSectionRegistry, PromptCacheEnvelope } from "../types.js";
 import type { Message, ToolCall } from "../types.js";
 import {
   formatProjectProfile,
@@ -21,7 +21,7 @@ import type { MemoryStore } from "../memory.js";
 import type { LlmChatResponse } from "../providers/llm-client.js";
 import { SECTION_IDS } from "../pipeline/sections.js";
 import { upsertSyntheticMessage } from "./synthetic-messages.js";
-import { buildPromptEnvelope, renderPromptEnvelope } from "../harness/prompt-envelope.js";
+import { buildPromptEnvelope, renderPromptEnvelope, type PromptEnvelope } from "../harness/prompt-envelope.js";
 
 const DYNAMIC_SECTION_IDS = new Set<string>([
   SECTION_IDS.REPOMAP,
@@ -110,7 +110,7 @@ export function buildMandatoryRulesReference(rulesBlock: string): string {
   return `<mandatory_rules_ref sha256="${digest}">完整强制规则仅位于 system 的【强制规则】section；本引用不降低其优先级。</mandatory_rules_ref>`;
 }
 
-export async function assembleSystemPrompt(options: {
+export interface AssembleSystemPromptOptions {
   baseSystemPrompt: string;
   sectionRegistry: PromptSectionRegistry;
   memoryStore: MemoryStore;
@@ -121,7 +121,17 @@ export async function assembleSystemPrompt(options: {
   fileCacheDir?: string;
   fileStateDir?: string;
   runtimeRootDir: string;
-}): Promise<string> {
+}
+
+export interface StructuredSystemPromptResult {
+  rendered: string;
+  promptCache: PromptCacheEnvelope;
+  envelope: PromptEnvelope;
+}
+
+export async function assembleStructuredSystemPrompt(
+  options: AssembleSystemPromptOptions
+): Promise<StructuredSystemPromptResult> {
   const cognitiveIndex = (options.memoryStore as { getCognitiveIndex?: () => { getAllSymbols: () => unknown } })
     .getCognitiveIndex?.();
   if (cognitiveIndex) {
@@ -155,7 +165,7 @@ export async function assembleSystemPrompt(options: {
   const { loadMandatoryRuleFiles, formatMandatoryRulesBlock } = await import("./rule-files.js");
   const ruleFiles = await loadMandatoryRuleFiles({
     workspaceDir: options.workspaceDir,
-    stateDir: path.join(os.homedir(), ".qling"),
+    stateDir: options.fileStateDir ?? path.join(os.homedir(), ".qling"),
     homeDir: os.homedir(),
   });
   const rulesBlock = formatMandatoryRulesBlock(ruleFiles);
@@ -227,17 +237,6 @@ export async function assembleSystemPrompt(options: {
       );
     }
   }
-  // system 主干中的 RULES section 是完整硬规则的唯一副本。
-  const parts = [
-    options.baseSystemPrompt.trim(),
-    staticSections,
-  ].filter((p) => p && p.trim().length > 0);
-  if (
-    process.env.QLING_FEATURES_HARNESS_PROMPT !== "true" &&
-    process.env.QLING_FEATURES_RELIABILITY_V2 !== "true"
-  ) {
-    return parts.join("\n\n");
-  }
 
   const stableSourceSections = options.sectionRegistry
     .getAll()
@@ -261,6 +260,11 @@ export async function assembleSystemPrompt(options: {
       priority: 100,
     });
   }
+  const evidenceDigest = options.messages
+    .filter((message) => message.synthetic_reason === "run_side_effects" || message.synthetic_reason === "state_snapshot")
+    .slice(-4)
+    .map((message) => message.content)
+    .join("\n\n");
   const envelope = buildPromptEnvelope({
     stableSections: stableSourceSections,
     scopedRules: [{
@@ -271,19 +275,50 @@ export async function assembleSystemPrompt(options: {
     }],
     dynamicContext: dynamicSections,
     memoryContext: memoryStr,
-    evidenceDigest: options.messages
-      .filter((message) => message.synthetic_reason === "run_side_effects" || message.synthetic_reason === "state_snapshot")
-      .slice(-4)
-      .map((message) => message.content)
-      .join("\n\n"),
+    evidenceDigest,
   });
+
+  const stablePrefix = [options.baseSystemPrompt.trim(), staticSections]
+    .filter((p) => p && p.trim().length > 0)
+    .join("\n\n");
+  const dynamicSuffix = [dynamicSections, memoryStr, evidenceDigest]
+    .filter((p) => p && p.trim().length > 0)
+    .join("\n\n");
+  const stableHash = createHash("sha256").update(stablePrefix, "utf8").digest("hex");
+  const promptCache: PromptCacheEnvelope = {
+    stablePrefix,
+    ...(dynamicSuffix ? { dynamicSuffix } : {}),
+    stableHash,
+    cacheKey: `qling:sys:${stableHash.slice(0, 24)}`,
+  };
+
+  if (
+    process.env.QLING_FEATURES_HARNESS_PROMPT !== "true" &&
+    process.env.QLING_FEATURES_RELIABILITY_V2 !== "true"
+  ) {
+    return {
+      rendered: stablePrefix,
+      promptCache,
+      envelope,
+    };
+  }
+
   upsertSyntheticMessage(
     options.messages,
     "dynamic_context",
     `${buildMandatoryRulesReference(rulesBlock)}\n<prompt_envelope_ref sha256="${envelope.stableHash}" />`,
     "mandatory-rules-v1"
   );
-  return renderPromptEnvelope(envelope);
+  return {
+    rendered: renderPromptEnvelope(envelope),
+    promptCache,
+    envelope,
+  };
+}
+
+export async function assembleSystemPrompt(options: AssembleSystemPromptOptions): Promise<string> {
+  const result = await assembleStructuredSystemPrompt(options);
+  return result.rendered;
 }
 
 export type ReflectionDecision = "proceed" | "ask" | "block" | "warn";

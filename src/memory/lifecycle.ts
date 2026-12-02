@@ -3,9 +3,69 @@
 // domain 层 — 不依赖 agent-loop / TUI / CLI
 // ============================================================
 
+import { mkdir, writeFile } from "node:fs/promises";
+import path from "node:path";
 import type { Message } from "../types.js";
 import { MemoryStore, extractDreamMemories } from "../memory.js";
-import { extractDreamMemoriesLLM } from "./memory-llm-dream.js";
+import { extractDreamMemoriesLLM, type DreamPracticeCandidate } from "./memory-llm-dream.js";
+
+function sanitizeSkillSlug(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+}
+
+/**
+ * 将高频且高置信度的实践候选升格为 AAIF Skill 草稿（status: draft, auto_activate: false）。
+ * 严禁自动激活或写入正式技能目录。
+ */
+export async function promotePracticeToSkillDraft(
+  candidate: DreamPracticeCandidate,
+  draftsDir: string
+): Promise<{ created: boolean; path?: string; reason?: string }> {
+  if (
+    !Number.isFinite(candidate.hit_count) ||
+    !Number.isFinite(candidate.confidence) ||
+    candidate.hit_count < 3 ||
+    candidate.confidence < 0.85
+  ) {
+    return { created: false, reason: "threshold_not_met" };
+  }
+
+  const slug = sanitizeSkillSlug(candidate.name);
+  if (!slug || slug === "." || slug === "..") {
+    return { created: false, reason: "invalid_skill_name" };
+  }
+
+  const skillDir = path.join(draftsDir, slug);
+  const skillPath = path.join(skillDir, "SKILL.md");
+  await mkdir(skillDir, { recursive: true });
+
+  const bodySteps = candidate.steps.map((s, idx) => `${idx + 1}. ${s}`).join("\n");
+  const content = [
+    "---",
+    `name: ${slug}`,
+    `description: ${JSON.stringify(candidate.description || candidate.name)}`,
+    "status: draft",
+    "auto_activate: false",
+    "source: dream-distillation",
+    `hit_count: ${candidate.hit_count}`,
+    `confidence: ${candidate.confidence}`,
+    "---",
+    "",
+    `# ${candidate.name}`,
+    "",
+    candidate.description ? `${candidate.description}\n` : "",
+    "## Steps",
+    bodySteps,
+    "",
+  ].join("\n");
+
+  await writeFile(skillPath, content, "utf8");
+  return { created: true, path: skillPath };
+}
 
 export interface AutoDreamOptions {
   messages: Message[];

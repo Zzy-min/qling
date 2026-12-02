@@ -320,14 +320,14 @@ export function buildEvalSmokeTasks(): EvalTask[] {
       },
     },
     {
-      id: "browser-act-disabled-default",
-      title: "browser_act 默认关闭",
+      id: "browser-act-enabled-default",
+      title: "browser_act 默认启用且支持 QLING_BROWSER_ACT=0 关闭",
       run: async () => {
         const on = isBrowserActEnabled({});
-        const forced = isBrowserActEnabled({ QLING_BROWSER_ACT: "1" });
+        const optOut = isBrowserActEnabled({ QLING_BROWSER_ACT: "0" });
         const inPlanDeny = (PLAN_MODE_DENY_TOOLS as readonly string[]).includes("browser_act");
-        const ok = on === false && forced === true && inPlanDeny;
-        return { ok, detail: `default=${on} force=${forced} planDeny=${inPlanDeny}` };
+        const ok = on === true && optOut === false && inPlanDeny;
+        return { ok, detail: `default=${on} optOut=${optOut} planDeny=${inPlanDeny}` };
       },
     },
     {
