@@ -17,10 +17,11 @@ async function jsonEdit(dir,path,edit) {
 test('source validation preserves the published installer version and release gate rejects an unpublished one',async()=>{
   const dir=await fixture();const result=await validatePackaging(dir);
   const pkgVersion=JSON.parse(await readFile(join(dir,'package.json'),'utf8')).version;
+  const scoopVersion=JSON.parse(await readFile(join(dir,'packaging/scoop/qling.json'),'utf8')).version;
   assert.equal(result.sourceVersion,pkgVersion);
-  // Installer manifests ship at the version they were built for; they must match
-  // package.json once release prep is done, and source validation must stay clean either way.
-  assert.equal(result.publishedVersion,pkgVersion);assert.deepEqual(result.errors,[]);
+  // Installer manifests ship at the version they were built for; source validation stays clean
+  // when package.json is equal to or ahead of the published installer manifests.
+  assert.equal(result.publishedVersion,scoopVersion);assert.deepEqual(result.errors,[]);
   // A source version ahead of the installer manifests is "release pending" in release mode.
   await jsonEdit(dir,'package.json',p=>p.version='9.9.9');
   assert.match((await validatePackaging(dir,{release:true})).errors.join(' '),/release pending/);
@@ -45,7 +46,8 @@ test('source validation rejects WinGet artifact/hash mismatch and invalid Scoop 
 import { createHash } from 'node:crypto';
 async function equalVersionArtifactFixture() {
   const dir=await fixture();
-  const version=JSON.parse(await readFile(join(dir,'package.json'),'utf8')).version;
+  const version=JSON.parse(await readFile(join(dir,'packaging/scoop/qling.json'),'utf8')).version;
+  await jsonEdit(dir,'package.json',p=>p.version=version);
   const bytes=Buffer.from('504b05060000000000000000000000000000000000000000','hex'),hash=createHash('sha256').update(bytes).digest('hex');
   for(const path of ['packaging/scoop/qling.json','packaging/scoop-bucket/qling.json'])await jsonEdit(dir,path,p=>{
     p.version=version;p.architecture['64bit'].url=`https://github.com/Zzy-min/qling/releases/download/v${version}/qling-win-x64.zip`;p.architecture['64bit'].hash=hash;

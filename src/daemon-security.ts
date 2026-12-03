@@ -168,19 +168,78 @@ export function isAllowedLoopbackOrigin(
   return true;
 }
 
-export interface GatewayChallenge {
+export interface GatewayChallengeNonce {
   nonce: string;
   expiresAt: number;
+}
+
+export interface GatewayChallenge extends GatewayChallengeNonce {
   signature: string;
 }
 
-export function createGatewayChallenge(secret: string, ttlMs = 60_000): GatewayChallenge {
-  const nonce = randomBytes(16).toString("hex");
-  const expiresAt = Date.now() + Math.max(1000, Math.floor(ttlMs));
+/** 客户端使用共享 bearerToken 对服务端颁发的 nonce 签名 */
+export function signGatewayChallenge(
+  challenge: GatewayChallengeNonce,
+  secret: string
+): GatewayChallenge {
   const signature = createHmac("sha256", secret)
-    .update(`${nonce}:${expiresAt}`, "utf8")
+    .update(`${challenge.nonce}:${challenge.expiresAt}`, "utf8")
     .digest("hex");
-  return { nonce, expiresAt, signature };
+  return { ...challenge, signature };
+}
+
+/** 服务端安全颁发未签名 nonce（严禁在响应中携带 signature） */
+export function issueGatewayChallenge(ttlMs = 60_000, nowMs = Date.now()): GatewayChallengeNonce {
+  const nonce = randomBytes(16).toString("hex");
+  const expiresAt = nowMs + Math.max(1000, Math.floor(ttlMs));
+  return { nonce, expiresAt };
+}
+
+/** 向后兼容测试/本地客户端一步生成签名挑战的辅助函数 */
+export function createGatewayChallenge(secret: string, ttlMs = 60_000): GatewayChallenge {
+  return signGatewayChallenge(issueGatewayChallenge(ttlMs), secret);
+}
+
+/** 服务端单次消费挑战台账，彻底封堵 ttlMs 内的重放攻击 */
+export class GatewayChallengeStore {
+  private readonly issued = new Map<string, number>();
+  private readonly maxEntries: number;
+
+  constructor(maxEntries = 1024) {
+    this.maxEntries = maxEntries;
+  }
+
+  private prune(nowMs: number): void {
+    for (const [nonce, expiresAt] of this.issued.entries()) {
+      if (expiresAt < nowMs) this.issued.delete(nonce);
+    }
+    while (this.issued.size > this.maxEntries) {
+      const oldest = this.issued.keys().next().value;
+      if (oldest === undefined) break;
+      this.issued.delete(oldest);
+    }
+  }
+
+  issue(ttlMs = 60_000, nowMs = Date.now()): GatewayChallengeNonce {
+    this.prune(nowMs);
+    const challenge = issueGatewayChallenge(ttlMs, nowMs);
+    this.issued.set(challenge.nonce, challenge.expiresAt);
+    return challenge;
+  }
+
+  consumeAndVerify(
+    input: { nonce: string; expiresAt: number; signature: string },
+    secret: string,
+    nowMs = Date.now()
+  ): boolean {
+    this.prune(nowMs);
+    const recordedExpiry = this.issued.get(input.nonce);
+    if (recordedExpiry === undefined || recordedExpiry !== input.expiresAt) {
+      return false;
+    }
+    this.issued.delete(input.nonce);
+    return verifyGatewayChallengeResponse(input, secret, nowMs);
+  }
 }
 
 export function verifyGatewayChallengeResponse(

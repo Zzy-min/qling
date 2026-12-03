@@ -32,14 +32,13 @@ import {
 import { HeartbeatRunner } from "./session/heartbeat-runner.js";
 import { ChannelRegistry } from "./channels/registry.js";
 import {
-  createGatewayChallenge,
+  GatewayChallengeStore,
   getOrCreateDaemonToken,
   isAllowedLoopbackOrigin,
   isDaemonRequestAuthorized,
   readJsonBody,
   resolveDaemonBinding,
   resolveDaemonBodyLimit,
-  verifyGatewayChallengeResponse,
 } from "./daemon-security.js";
 
 const HOME_DIR = os.homedir();
@@ -482,6 +481,7 @@ async function main() {
     console.error("[qlingd] SECURITY WARNING: daemon authentication is disabled for loopback compatibility");
   }
   supervisor.start();
+  const challengeStore = new GatewayChallengeStore();
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://localhost:${PORT}`);
 
@@ -524,20 +524,18 @@ async function main() {
       }
 
       if (url.pathname === "/auth/challenge" && req.method === "POST") {
-        const challengeSecret = bearerToken || "qling-loopback-challenge";
-        res.end(JSON.stringify(createGatewayChallenge(challengeSecret)));
+        // 仅下发未签名 { nonce, expiresAt }；客户端必须使用 bearerToken 自行签名
+        res.end(JSON.stringify(challengeStore.issue()));
         return;
       }
 
       const challengeHeader = req.headers["x-qling-challenge-response"];
       const challengeOk =
+        Boolean(bearerToken) &&
         typeof challengeHeader === "string" &&
         (() => {
           try {
-            return verifyGatewayChallengeResponse(
-              JSON.parse(challengeHeader),
-              bearerToken || "qling-loopback-challenge"
-            );
+            return challengeStore.consumeAndVerify(JSON.parse(challengeHeader), bearerToken);
           } catch {
             return false;
           }

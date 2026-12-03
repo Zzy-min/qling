@@ -28,6 +28,44 @@ export interface McpCodeExecutionResult {
 
 const WORKER_BOOTSTRAP = `
 const readline = require("node:readline");
+const Module = require("node:module");
+const NETWORK_MODULES = new Set([
+  "http", "node:http", "https", "node:https", "http2", "node:http2",
+  "net", "node:net", "tls", "node:tls", "dgram", "node:dgram",
+  "dns", "node:dns"
+]);
+const BLOCKED_MODULES = new Set([
+  ...NETWORK_MODULES,
+  "child_process", "node:child_process",
+  "worker_threads", "node:worker_threads",
+  "cluster", "node:cluster",
+  "fs", "node:fs", "fs/promises", "node:fs/promises"
+]);
+const origLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (BLOCKED_MODULES.has(String(request))) {
+    throw new Error("SANDBOX_MODULE_BLOCKED:" + request);
+  }
+  return origLoad.apply(this, arguments);
+};
+if (typeof process.getBuiltinModule === "function") {
+  const origGetBuiltin = process.getBuiltinModule.bind(process);
+  process.getBuiltinModule = function (name) {
+    if (NETWORK_MODULES.has(String(name))) {
+      throw new Error("SANDBOX_MODULE_BLOCKED:" + name);
+    }
+    return origGetBuiltin(name);
+  };
+}
+for (const key of ["fetch", "WebSocket", "EventSource"]) {
+  try {
+    Object.defineProperty(globalThis, key, {
+      value: () => { throw new Error("SANDBOX_NETWORK_BLOCKED:" + key); },
+      writable: false,
+      configurable: false,
+    });
+  } catch {}
+}
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 let nextId = 1;
 const pending = new Map();

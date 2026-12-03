@@ -74,7 +74,7 @@ function appendOrUpdateTimeline(list: DesktopTimelineNode[], node: DesktopTimeli
 export function useDesktopWorkbench(client: DesktopBridgeClient) {
   const [loading, setLoading] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
-  const [version, setVersion] = useState("1.5.0");
+  const [version, setVersion] = useState("2.0.0");
   const [workspaceDir, setWorkspaceDir] = useState("");
   const [gitBranch, setGitBranch] = useState<string | null>(null);
 

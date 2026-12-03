@@ -10,7 +10,9 @@ import { runBash } from "../../dist/tools/bash.js";
 import { KillSwitchController } from "../../dist/guard/kill-switch.js";
 import {
   createGatewayChallenge,
+  GatewayChallengeStore,
   isAllowedLoopbackOrigin,
+  signGatewayChallenge,
   verifyGatewayChallengeResponse,
 } from "../../dist/daemon-security.js";
 import { AgentLoop } from "../../dist/agent-loop.js";
@@ -99,6 +101,21 @@ describe("Phase A Vertical Wiring (0 Islands) & Phase B Security Hardening", () 
     }
   });
 
+  it("2b. Red-Team: executeMcpProgram blocks outbound fetch and node:http", async () => {
+    const fetchRes = await executeMcpProgram(`return await fetch("https://example.com");`, {
+      registry: { callTool: async () => ({ tool_call_id: "1", output: "{}" }) },
+    });
+    assert.equal(fetchRes.ok, false);
+    assert.match(fetchRes.error ?? "", /SANDBOX_NETWORK_BLOCKED:fetch/);
+
+    const httpRes = await executeMcpProgram(
+      `const http = this?.constructor?.constructor("return process")().getBuiltinModule("node:http"); return typeof http;`,
+      { registry: { callTool: async () => ({ tool_call_id: "1", output: "{}" }) } }
+    );
+    assert.equal(httpRes.ok, false);
+    assert.match(httpRes.error ?? "", /SANDBOX_MODULE_BLOCKED:node:http/);
+  });
+
   it("3. Phase B MXC wxc-exec priority & OS container detection + bash.ts KillSwitch fail-closed", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-wxc-"));
     const wxcName = process.platform === "win32" ? "wxc-exec.exe" : "wxc-exec";
@@ -141,6 +158,19 @@ describe("Phase A Vertical Wiring (0 Islands) & Phase B Security Hardening", () 
       verifyGatewayChallengeResponse({ ...ch, signature: "00".repeat(32) }, "daemon-secret"),
       false
     );
+  });
+
+  it("4b. ChallengeStore issues unsigned nonce, verifies once, and blocks replay", () => {
+    const store = new GatewayChallengeStore();
+    const issued = store.issue(60_000);
+    assert.equal("signature" in issued, false);
+    const signed = signGatewayChallenge(issued, "secret-token");
+    assert.equal(store.consumeAndVerify(signed, "wrong-token"), false);
+
+    const issued2 = store.issue(60_000);
+    const signed2 = signGatewayChallenge(issued2, "secret-token");
+    assert.equal(store.consumeAndVerify(signed2, "secret-token"), true);
+    assert.equal(store.consumeAndVerify(signed2, "secret-token"), false);
   });
 
   it("5. Phase A AgentLoop records TaskCostLedger on turns and aborts cleanly on KillSwitch", async () => {

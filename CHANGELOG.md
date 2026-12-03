@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.0.0 (2026-12-03)
+
+- **Phase C 内核瘦身与模块化重构**：
+  - `src/agent/main-loop.ts`（1,849 行 → 758 行）：拆分为 `loop-telemetry.ts`、`loop-checkpoint.ts`、`loop-stop-gates.ts`、`loop-tool-batch.ts`，100% 向后兼容重导出全部公开符号。
+  - `src/agent-loop.ts`（2,513 行 → 789 行）：拆分为 `bootstrap-initializer.ts`、`session-snapshot-manager.ts`、`provider-session-controller.ts`、`background-learning.ts`、`agent-compaction.ts`、`run-executor.ts`，保持 `AgentLoop` 公共 API 与运行时契约完全一致。
+  - `src/tui/streaming-tui.ts`（3,943 行 → 684 行）：拆分为 `tui-host.ts`、`tui-input-frame.ts`、`tui-overlay-manager.ts`、`tui-key-dispatcher.ts`、`tui-output-renderer.ts`，保持 `StreamUI` 经典/全屏双模式与所有交互快捷键行为不变。
+  - 全仓架构依赖门禁（`node scripts/dep-layers.mjs --strict`）保持 **0 禁止反向边**。
+- **Phase A/B 纵向贯通与真实安全隔离**：
+  - 全部运行模块 100% 纵向贯通主链（0 孤岛）：`IsolatedSandboxRuntime`、`executeMcpProgram`、`SwarmWaveExecutor`、`HeartbeatRunner`、`TemporalDurableAdapter`、`/skill drafts|approve`、`TaskCostLedger` + `DurableEventLog`、HCU 64 步 `batch_act` 与 Desktop `GovernancePanel`。
+  - **Code Execution 沙箱加固**：彻底移除 `node:vm`，改用独立 `node --permission` 受限子进程沙箱（清空宿主 env，封禁 `fetch`/`WebSocket`/`EventSource` 与 `http`/`https`/`net`/`tls`/`dns`/`fs`/`child_process` 等网络及系统模块）。
+  - **Anti-ClawJacked 网关鉴权加固**：`daemon.ts` 与 `dashboard-server.ts` 严格校验 loopback `Origin`；`POST /auth/challenge` 仅下发未签名 `{ nonce, expiresAt }`，由 `GatewayChallengeStore` 执行单次消费防重放校验。
+  - **WXC / MXC / OS 容器沙箱探测**：优先探测 Microsoft `wxc-exec`，其次 `mxc`、`docker`、`bwrap`、`sandbox-exec`。
+- **v2.0 / v3.0 协议与多端生态能力**：
+  - 原生 Anthropic `/v1/messages`（3 断点滑动 Prompt Cache + 父前缀分叉）、A2A v1.0.0 AgentCard + JWS 签名与 SSRF 防护、AG-UI/A2UI 1.0 事件流、飞书/企微/钉钉/Discord 通道、MCP 2026-07-28 `search_tool` 懒加载、KillSwitch 全局急停开关与 `ZeroCredentialEgressProxy`。
+
 ## v1.5.0 (2026-11-29)
 
 - **Qling Desktop 原生桌面工作台（Electron + React）**：
