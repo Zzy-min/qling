@@ -485,7 +485,12 @@ def parse_qling_osworld_response(
 ) -> Tuple[List[str], str]:
     """Parse `(actions, thought)` from either gui-worker response text or `qling run --json` stdout."""
     text = raw_text.strip()
-    if any(line.strip().startswith('{"schemaVersion"') or '"type":"result"' in line for line in text.splitlines()):
+    if any(
+        line.strip().startswith('{"schemaVersion"')
+        or '"type":"result"' in line
+        or '"type": "result"' in line
+        for line in text.splitlines()
+    ):
         extracted, _, _, _ = extract_qling_result_meta(text)
         if extracted:
             text = extracted.strip()

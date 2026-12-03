@@ -9,10 +9,16 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { TaskCostLedger } from "../metrics/task-cost-ledger.js";
+import { startSweBenchContainer, stopSweBenchContainer } from "./swebench-container.js";
 
 const execFileAsync = promisify(execFile);
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_CLI_ENTRY = path.resolve(THIS_DIR, "../index.js");
+const DEFAULT_CONTAINER_EXEC_SCRIPT = path.resolve(
+  THIS_DIR,
+  "../../benchmarks/swebench/container_test_exec.mjs",
+);
+const AUTH_ERROR_RE = /needs_login|401|403|重新授权|QLING_API_KEY_MISSING/i;
 
 export interface SweBenchTask {
   instance_id: string;
@@ -60,11 +66,13 @@ export function formatSweBenchPrediction(input: {
 
 export function buildSweBenchPrompt(task: SweBenchTask): string {
   if (!task.docker_container) return task.problem_statement;
-  const testCmd = task.test_command?.trim() || "pytest -q";
+  const exampleCmd = task.test_command?.trim() || "pytest -q";
   return (
     `${task.problem_statement}\n\n` +
-    `Container verification bridge: You may run focused tests inside container ` +
-    `\`${task.docker_container}\` via \`docker exec ${task.docker_container} bash -lc "${testCmd}"\`.`
+    `Container verification bridge (REAL SWE-bench Docker environment \`${task.docker_container}\`):\n` +
+    `- To run real tests inside the official container with your current workspace edits synced into \`/testbed\` (and conda/language toolchain activated), run via \`bash\`:\n` +
+    `  \`node "${DEFAULT_CONTAINER_EXEC_SCRIPT}" --container ${task.docker_container} --repo "${task.repo_dir}" -- "${exampleCmd}"\`\n` +
+    `- Replace \`${exampleCmd}\` with the focused test command for the file/module you are fixing.`
   );
 }
 
@@ -220,6 +228,7 @@ export async function runSweBenchInstance(
     timeoutMs?: number;
     maxRetries?: number;
     retryBackoffMs?: number;
+    containerMode?: boolean;
     executor?: SweBenchExecutor;
   } = {},
 ): Promise<SweBenchRunResult> {
@@ -230,31 +239,57 @@ export async function runSweBenchInstance(
   const execFn = options.executor ?? defaultQlingSweExecutor;
   const maxRetries = Math.max(0, options.maxRetries ?? 2);
   const retryBackoffMs = Math.max(0, options.retryBackoffMs ?? 3000);
-  const prompt = buildSweBenchPrompt(task);
 
+  let managedContainerName: string | undefined;
+  let effectiveTask = task;
+  if (options.containerMode && !task.docker_container && !options.executor) {
+    try {
+      const startedContainer = await startSweBenchContainer(task.instance_id);
+      managedContainerName = startedContainer.containerName;
+      effectiveTask = { ...task, docker_container: managedContainerName };
+    } catch (err) {
+      console.error(
+        `[swebench-container] Failed to start container for ${task.instance_id}; falling back to host-only: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  }
+
+  const prompt = buildSweBenchPrompt(effectiveTask);
   let attempts = 0;
   let execOutcome: SweBenchExecOutcome = { ok: false };
   let modelPatch = "";
 
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    attempts = attempt + 1;
-    const attemptStart = Date.now();
-    execOutcome = await execFn({
-      repoDir: task.repo_dir,
-      prompt,
-      model,
-      timeoutMs: options.timeoutMs,
-    });
-    modelPatch = execOutcome.patch ?? (await extractGitDiff(task.repo_dir));
-    const attemptDurationMs = Date.now() - attemptStart;
+  try {
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      attempts = attempt + 1;
+      const attemptStart = Date.now();
+      execOutcome = await execFn({
+        repoDir: effectiveTask.repo_dir,
+        prompt,
+        model,
+        timeoutMs: options.timeoutMs,
+      });
+      modelPatch = execOutcome.patch ?? (await extractGitDiff(effectiveTask.repo_dir));
+      const attemptDurationMs = Date.now() - attemptStart;
 
-    const isTransientFastFailure =
-      !execOutcome.ok && Buffer.byteLength(modelPatch, "utf8") === 0 && attemptDurationMs < 60_000;
-    if (!isTransientFastFailure || attempt >= maxRetries) {
-      break;
+      if (execOutcome.errorSummary && AUTH_ERROR_RE.test(execOutcome.errorSummary)) {
+        break;
+      }
+
+      const isTransientFastFailure =
+        !execOutcome.ok && Buffer.byteLength(modelPatch, "utf8") === 0 && attemptDurationMs < 60_000;
+      if (!isTransientFastFailure || attempt >= maxRetries) {
+        break;
+      }
+      if (retryBackoffMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, retryBackoffMs * (attempt + 1)));
+      }
     }
-    if (retryBackoffMs > 0) {
-      await new Promise((resolve) => setTimeout(resolve, retryBackoffMs * (attempt + 1)));
+  } finally {
+    if (managedContainerName) {
+      await stopSweBenchContainer(managedContainerName);
     }
   }
 

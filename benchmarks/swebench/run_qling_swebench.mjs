@@ -6,7 +6,10 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { runSweBenchInstance, writePredictionsJsonl } from "../../dist/eval/swebench-runner.js";
+import { pruneSweBenchImages } from "../../dist/eval/swebench-container.js";
 import { aggregateBenchmarkScoreboard, renderScoreboardMarkdown } from "../../dist/eval/benchmark-scoreboard.js";
+
+const AUTH_ERROR_RE = /needs_login|401|403|重新授权|QLING_API_KEY_MISSING/i;
 
 function parseArgs(argv) {
   const args = {
@@ -17,6 +20,8 @@ function parseArgs(argv) {
     suite: "swe-bench-verified",
     resume: false,
     retryEmpty: false,
+    containerMode: false,
+    pruneImagesEvery: 10,
     retries: 2,
     timeoutMs: 8 * 60_000,
   };
@@ -28,6 +33,8 @@ function parseArgs(argv) {
     else if (argv[i] === "--suite") args.suite = argv[++i] ?? args.suite;
     else if (argv[i] === "--resume") args.resume = true;
     else if (argv[i] === "--retry-empty") args.retryEmpty = true;
+    else if (argv[i] === "--container-mode") args.containerMode = true;
+    else if (argv[i] === "--prune-images-every") args.pruneImagesEvery = Math.max(0, Number(argv[++i] ?? args.pruneImagesEvery) || 0);
     else if (argv[i] === "--retries") args.retries = Number(argv[++i] ?? args.retries);
     else if (argv[i] === "--timeout-ms") args.timeoutMs = Number(argv[++i] ?? args.timeoutMs) || args.timeoutMs;
   }
@@ -99,6 +106,7 @@ for (let idx = 0; idx < tasks.length; idx++) {
     modelLabel: opts.model || opts.modelLabel,
     timeoutMs: opts.timeoutMs,
     maxRetries: opts.retries,
+    containerMode: opts.containerMode,
   });
   predictions.push(res.prediction);
   const metric = {
@@ -123,6 +131,15 @@ for (let idx = 0; idx < tasks.length; idx++) {
   console.log(
     `[${idx + 1}/${tasks.length}] ${task.instance_id} ok=${res.telemetry.ok} patchBytes=${res.telemetry.patchBytes} durationMs=${res.telemetry.durationMs} costUsd=${res.telemetry.costUsd.toFixed(5)}`,
   );
+
+  if (res.telemetry.errorSummary && AUTH_ERROR_RE.test(res.telemetry.errorSummary)) {
+    console.error(`[swebench] Auth expired or missing (${res.telemetry.errorSummary}); stopping batch cleanly for --resume.`);
+    process.exit(3);
+  }
+  if (opts.containerMode && opts.pruneImagesEvery > 0 && predictions.length % opts.pruneImagesEvery === 0) {
+    const pruned = await pruneSweBenchImages();
+    if (pruned > 0) console.log(`[swebench-container] Pruned ${pruned} sweb.eval images`);
+  }
 }
 
 await writePredictionsJsonl(outPath, predictions);

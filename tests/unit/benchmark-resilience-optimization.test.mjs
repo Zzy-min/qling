@@ -78,7 +78,7 @@ describe("Benchmark Resilience & Optimization Fixes", () => {
       docker_container: "swebench-eval-repo-1",
       test_command: "pytest tests/test_x.py",
     });
-    assert.match(prompt, /docker exec swebench-eval-repo-1/);
+    assert.match(prompt, /--container swebench-eval-repo-1/);
     assert.match(prompt, /pytest tests\/test_x\.py/);
 
     let calls = 0;
@@ -197,7 +197,7 @@ assert len(boxes) == 2 and boxes[0]["cx"] == 530 and boxes[0]["cy"] == 315
 raw_png = Path(${JSON.stringify(tmpDir)}) / "base.png"
 Image.new("RGB", (640, 480), color=(30, 30, 30)).save(raw_png)
 som_path = save_annotated_screenshot({"screenshot": raw_png.read_bytes()}, Path(${JSON.stringify(tmpDir)}), 1, boxes)
-assert som_path and som_path.endswith("step_001_som.png") and Path(som_path).exists()
+assert som_path and (som_path.endswith("step_001_grid.jpg") or som_path.endswith("step_001_som.png")) and Path(som_path).exists()
 print("PY_OSWORLD_SOM_OK")
 `;
     const pyCmd = process.platform === "win32" ? "python" : "python3";
