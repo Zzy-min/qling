@@ -5,12 +5,16 @@ export const COST_TICKS_PER_USD = 10_000_000_000n;
 export interface UsagePrice {
   inputUsdPerMillion?: string | number;
   outputUsdPerMillion?: string | number;
+  cacheReadUsdPerMillion?: string | number;
 }
 
 export interface UsageLedgerSnapshot {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  cacheHitRate?: number;
   costTicks?: string;
   costUsd?: string;
   costIsPartial: boolean;
@@ -41,6 +45,8 @@ function formatTicksUsd(ticks: bigint): string {
 export class UsageLedger {
   private promptTokens = 0;
   private completionTokens = 0;
+  private cacheReadTokens = 0;
+  private cacheCreationTokens = 0;
   private costTicks = 0n;
   private hasCompleteCost = true;
   private incompleteReasons = new Set<string>();
@@ -54,11 +60,17 @@ export class UsageLedger {
     this.price = price;
   }
 
-  record(usage: Pick<ChatUsage, "promptTokens" | "completionTokens">): void {
+  record(
+    usage: Pick<ChatUsage, "promptTokens" | "completionTokens" | "cacheReadTokens" | "cacheCreationTokens">,
+  ): void {
     const prompt = Math.max(0, Math.floor(usage.promptTokens ?? 0));
     const completion = Math.max(0, Math.floor(usage.completionTokens ?? 0));
+    const cacheRead = Math.max(0, Math.floor(usage.cacheReadTokens ?? 0));
+    const cacheCreate = Math.max(0, Math.floor(usage.cacheCreationTokens ?? 0));
     this.promptTokens += prompt;
     this.completionTokens += completion;
+    this.cacheReadTokens += cacheRead;
+    this.cacheCreationTokens += cacheCreate;
     const inputPrice = decimalUsdToTicks(this.price.inputUsdPerMillion);
     const outputPrice = decimalUsdToTicks(this.price.outputUsdPerMillion);
     if (inputPrice === undefined || outputPrice === undefined) {
@@ -66,12 +78,19 @@ export class UsageLedger {
       this.incompleteReasons.add("model_price_missing");
       return;
     }
-    this.costTicks += ticksForTokens(prompt, inputPrice) + ticksForTokens(completion, outputPrice);
+    const cacheReadPrice = decimalUsdToTicks(this.price.cacheReadUsdPerMillion) ?? inputPrice;
+    const uncachedPrompt = Math.max(0, prompt - cacheRead);
+    this.costTicks +=
+      ticksForTokens(uncachedPrompt, inputPrice) +
+      ticksForTokens(cacheRead, cacheReadPrice) +
+      ticksForTokens(completion, outputPrice);
   }
 
   merge(snapshot: UsageLedgerSnapshot): void {
     this.promptTokens += snapshot.promptTokens;
     this.completionTokens += snapshot.completionTokens;
+    this.cacheReadTokens += Math.max(0, Math.floor(snapshot.cacheReadTokens ?? 0));
+    this.cacheCreationTokens += Math.max(0, Math.floor(snapshot.cacheCreationTokens ?? 0));
     if (snapshot.costTicks && !snapshot.costIsPartial) {
       this.costTicks += BigInt(snapshot.costTicks);
     } else {
@@ -88,6 +107,8 @@ export class UsageLedger {
   reset(): void {
     this.promptTokens = 0;
     this.completionTokens = 0;
+    this.cacheReadTokens = 0;
+    this.cacheCreationTokens = 0;
     this.costTicks = 0n;
     this.hasCompleteCost = true;
     this.incompleteReasons.clear();
@@ -97,10 +118,16 @@ export class UsageLedger {
     const incompleteReasons = [...this.incompleteReasons].sort();
     const usageIsIncomplete = incompleteReasons.some((reason) => reason !== "model_price_missing");
     const costIsPartial = !this.hasCompleteCost || usageIsIncomplete;
+    const effectivePrompt = Math.max(this.promptTokens, this.cacheReadTokens);
+    const cacheHitRate =
+      effectivePrompt > 0 ? Math.min(1, Math.max(0, this.cacheReadTokens / effectivePrompt)) : 0;
     return {
       promptTokens: this.promptTokens,
       completionTokens: this.completionTokens,
       totalTokens: this.promptTokens + this.completionTokens,
+      ...(this.cacheReadTokens > 0 ? { cacheReadTokens: this.cacheReadTokens } : {}),
+      ...(this.cacheCreationTokens > 0 ? { cacheCreationTokens: this.cacheCreationTokens } : {}),
+      ...(effectivePrompt > 0 ? { cacheHitRate: Number(cacheHitRate.toFixed(4)) } : {}),
       ...(!costIsPartial
         ? { costTicks: this.costTicks.toString(), costUsd: formatTicksUsd(this.costTicks) }
         : {}),

@@ -36,6 +36,11 @@ import { removeSyntheticMessage, upsertSyntheticMessage } from "./synthetic-mess
 import { repairHistory } from "../context-history-repair.js";
 import { supersedeStaleObservations } from "../context-tool-hygiene.js";
 import { resolveCostBudgetSignal } from "../cost-budget.js";
+import {
+  evaluateTimeBudgetState,
+  formatTimeBudgetWrapUpMessage,
+  resolveRunTimeBudgetMs,
+} from "./time-budget.js";
 import { assessTaskComplexity, DecisionLedger } from "./decision-engine.js";
 import type { ToolExecutionEvidenceItem } from "../session/outcome-evidence.js";
 import { formatTaskPlanMarkdown, isPlanRelevantToPrompt, loadWorkspaceTaskPlan } from "../plan/task-plan.js";
@@ -245,6 +250,9 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
     Number.isFinite(host.maxModelTurns) && host.maxModelTurns! >= 1 ? Math.floor(host.maxModelTurns!) : null;
   const budget = (host.iterationBudget ??= { modelTurns: 0 });
   budget.initialToolCalls ??= host.toolCallTotal;
+  const runStartedAtMs = Date.now();
+  const runTimeBudgetMs = resolveRunTimeBudgetMs();
+  let timeWrapUpNotified = false;
   const throwIfCanceled = () => {
     if (!host.isCanceled?.()) return;
     host.recoveryController.completeRun("canceled");
@@ -275,6 +283,36 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
 
   for (let i = 0; continuous || i < host.maxIterations; i++) {
     throwIfCanceled();
+    const timeBudgetState = evaluateTimeBudgetState({
+      startedAtMs: runStartedAtMs,
+      budgetMs: runTimeBudgetMs,
+    });
+    if (timeBudgetState.stage === "exhausted") {
+      host.recoveryController.pauseActiveRun();
+      await checkpointBoundary();
+      throwIfCanceled();
+      host.emit("time_budget_exhausted", timeBudgetState);
+      return {
+        status: "paused",
+        text: `墙钟时间预算暂停：已运行 ${Math.round(timeBudgetState.elapsedMs / 1000)}s，达到软上限，已保存检查点并安全暂停。`,
+        completionStatus: "incomplete",
+        strategyTier: decisionLedger.getStrategyTier(),
+        decisionLedger: decisionLedger.getRecords(),
+      };
+    }
+    if (timeBudgetState.stage === "wrap_up" && !timeWrapUpNotified) {
+      timeWrapUpNotified = true;
+      const hasMutation = (efficiency.getProgressState().activeMutationPaths ?? []).some(
+        (p) => Boolean(p && !p.startsWith("<")),
+      );
+      upsertSyntheticMessage(
+        host.messages,
+        "efficiency_recovery",
+        formatTimeBudgetWrapUpMessage(timeBudgetState, hasMutation),
+        "time-budget-wrap-up-v1",
+      );
+      host.emit("time_budget_wrap_up", timeBudgetState);
+    }
     if (continuous && hardTurnLimit !== null && budget.modelTurns >= hardTurnLimit) {
       host.recoveryController.pauseActiveRun();
       await checkpointBoundary();

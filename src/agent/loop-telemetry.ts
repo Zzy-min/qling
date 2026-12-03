@@ -53,6 +53,8 @@ export function applyProviderUsage(
   ledger?.record({
     promptTokens: tokenUsage.promptTokens,
     completionTokens: tokenUsage.completionTokens,
+    cacheReadTokens: tokenUsage.cacheReadTokens,
+    cacheCreationTokens: tokenUsage.cacheCreationTokens,
   });
   return {
     sessionTokens: counters.sessionTokens + tokenUsage.tokens,

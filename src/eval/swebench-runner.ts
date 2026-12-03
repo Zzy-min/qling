@@ -6,15 +6,21 @@
 import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { TaskCostLedger } from "../metrics/task-cost-ledger.js";
 
 const execFileAsync = promisify(execFile);
+const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_CLI_ENTRY = path.resolve(THIS_DIR, "../index.js");
 
 export interface SweBenchTask {
   instance_id: string;
   repo_dir: string;
   problem_statement: string;
   model?: string;
+  docker_container?: string;
+  test_command?: string;
 }
 
 export interface SweBenchPrediction {
@@ -31,6 +37,8 @@ export interface SweBenchInstanceTelemetry {
   costUsd: number;
   costCny: number;
   patchBytes: number;
+  attempts: number;
+  errorSummary?: string;
 }
 
 export interface SweBenchRunResult {
@@ -50,6 +58,16 @@ export function formatSweBenchPrediction(input: {
   };
 }
 
+export function buildSweBenchPrompt(task: SweBenchTask): string {
+  if (!task.docker_container) return task.problem_statement;
+  const testCmd = task.test_command?.trim() || "pytest -q";
+  return (
+    `${task.problem_statement}\n\n` +
+    `Container verification bridge: You may run focused tests inside container ` +
+    `\`${task.docker_container}\` via \`docker exec ${task.docker_container} bash -lc "${testCmd}"\`.`
+  );
+}
+
 export async function writePredictionsJsonl(
   outPath: string,
   predictions: SweBenchPrediction[],
@@ -59,48 +77,131 @@ export async function writePredictionsJsonl(
   await fs.writeFile(outPath, content, "utf8");
 }
 
-export type SweBenchExecutor = (input: {
-  repoDir: string;
-  prompt: string;
-  model: string;
-}) => Promise<{
+export interface SweBenchExecOutcome {
   ok: boolean;
   cacheHitRate?: number;
   costUsd?: number;
   costCny?: number;
   patch?: string;
-}>;
+  errorSummary?: string;
+}
+
+export type SweBenchExecutor = (input: {
+  repoDir: string;
+  prompt: string;
+  model: string;
+  timeoutMs?: number;
+}) => Promise<SweBenchExecOutcome>;
 
 async function defaultQlingSweExecutor(input: {
   repoDir: string;
   prompt: string;
   model: string;
-}): Promise<{ ok: boolean; cacheHitRate?: number; costUsd?: number; costCny?: number; patch?: string }> {
-  const cliEntry = path.resolve("dist/index.js");
-  const { stdout } = await execFileAsync(
-    process.execPath,
-    [cliEntry, "run", "--json", "--model", input.model, input.prompt],
-    { cwd: input.repoDir, timeout: 15 * 60_000, maxBuffer: 8 * 1024 * 1024 },
-  );
+  timeoutMs?: number;
+}): Promise<SweBenchExecOutcome> {
+  const timeoutMs = input.timeoutMs ?? 8 * 60_000;
+  const deadlineMs = Math.max(15_000, Math.floor(timeoutMs * 0.92));
+  const cliArgs = [DEFAULT_CLI_ENTRY, "run", "--json", "--workspace", input.repoDir];
+  if (input.model && input.model !== "default") {
+    cliArgs.push("--model", input.model);
+  }
+  cliArgs.push(input.prompt);
+
+  let stdoutText = "";
+  let stderrText = "";
+  let exitedOk = true;
+  try {
+    const { stdout, stderr } = await execFileAsync(process.execPath, cliArgs, {
+      cwd: input.repoDir,
+      timeout: timeoutMs,
+      maxBuffer: 16 * 1024 * 1024,
+      env: {
+        ...process.env,
+        QLING_PERMISSIONS_MODE: "allow",
+        QLING_TRUST_ALL_WORKSPACES: "true",
+        QLING_RUN_DEADLINE_MS: String(deadlineMs),
+      },
+    });
+    stdoutText = String(stdout ?? "");
+    stderrText = String(stderr ?? "");
+  } catch (err: unknown) {
+    exitedOk = false;
+    if (err && typeof err === "object") {
+      if ("stdout" in err) stdoutText = String((err as { stdout?: unknown }).stdout ?? "");
+      if ("stderr" in err) stderrText = String((err as { stderr?: unknown }).stderr ?? "");
+    }
+  }
+
   let cacheHitRate = 0;
   let costUsd = 0;
-  for (const line of String(stdout ?? "").split(/\r?\n/)) {
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let cacheReadTokens = 0;
+  let resultOk = exitedOk;
+  let errorSummary = "";
+
+  for (const line of stdoutText.split(/\r?\n/)) {
     const trimmed = line.trim();
     if (!trimmed.startsWith("{")) continue;
     try {
       const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-      if (typeof parsed.cacheHitRate === "number") cacheHitRate = parsed.cacheHitRate;
-      if (typeof parsed.costUsd === "number") costUsd = parsed.costUsd;
+      const usage =
+        parsed.usage && typeof parsed.usage === "object"
+          ? (parsed.usage as Record<string, unknown>)
+          : null;
+      const rawCacheRate = usage?.cacheHitRate ?? parsed.cacheHitRate;
+      if (typeof rawCacheRate === "number" && Number.isFinite(rawCacheRate)) cacheHitRate = rawCacheRate;
+
+      const rawCost = usage?.costUsd ?? parsed.costUsd;
+      const parsedCost = typeof rawCost === "number" ? rawCost : typeof rawCost === "string" ? Number(rawCost) : NaN;
+      if (Number.isFinite(parsedCost) && parsedCost > 0) costUsd = parsedCost;
+
+      if (typeof usage?.promptTokens === "number") promptTokens = usage.promptTokens;
+      if (typeof usage?.completionTokens === "number") completionTokens = usage.completionTokens;
+      if (typeof usage?.cacheReadTokens === "number") cacheReadTokens = usage.cacheReadTokens;
+
+      if (parsed.type === "result" && typeof parsed.ok === "boolean") {
+        resultOk = parsed.ok;
+      }
+      if (parsed.type === "error" && parsed.error && typeof parsed.error === "object") {
+        const errObj = parsed.error as Record<string, unknown>;
+        errorSummary = String(errObj.message ?? errObj.code ?? "").slice(0, 240);
+      }
     } catch {
       // ignore non-json stdout line
     }
   }
-  return { ok: true, cacheHitRate, costUsd, costCny: Number((costUsd * 7.25).toFixed(4)) };
+
+  if (costUsd <= 0 && (promptTokens > 0 || completionTokens > 0)) {
+    const ledger = new TaskCostLedger({ fxRateCny: 7.25 });
+    const record = ledger.recordUsage("swebench", input.model || "deepseek-v4-1-flash-1017", {
+      promptTokens: Math.max(0, promptTokens - cacheReadTokens),
+      cacheReadTokens,
+      completionTokens,
+      totalTokens: promptTokens + completionTokens,
+    });
+    costUsd = record.costUsd;
+    if (cacheHitRate === 0 && cacheReadTokens > 0 && promptTokens > 0) {
+      cacheHitRate = Number(Math.min(1, cacheReadTokens / Math.max(promptTokens, cacheReadTokens)).toFixed(4));
+    }
+  }
+
+  if (!resultOk && !errorSummary && stderrText.trim()) {
+    errorSummary = stderrText.trim().split(/\r?\n/).slice(-3).join(" | ").slice(0, 240);
+  }
+
+  return {
+    ok: resultOk,
+    cacheHitRate,
+    costUsd,
+    costCny: Number((costUsd * 7.25).toFixed(4)),
+    ...(errorSummary ? { errorSummary } : {}),
+  };
 }
 
 export async function extractGitDiff(repoDir: string): Promise<string> {
   try {
-    const { stdout } = await execFileAsync("git", ["diff", "--no-color"], {
+    const { stdout } = await execFileAsync("git", ["diff", "--no-color", "HEAD"], {
       cwd: repoDir,
       timeout: 30_000,
       maxBuffer: 8 * 1024 * 1024,
@@ -115,18 +216,48 @@ export async function runSweBenchInstance(
   task: SweBenchTask,
   options: {
     modelNameOrPath?: string;
+    modelLabel?: string;
+    timeoutMs?: number;
+    maxRetries?: number;
+    retryBackoffMs?: number;
     executor?: SweBenchExecutor;
   } = {},
 ): Promise<SweBenchRunResult> {
   const startedAt = Date.now();
-  const model = options.modelNameOrPath ?? task.model ?? "deepseek-v4.1-flash";
+  const model = options.modelNameOrPath ?? task.model ?? "default";
+  const modelLabel =
+    options.modelLabel ?? (model && model !== "default" ? model : "deepseek-v4-1-flash-1017");
   const execFn = options.executor ?? defaultQlingSweExecutor;
-  const execOutcome = await execFn({
-    repoDir: task.repo_dir,
-    prompt: task.problem_statement,
-    model,
-  });
-  const modelPatch = execOutcome.patch ?? (await extractGitDiff(task.repo_dir));
+  const maxRetries = Math.max(0, options.maxRetries ?? 2);
+  const retryBackoffMs = Math.max(0, options.retryBackoffMs ?? 3000);
+  const prompt = buildSweBenchPrompt(task);
+
+  let attempts = 0;
+  let execOutcome: SweBenchExecOutcome = { ok: false };
+  let modelPatch = "";
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    attempts = attempt + 1;
+    const attemptStart = Date.now();
+    execOutcome = await execFn({
+      repoDir: task.repo_dir,
+      prompt,
+      model,
+      timeoutMs: options.timeoutMs,
+    });
+    modelPatch = execOutcome.patch ?? (await extractGitDiff(task.repo_dir));
+    const attemptDurationMs = Date.now() - attemptStart;
+
+    const isTransientFastFailure =
+      !execOutcome.ok && Buffer.byteLength(modelPatch, "utf8") === 0 && attemptDurationMs < 60_000;
+    if (!isTransientFastFailure || attempt >= maxRetries) {
+      break;
+    }
+    if (retryBackoffMs > 0) {
+      await new Promise((resolve) => setTimeout(resolve, retryBackoffMs * (attempt + 1)));
+    }
+  }
+
   const durationMs = Math.max(1, Date.now() - startedAt);
   const costUsd = Number(execOutcome.costUsd ?? 0);
   const costCny = Number(execOutcome.costCny ?? costUsd * 7.25);
@@ -134,7 +265,7 @@ export async function runSweBenchInstance(
   return {
     prediction: formatSweBenchPrediction({
       instanceId: task.instance_id,
-      modelNameOrPath: model,
+      modelNameOrPath: modelLabel,
       modelPatch,
     }),
     telemetry: {
@@ -145,6 +276,8 @@ export async function runSweBenchInstance(
       costUsd,
       costCny,
       patchBytes: Buffer.byteLength(modelPatch, "utf8"),
+      attempts,
+      ...(execOutcome.errorSummary ? { errorSummary: execOutcome.errorSummary } : {}),
     },
   };
 }

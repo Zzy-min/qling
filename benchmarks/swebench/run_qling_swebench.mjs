@@ -9,12 +9,27 @@ import { runSweBenchInstance, writePredictionsJsonl } from "../../dist/eval/sweb
 import { aggregateBenchmarkScoreboard, renderScoreboardMarkdown } from "../../dist/eval/benchmark-scoreboard.js";
 
 function parseArgs(argv) {
-  const args = { tasks: "", out: "predictions.jsonl", model: "deepseek-v4.1-flash", suite: "swe-bench-verified" };
+  const args = {
+    tasks: "",
+    out: "predictions.jsonl",
+    model: "",
+    modelLabel: "deepseek-v4-1-flash-1017",
+    suite: "swe-bench-verified",
+    resume: false,
+    retryEmpty: false,
+    retries: 2,
+    timeoutMs: 8 * 60_000,
+  };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--tasks") args.tasks = argv[++i] ?? "";
     else if (argv[i] === "--out") args.out = argv[++i] ?? args.out;
     else if (argv[i] === "--model") args.model = argv[++i] ?? args.model;
+    else if (argv[i] === "--model-label") args.modelLabel = argv[++i] ?? args.modelLabel;
     else if (argv[i] === "--suite") args.suite = argv[++i] ?? args.suite;
+    else if (argv[i] === "--resume") args.resume = true;
+    else if (argv[i] === "--retry-empty") args.retryEmpty = true;
+    else if (argv[i] === "--retries") args.retries = Number(argv[++i] ?? args.retries);
+    else if (argv[i] === "--timeout-ms") args.timeoutMs = Number(argv[++i] ?? args.timeoutMs) || args.timeoutMs;
   }
   return args;
 }
@@ -25,14 +40,68 @@ if (!opts.tasks) {
   process.exit(1);
 }
 
+const outPath = path.resolve(opts.out);
+const telemetryPath = path.resolve(path.dirname(outPath), "telemetry.jsonl");
+await fs.mkdir(path.dirname(outPath), { recursive: true });
+
 const tasks = JSON.parse(await fs.readFile(path.resolve(opts.tasks), "utf8"));
+const existingPredictions = new Map();
+const existingMetrics = new Map();
+
+if (opts.resume) {
+  try {
+    const rawPreds = await fs.readFile(outPath, "utf8");
+    for (const line of rawPreds.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const parsed = JSON.parse(line);
+      if (parsed?.instance_id) existingPredictions.set(parsed.instance_id, parsed);
+    }
+  } catch {
+    // no existing predictions
+  }
+  try {
+    const rawTel = await fs.readFile(telemetryPath, "utf8");
+    for (const line of rawTel.split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const parsed = JSON.parse(line);
+      if (parsed?.taskId) existingMetrics.set(parsed.taskId, parsed);
+    }
+  } catch {
+    // no existing telemetry
+  }
+}
+
 const predictions = [];
 const metrics = [];
 
-for (const task of tasks) {
-  const res = await runSweBenchInstance(task, { modelNameOrPath: opts.model });
+for (let idx = 0; idx < tasks.length; idx++) {
+  const task = tasks[idx];
+  const prevPred = existingPredictions.get(task.instance_id);
+  const prevBytes = prevPred ? Buffer.byteLength(prevPred.model_patch || "", "utf8") : 0;
+  if (opts.resume && prevPred && (!opts.retryEmpty || prevBytes > 0)) {
+    predictions.push(prevPred);
+    const prevMetric = existingMetrics.get(task.instance_id) ?? {
+      suite: opts.suite,
+      taskId: task.instance_id,
+      resolved: prevBytes > 0,
+      durationMs: 0,
+      cacheHitRate: 0,
+      costUsd: 0,
+      costCny: 0,
+    };
+    metrics.push(prevMetric);
+    console.log(`[${idx + 1}/${tasks.length}] ${task.instance_id} (resumed, patchBytes=${prevBytes})`);
+    continue;
+  }
+
+  const res = await runSweBenchInstance(task, {
+    modelNameOrPath: opts.model || "default",
+    modelLabel: opts.model || opts.modelLabel,
+    timeoutMs: opts.timeoutMs,
+    maxRetries: opts.retries,
+  });
   predictions.push(res.prediction);
-  metrics.push({
+  const metric = {
     suite: opts.suite,
     taskId: task.instance_id,
     resolved: res.telemetry.ok && res.telemetry.patchBytes > 0,
@@ -40,10 +109,23 @@ for (const task of tasks) {
     cacheHitRate: res.telemetry.cacheHitRate,
     costUsd: res.telemetry.costUsd,
     costCny: res.telemetry.costCny,
-  });
+    attempts: res.telemetry.attempts,
+    ...(res.telemetry.errorSummary ? { errorSummary: res.telemetry.errorSummary } : {}),
+  };
+  metrics.push(metric);
+
+  await writePredictionsJsonl(outPath, predictions);
+  await fs.writeFile(
+    telemetryPath,
+    metrics.map((m) => JSON.stringify(m)).join("\n") + (metrics.length ? "\n" : ""),
+    "utf8",
+  );
+  console.log(
+    `[${idx + 1}/${tasks.length}] ${task.instance_id} ok=${res.telemetry.ok} patchBytes=${res.telemetry.patchBytes} durationMs=${res.telemetry.durationMs} costUsd=${res.telemetry.costUsd.toFixed(5)}`,
+  );
 }
 
-await writePredictionsJsonl(path.resolve(opts.out), predictions);
+await writePredictionsJsonl(outPath, predictions);
 const board = aggregateBenchmarkScoreboard(metrics);
-await fs.writeFile(path.resolve(path.dirname(opts.out), "scoreboard.md"), renderScoreboardMarkdown(board), "utf8");
+await fs.writeFile(path.resolve(path.dirname(outPath), "scoreboard.md"), renderScoreboardMarkdown(board), "utf8");
 console.log(JSON.stringify(board, null, 2));

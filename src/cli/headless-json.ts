@@ -11,6 +11,9 @@ export interface HeadlessSessionStats {
   promptTokens: number;
   completionTokens: number;
   tokenSource: TokenUsageSource;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  cacheHitRate?: number;
   costUsd?: string;
   costIsPartial?: boolean;
   usageIsIncomplete?: boolean;
@@ -58,6 +61,11 @@ export function formatHeadlessResult(result: string | RunOutcome, stats: Headles
       promptTokens: stats.promptTokens,
       completionTokens: stats.completionTokens,
       source: stats.tokenSource,
+      ...(stats.cacheReadTokens !== undefined ? { cacheReadTokens: stats.cacheReadTokens } : {}),
+      ...(stats.cacheCreationTokens !== undefined
+        ? { cacheCreationTokens: stats.cacheCreationTokens }
+        : {}),
+      ...(stats.cacheHitRate !== undefined ? { cacheHitRate: stats.cacheHitRate } : {}),
       ...(stats.costUsd ? { costUsd: stats.costUsd } : {}),
       ...(stats.costIsPartial !== undefined ? { costIsPartial: stats.costIsPartial } : {}),
       ...(stats.usageIsIncomplete !== undefined

@@ -47,4 +47,6 @@ Thumbs.db
 
 dist-portable/
 *.tgz
+__pycache__/
+*.pyc
 
