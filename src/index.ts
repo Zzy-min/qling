@@ -42,6 +42,7 @@ import { buildToolRegistry } from "./tools/index.js";
 import { runSetup } from "./cli/setup.js";
 import { prepareStartupConnection } from "./cli/first-run.js";
 import { runAuthCli } from "./cli/auth.js";
+import { runImportCli } from "./commands/import.js";
 import type { AgentConfig } from "./types.js";
 import type { Mission, MissionEvent } from "./mission/types.js";
 import { MissionManager } from "./mission/manager.js";
@@ -427,6 +428,10 @@ async function main() {
   const authStateDir = loaded.config.runtime.file_state_dir;
   if (decision.mode === "login" || decision.mode === "logout" || decision.mode === "auth") {
     process.exitCode = await runAuthCli(decision.mode, decision.subArgs, authStateDir);
+    return;
+  }
+  if (decision.mode === "import") {
+    process.exitCode = await runImportCli(decision.subArgs, { stateDir: authStateDir });
     return;
   }
   if (decision.mode === "setup") { await runSetup({stateDir:authStateDir}); return; }

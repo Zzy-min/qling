@@ -76,6 +76,7 @@ export const HELP_LINES = [
   "/recover status|retry   - 查看或控制暂停任务的恢复",
   "/trace current|last     - 查看脱敏本地执行轨迹",
   "/plugin list|install    - 管理本地签名插件源",
+  "/import --from <claude-code|codex> <file> - 导入外部会话并切换模型续跑",
   "-----------------------------------------",
   "提示: 输入 /help <topic> 查看聚焦帮助；帮助与纠错均在本地完成，不调用模型。",
   "安全: API key 推荐放在系统用户环境变量；setup 不会写入 .env。",

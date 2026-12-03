@@ -70,7 +70,8 @@
   },
   "scripts": {
     "clean": "node scripts/clean-dist.mjs",
-    "build": "npm run clean && tsc && npm run dashboard:build",
+    "ee:build": "tsc -p ee/tsconfig.json",
+    "build": "npm run clean && tsc && npm run dashboard:build && npm run ee:build",
     "dashboard:build": "vite build --config vite.dashboard.config.ts",
     "dashboard:test": "vitest run --config vitest.dashboard.config.ts",
     "desktop:build": "npm run build && npm --prefix desktop run build",

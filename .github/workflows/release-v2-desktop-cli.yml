@@ -1,0 +1,98 @@
+name: release-v2-desktop-cli
+
+on:
+  push:
+    tags:
+      - 'v2.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build (e.g. v2.0.0)
+        required: true
+        default: v2.0.0
+
+permissions:
+  contents: read
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22.23.3'
+          cache: npm
+
+      - run: npm ci
+
+      - name: Verify semantic version parity (CLI + Desktop == tag)
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          $rootVer = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $deskVer = (Get-Content desktop/package.json -Raw | ConvertFrom-Json).version
+          if ($rootVer -ne $deskVer) { throw "Version mismatch: package.json=$rootVer vs desktop/package.json=$deskVer" }
+          if ($env:RELEASE_TAG -ne "v$rootVer") { throw "Tag $($env:RELEASE_TAG) != v$rootVer" }
+
+      - name: Build CLI + Portable Runtime + Desktop Renderer
+        shell: pwsh
+        env:
+          NODE_OPTIONS: '--max-old-space-size=4096'
+        run: |
+          npm run build:portable-win
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Push-Location desktop
+          npm ci
+          npm run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+      - name: Package Unified Desktop + CLI NSIS Installer (Optional Microsoft Artifact Signing)
+        shell: pwsh
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGN_ENDPOINT: ${{ secrets.AZURE_SIGN_ENDPOINT }}
+          AZURE_SIGN_ACCOUNT: ${{ secrets.AZURE_SIGN_ACCOUNT }}
+          AZURE_SIGN_PROFILE: ${{ secrets.AZURE_SIGN_PROFILE }}
+          AZURE_PUBLISHER_DN: ${{ secrets.AZURE_PUBLISHER_DN }}
+        run: |
+          Push-Location desktop
+          if ($env:AZURE_SIGN_ENDPOINT -and $env:AZURE_SIGN_ACCOUNT -and $env:AZURE_SIGN_PROFILE) {
+            Write-Host "[signing] Microsoft Artifact Signing configured; signing installer"
+          } else {
+            Write-Host "[signing] AZURE_SIGN_* secrets not set; building unsigned release artifact"
+          }
+          npx --yes electron-builder --config electron-builder.json --win nsis portable --publish never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Pop-Location
+
+      - name: Upload unified release assets to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          files: |
+            dist-portable/qling-win-x64.zip
+            dist-portable/portable-meta.json
+            desktop/release/*.exe
+            desktop/release/*.blockmap
+
+      - name: Submit WinGet PR (Scope user /currentuser matching perMachine false)
+        if: ${{ vars.ENABLE_WINGET_RELEASE == 'true' }}
+        uses: vedantmgoyal9/winget-releaser@latest
+        with:
+          identifier: Zzy-min.qling
+          version: ${{ (github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name) }}
+          installers-regex: 'qling-desktop-win-x64-.*\.exe$'
+          token: ${{ secrets.WINGET_TOKEN }}

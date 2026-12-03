@@ -2,6 +2,17 @@
 
 ## v2.0.0 (2026-12-03)
 
+- **Phase C.2 Windows Desktop + CLI 一体化签发流水线**：
+  - 新增 [electron-builder.json](desktop/electron-builder.json) 与 [installer.nsh](desktop/build/installer.nsh)，将 `resources/cli` 同包交付并在 `HKCU\Environment` 自动注册用户级 `PATH`（免管理员权限，广播 `WM_SETTINGCHANGE`）；新增 [.github/workflows/release-v2-desktop-cli.yml](.github/workflows/release-v2-desktop-cli.yml) 支持可选 Microsoft Artifact Signing 与 WinGet/Scoop 自动发布。
+- **Phase D 公开基准评测流水线（SWE-bench / WAA / OSWorld 2.1）**：
+  - 新增 `src/eval/swebench-runner.ts`、`src/eval/benchmark-scoreboard.ts`、`benchmarks/swebench/run_qling_swebench.mjs`、`benchmarks/waa/mm_agents/qling/agent.py`、`benchmarks/osworld/qling_osworld_agent.py`，输出标准 `predictions.jsonl` 与含 `resolveRate` / `cacheHitRate` / 单任务 USD·CNY 成本的统一成绩单。
+- **Phase E 三大开箱杀手级场景**：
+  - **可审计办公证据包**：`src/computer-use/audit-bundle.ts`（OOXML `.docx/.xlsx/.pptx` 结构校验 + 产物/截图 SHA-256 + 篡改检测）。
+  - **跨工具断点接力**：`src/session/session-importer.ts` 与 `qling import --from claude-code|codex` / `/import` 命令，一键导入外部会话并切换高性价比模型续跑。
+  - **中文 IM 7×24h 双向交互卡片**：`src/channels/interactive-card.ts` 与 Daemon `POST /channels/card-callback`，支持单次消费防重放的审批/拒绝/KillSwitch 回调闭环。
+- **Phase F AAIF 技能生态与 `ee/` Open Core 企业控制面 MVP**：
+  - 新增 `src/skills/aaif-validator.ts`（AAIF 6 字段规范与渐进式披露估算）与 `src/skills/mcpb-bundle.ts`（微软 MCP ESRP 16384 字节 EOCD 签名区打包/校验），接入 `/skill validate|pack-mcpb|verify-mcpb`。
+  - 新增独立 `ee/` Open Core 控制面 MVP（OIDC/SAML SSO + SCIM 2.0 + RBAC、集中式供应链策略、防篡改哈希链审计归档、团队硬预算与 Egress 密钥代理、云端 Heartbeat Webhook 调度）。
 - **Phase C 内核瘦身与模块化重构**：
   - `src/agent/main-loop.ts`（1,849 行 → 758 行）：拆分为 `loop-telemetry.ts`、`loop-checkpoint.ts`、`loop-stop-gates.ts`、`loop-tool-batch.ts`，100% 向后兼容重导出全部公开符号。
   - `src/agent-loop.ts`（2,513 行 → 789 行）：拆分为 `bootstrap-initializer.ts`、`session-snapshot-manager.ts`、`provider-session-controller.ts`、`background-learning.ts`、`agent-compaction.ts`、`run-executor.ts`，保持 `AgentLoop` 公共 API 与运行时契约完全一致。

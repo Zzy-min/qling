@@ -32,6 +32,11 @@ import {
 import { HeartbeatRunner } from "./session/heartbeat-runner.js";
 import { ChannelRegistry } from "./channels/registry.js";
 import {
+  CardCallbackStore,
+  verifyAndConsumeCardCallback,
+  type SignedCardCallbackPayload,
+} from "./channels/interactive-card.js";
+import {
   GatewayChallengeStore,
   getOrCreateDaemonToken,
   isAllowedLoopbackOrigin,
@@ -130,6 +135,8 @@ export interface DaemonControlPlaneContext {
   killSwitch: KillSwitchController;
   durableLog: DurableExecutionBackend;
   channels?: ChannelRegistry;
+  cardCallbackStore?: CardCallbackStore;
+  cardCallbackSecret?: string;
 }
 
 export interface DaemonControlPlaneResult {
@@ -209,6 +216,50 @@ export async function handleDaemonControlPlaneRoute(
       ? ch.resolveApproval(requestId, { requestId, decision, timestamp: Date.now() })
       : false;
     return { status: resolved ? 200 : 404, body: { ok: resolved, channel: channelName, requestId } };
+  }
+
+  if (pathname === "/channels/card-callback" && method === "POST") {
+    const data = (await readBody()) as unknown as SignedCardCallbackPayload & {
+      secret?: string;
+    };
+    const secret =
+      process.env.QLING_CARD_CALLBACK_SECRET?.trim() ||
+      (typeof ctx.cardCallbackSecret === "string" ? ctx.cardCallbackSecret : "");
+    if (!secret || !ctx.cardCallbackStore) {
+      return { status: 503, body: { ok: false, error: "CARD_CALLBACK_NOT_CONFIGURED" } };
+    }
+    const valid = verifyAndConsumeCardCallback(data, secret, ctx.cardCallbackStore);
+    if (!valid) {
+      return { status: 403, body: { ok: false, error: "INVALID_OR_REPLAYED_CARD_CALLBACK" } };
+    }
+    if (data.action === "kill_switch") {
+      const ksState = await ctx.killSwitch.engage(`card_callback:${data.platform}`, data.platform);
+      for (const agent of ctx.activeMissionAgents.values()) {
+        agent.cancelActiveRun();
+      }
+      await ctx.durableLog.appendEvent(data.requestId || "card", "im_card_kill_switch", {
+        platform: data.platform,
+        callbackId: data.callbackId,
+      });
+      return { status: 200, body: { ok: true, action: "kill_switch", killSwitch: ksState } };
+    }
+    const decision = data.action === "approve" ? "allow" : "deny";
+    const ch = ctx.channels?.get(data.platform) as
+      | { resolveApproval?: (id: string, resp: { requestId: string; decision: "allow" | "deny"; timestamp: number }) => boolean }
+      | undefined;
+    const resolved = ch?.resolveApproval
+      ? ch.resolveApproval(data.requestId, {
+          requestId: data.requestId,
+          decision,
+          timestamp: Date.now(),
+        })
+      : false;
+    await ctx.durableLog.appendEvent(data.requestId || "card", "im_card_decision", {
+      platform: data.platform,
+      action: data.action,
+      resolved,
+    });
+    return { status: 200, body: { ok: true, action: data.action, resolved } };
   }
 
   const durableMatch = /^\/durable\/runs\/([^/]+)\/(events|suspend|resume)$/.exec(pathname);
@@ -482,6 +533,7 @@ async function main() {
   }
   supervisor.start();
   const challengeStore = new GatewayChallengeStore();
+  const cardCallbackStore = new CardCallbackStore();
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://localhost:${PORT}`);
 
@@ -559,6 +611,8 @@ async function main() {
           killSwitch,
           durableLog,
           channels,
+          cardCallbackStore,
+          cardCallbackSecret: process.env.QLING_CARD_CALLBACK_SECRET?.trim() || bearerToken,
         }
       );
       if (controlResult) {

@@ -26,6 +26,13 @@ import {
 import { MAX_BATCH_ACT_STEPS, type BatchActStep } from "./batch-act.js";
 import { KillSwitchController } from "../guard/kill-switch.js";
 import { getRuntimeRootsFromEnv } from "../runtime-paths.js";
+export {
+  createAuditEvidenceBundle,
+  validateOoxmlIntegrity,
+  verifyAuditEvidenceBundle,
+  type AuditEvidenceManifest,
+  type OoxmlValidationResult,
+} from "./audit-bundle.js";
 
 export interface DriverResult {
   isError?: boolean;

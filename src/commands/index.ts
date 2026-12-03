@@ -43,6 +43,7 @@ import { missionCommand } from "./mission.js";
 import { verifyCommand } from "./verify.js";
 import { recoverCommand } from "./recover.js";
 import { traceCommand } from "./trace.js";
+import { importCommand } from "./import.js";
 import { SlashCommandContext, withDefaultWriters } from "./runtime.js";
 import { formatFocusedHelp } from "../help-topics.js";
 import { formatLocalGuidancePanel } from "../cli/guidance-panel.js";
@@ -128,6 +129,7 @@ export const COMMANDS: SlashCommand[] = [
   hooksCommand,
   doctorCommand,
   contextCommand,
+  importCommand,
   ...unavailableClaudeCommands,
 ];
 

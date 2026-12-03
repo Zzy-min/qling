@@ -1,8 +1,12 @@
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
 import { SlashCommand } from "./types.js";
 import { runSkill, getSkillDirs } from "../tools/skill.js";
 import { listSkills, searchSkills } from "../skills/registry.js";
 import { curateSkillCatalog } from "../skills/skill-catalog.js";
 import { approveAndPromoteSkillDraft, listSkillDrafts } from "../skills/draft-approval.js";
+import { validateAaifSkillMarkdown } from "../skills/aaif-validator.js";
+import { packMcpbBundle, verifyMcpbBundle } from "../skills/mcpb-bundle.js";
 import { getRuntimeRootsFromEnv } from "../runtime-paths.js";
 import { openOptionPickerOrFallback } from "../tui/option-picker-helpers.js";
 import { formatSkillSummaryLines, summarizeSkillOutput } from "../tui/skill-summary.js";
@@ -11,7 +15,7 @@ export const skillCommand: SlashCommand = {
   name: "/skill",
   aliases: ["/技能"],
   description: "技能切换器：选择可执行/可读的本地 skill",
-  usage: "/skill [list|search <query>|drafts|approve <name>|name [--full]|archived]",
+  usage: "/skill [list|search <query>|drafts|approve <name>|validate <path>|pack-mcpb <dir> <out>|verify-mcpb <file>|name [--full]|archived]",
   execute: async (args, context) => {
     const [subcommand, ...rest] = args;
     const normalized = String(subcommand ?? "").trim().toLowerCase();
@@ -185,6 +189,66 @@ export const skillCommand: SlashCommand = {
       context.writeLine(
         `✅ 已批准并签入技能 ${promoted.skillName} (sha256=${promoted.sha256.slice(0, 12)})`
       );
+      return;
+    }
+
+    if (normalized === "validate") {
+      const targetPath = rest.join(" ").trim();
+      if (!targetPath) {
+        context.writeError("用法: /skill validate <SKILL.md路径>");
+        return;
+      }
+      const raw = await fs.readFile(path.resolve(targetPath), "utf8");
+      const result = validateAaifSkillMarkdown(raw);
+      if (result.valid) {
+        context.writeLine(
+          `✅ AAIF SKILL.md 校验通过: ${result.frontmatter.name} (~${result.startupTokenEstimate} tokens)`
+        );
+      } else {
+        context.writeError(`❌ AAIF SKILL.md 校验失败: ${result.errors.join("; ")}`);
+      }
+      for (const w of result.warnings) context.writeLine(`⚠️ ${w}`);
+      return;
+    }
+
+    if (normalized === "pack-mcpb") {
+      const [srcDir, outFile] = rest;
+      if (!srcDir || !outFile) {
+        context.writeError("用法: /skill pack-mcpb <skillDir> <out.mcpb>");
+        return;
+      }
+      const resolvedDir = path.resolve(srcDir);
+      const entries = await fs.readdir(resolvedDir);
+      const files: Array<{ name: string; data: Buffer }> = [];
+      for (const entry of entries) {
+        const full = path.join(resolvedDir, entry);
+        const st = await fs.stat(full);
+        if (st.isFile()) files.push({ name: entry, data: await fs.readFile(full) });
+      }
+      const bundle = packMcpbBundle({
+        files,
+        signingSecret: process.env.QLING_MCPB_SIGNING_SECRET || undefined,
+      });
+      await fs.writeFile(path.resolve(outFile), bundle);
+      context.writeLine(`✅ 已生成 ESRP 兼容 .mcpb (${files.length} 文件, ${bundle.length} 字节): ${outFile}`);
+      return;
+    }
+
+    if (normalized === "verify-mcpb") {
+      const targetFile = rest.join(" ").trim();
+      if (!targetFile) {
+        context.writeError("用法: /skill verify-mcpb <file.mcpb>");
+        return;
+      }
+      const bytes = await fs.readFile(path.resolve(targetFile));
+      const res = verifyMcpbBundle(bytes, {
+        signingSecret: process.env.QLING_MCPB_SIGNING_SECRET || undefined,
+      });
+      if (res.valid) {
+        context.writeLine(`✅ .mcpb 校验通过 (alg=${res.alg}, EOCD=${res.eocdCommentLength}B, files=${res.entries.length})`);
+      } else {
+        context.writeError(`❌ .mcpb 校验失败: ${res.error ?? "invalid bundle"}`);
+      }
       return;
     }
 
