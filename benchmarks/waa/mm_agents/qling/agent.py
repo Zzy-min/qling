@@ -2,8 +2,9 @@
 
 Implements `reset()` and `predict(instruction, obs)` compatible with
 `src/win-arena-container/client/mm_agents/`.
-Supports screenshot persistence + vision_analyze grounding, `--resume` session reuse,
-action loop detection, and real JSON action parsing.
+Supports WSL2->Win32 `WSLENV` permission propagation, screenshot persistence +
+`vision_analyze` grounding, `--resume` session reuse, action loop detection,
+and real JSON action parsing.
 """
 
 from __future__ import annotations
@@ -17,6 +18,47 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+_WSLENV_VARS = (
+    "QLING_PERMISSIONS_MODE",
+    "QLING_TRUST_ALL_WORKSPACES",
+    "QLING_RUN_DEADLINE_MS",
+    "QLING_VISION_PROVIDER",
+    "QLING_VISION_MODEL",
+    "QLING_VISION_ENDPOINT",
+)
+
+
+def _is_wsl() -> bool:
+    try:
+        with open("/proc/version", "r", encoding="utf-8", errors="ignore") as f:
+            return "microsoft" in f.read().lower()
+    except OSError:
+        return False
+
+
+def _build_wsl_env(deadline_ms: int = 75000) -> Dict[str, str]:
+    env = dict(os.environ)
+    env["QLING_PERMISSIONS_MODE"] = "allow"
+    env["QLING_TRUST_ALL_WORKSPACES"] = "true"
+    env["QLING_RUN_DEADLINE_MS"] = str(deadline_ms)
+    existing = [p for p in env.get("WSLENV", "").split(":") if p]
+    for var in _WSLENV_VARS:
+        if var not in existing:
+            existing.append(var)
+    env["WSLENV"] = ":".join(existing)
+    return env
+
+
+def _to_host_path(path_str: str, is_windows_cli: bool) -> str:
+    if not is_windows_cli:
+        return path_str
+    m = re.match(r"^/mnt/([a-zA-Z])/(.*)$", path_str)
+    if m:
+        drive = m.group(1).upper()
+        rest = m.group(2).replace("/", "\\")
+        return f"{drive}:\\{rest}"
+    return path_str
 
 
 def _extract_qling_result_meta(raw_stdout: str) -> Tuple[str, Optional[str], float, float]:
@@ -91,16 +133,21 @@ def parse_qling_waa_action(raw_stdout: str) -> Dict[str, Any]:
     }
 
 
-def _resolve_qling_cmd(qling_bin: str, qling_cmd: Optional[List[str]]) -> List[str]:
+def _resolve_qling_cmd(qling_bin: str, qling_cmd: Optional[List[str]]) -> Tuple[List[str], bool]:
     if qling_cmd:
-        return list(qling_cmd)
-    if shutil.which(qling_bin):
-        return [qling_bin]
+        cmd = list(qling_cmd)
+        is_win = any(part.endswith(".exe") or part.startswith("/mnt/") for part in cmd)
+        return cmd, is_win
     win_node = "/mnt/c/nvm4w/nodejs/node.exe"
     win_entry = r"D:\Projects\Active\AI\qling\dist\index.js"
+    if _is_wsl() and os.path.exists(win_node):
+        return [win_node, win_entry], True
+    found = shutil.which(qling_bin)
+    if found:
+        return [found], found.startswith("/mnt/") or found.endswith(".exe")
     if os.path.exists(win_node):
-        return [win_node, win_entry]
-    return [qling_bin]
+        return [win_node, win_entry], True
+    return [qling_bin], False
 
 
 class QlingWaaAgent:
@@ -112,12 +159,14 @@ class QlingWaaAgent:
         qling_bin: str = "qling",
         qling_cmd: Optional[List[str]] = None,
         screenshot_dir: Optional[str] = None,
+        session_rotate_steps: int = 6,
         executor: Optional[Callable[[str, Dict[str, Any]], Dict[str, Any]]] = None,
     ) -> None:
         self.model = model
         self.qling_bin = qling_bin
-        self.qling_cmd = _resolve_qling_cmd(qling_bin, qling_cmd)
+        self.qling_cmd, self.is_windows_cli = _resolve_qling_cmd(qling_bin, qling_cmd)
         self.screenshot_dir = Path(screenshot_dir) if screenshot_dir else Path(tempfile.gettempdir()) / "qling_waa_obs"
+        self.session_rotate_steps = max(1, session_rotate_steps)
         self.executor = executor
         self.step_count = 0
         self.session_id: Optional[str] = None
@@ -141,12 +190,13 @@ class QlingWaaAgent:
             ax_tree = obs.get("accessibility_tree") or obs.get("ax_tree") or ""
             shot_hint = ""
             raw_shot = obs.get("screenshot")
+            self.screenshot_dir.mkdir(parents=True, exist_ok=True)
             if isinstance(raw_shot, (bytes, bytearray)) and len(raw_shot) > 0:
-                self.screenshot_dir.mkdir(parents=True, exist_ok=True)
                 shot_path = self.screenshot_dir / f"step_{self.step_count:03d}.png"
                 shot_path.write_bytes(bytes(raw_shot))
+                host_shot = _to_host_path(str(shot_path), self.is_windows_cli)
                 shot_hint = (
-                    f"Screenshot saved at: {shot_path}\n"
+                    f"Screenshot saved at: {host_shot}\n"
                     "Use `vision_analyze` if element coordinates are ambiguous.\n"
                 )
             loop_hint = ""
@@ -156,37 +206,42 @@ class QlingWaaAgent:
                     "Choose a different action or keyboard shortcut.\n"
                 )
             prompt = (
-                f"[WAA Step {self.step_count}] Instruction: {instruction}\n"
+                f"[WAA Step {self.step_count}] Remote Win11 Desktop. Instruction: {instruction}\n"
+                "CRITICAL: Do NOT invoke local host bash/edit/computer_use; return JSON only (you may call `vision_analyze`).\n"
                 f"{shot_hint}{loop_hint}"
                 f"AXTree summary: {str(ax_tree)[:4000]}\n"
                 "Return ONLY JSON {\"action\": str, \"coordinates\": [x, y] | null, \"text\": str, \"done\": bool}."
             )
-            cmd = [*self.qling_cmd, "run", "--json"]
-            if self.session_id:
+            workspace_arg = _to_host_path(str(self.screenshot_dir), self.is_windows_cli)
+            cmd = [*self.qling_cmd, "run", "--json", "--workspace", workspace_arg]
+            if self.session_id and (self.step_count - 1) % self.session_rotate_steps != 0:
                 cmd.extend(["--resume", self.session_id])
             if self.model and self.model != "default":
                 cmd.extend(["--model", self.model])
             cmd.append(prompt)
 
-            env = {
-                **os.environ,
-                "QLING_PERMISSIONS_MODE": "allow",
-                "QLING_TRUST_ALL_WORKSPACES": "true",
-            }
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=120,
-                env=env,
-            )
-            _, sid, _, _ = _extract_qling_result_meta(proc.stdout)
+            env = _build_wsl_env(deadline_ms=75000)
+            try:
+                proc = subprocess.run(
+                    cmd,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                    timeout=90,
+                    env=env,
+                )
+                stdout_text = proc.stdout
+                rc = proc.returncode
+            except subprocess.TimeoutExpired as exc:
+                stdout_text = exc.stdout.decode("utf-8", errors="ignore") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+                rc = -1
+
+            _, sid, _, _ = _extract_qling_result_meta(stdout_text)
             if sid:
                 self.session_id = sid
-            result = parse_qling_waa_action(proc.stdout)
-            result["raw_stdout"] = proc.stdout
-            result["returncode"] = proc.returncode
+            result = parse_qling_waa_action(stdout_text)
+            result["raw_stdout"] = stdout_text
+            result["returncode"] = rc
 
         duration_ms = int((time.monotonic() - started) * 1000)
         self.total_cost_usd += float(result.get("cost_usd", 0.0))

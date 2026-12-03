@@ -155,4 +155,54 @@ print("PY_BENCH_RESILIENCE_OK")
     assert.match(stdout, /PY_BENCH_RESILIENCE_OK/);
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
+
+  it("5. OSWorld foreground-first compact_a11y_tree, build_wsl_env, and SoM annotation work cleanly", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-osworld-som-"));
+    const pyScript = `
+import sys
+from pathlib import Path
+from PIL import Image
+sys.path.insert(0, "benchmarks/osworld")
+from qling_osworld_agent import (
+    build_wsl_env,
+    extract_a11y_elements,
+    save_annotated_screenshot,
+)
+
+env = build_wsl_env({"WSLENV": "EXISTING_VAR"}, deadline_ms=75000)
+assert env["QLING_PERMISSIONS_MODE"] == "allow"
+assert env["QLING_TRUST_ALL_WORKSPACES"] == "true"
+assert "QLING_PERMISSIONS_MODE" in env["WSLENV"]
+assert "QLING_TRUST_ALL_WORKSPACES" in env["WSLENV"]
+assert "EXISTING_VAR" in env["WSLENV"]
+
+ax_xml = """
+<desktop>
+  <application name="gnome-shell">
+    <push-button name="01" showing="true" screencoord="(0, 0)" size="(0, 0)" />
+    <push-button name="HiddenBtn" showing="false" screencoord="(10, 10)" size="(40, 20)" />
+    <push-button name="Activities" showing="true" screencoord="(10, 5)" size="(80, 20)" />
+  </application>
+  <application name="gnome-control-center">
+    <toggle-button name="Dim Screen" showing="true" screencoord="(500, 300)" size="(60, 30)" />
+  </application>
+</desktop>
+"""
+text, boxes = extract_a11y_elements(ax_xml, max_chars=2000)
+assert "Dim Screen" in text
+assert "HiddenBtn" not in text
+assert text.index("Dim Screen") < text.index("Activities")
+assert len(boxes) == 2 and boxes[0]["cx"] == 530 and boxes[0]["cy"] == 315
+
+raw_png = Path(${JSON.stringify(tmpDir)}) / "base.png"
+Image.new("RGB", (640, 480), color=(30, 30, 30)).save(raw_png)
+som_path = save_annotated_screenshot({"screenshot": raw_png.read_bytes()}, Path(${JSON.stringify(tmpDir)}), 1, boxes)
+assert som_path and som_path.endswith("step_001_som.png") and Path(som_path).exists()
+print("PY_OSWORLD_SOM_OK")
+`;
+    const pyCmd = process.platform === "win32" ? "python" : "python3";
+    const { stdout } = await execFileAsync(pyCmd, ["-c", pyScript], { cwd: process.cwd() });
+    assert.match(stdout, /PY_OSWORLD_SOM_OK/);
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
 });

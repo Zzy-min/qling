@@ -8,7 +8,9 @@ import axios from "axios";
 import { createHash } from "node:crypto";
 import { getProviderPreset, lookupRetiredModel } from "../providers/presets.js";
 import { resolveActiveLlm, resolveProviderApiKey } from "../providers/resolve-llm.js";
+import { managedRequestHeaders } from "../providers/managed-auth.js";
 import * as fs from "fs/promises";
+import * as os from "node:os";
 import * as path from "path";
 
 export const DEFAULT_VISION_PROVIDER = "deepseek";
@@ -307,9 +309,35 @@ export async function runVisionAnalyze(
     internalArgs._retry_max_tokens ??
     (mode === "locate" ? Math.min(resolved.maxTokens, LOCATE_VISION_MAX_TOKENS) : resolved.maxTokens);
 
+  const active = resolveActiveLlm(env as NodeJS.ProcessEnv);
+  let managedVisionHeaders: Record<string, string> | null = null;
+  if (
+    provider === "grok-account" &&
+    active.provider === "grok-account" &&
+    active.apiKey.startsWith("qling-auth:")
+  ) {
+    try {
+      const baseEndpoint = endpoint.replace(/\/chat\/completions$/i, "");
+      const authStateDir = env.QLING_FILE_STATE_DIR?.trim() || path.join(os.homedir(), ".qling");
+      managedVisionHeaders = await managedRequestHeaders({
+        provider: "grok-account",
+        endpoint: baseEndpoint,
+        apiKey: active.apiKey,
+        authStateDir,
+      });
+      managedVisionHeaders["x-grok-model-override"] = model;
+    } catch {
+      return {
+        tool_call_id: "",
+        output: "Error: Missing or expired grok-account session for vision analysis. Run qling login grok.",
+        is_error: true,
+      };
+    }
+  }
+
   // 只有非本地提供商才强制要求 API Key
-  if (!apiKey && ((provider !== "local" && provider !== "ollama") ||
-      ["chatgpt", "grok-account"].includes(resolveActiveLlm(env).provider))) {
+  if (!apiKey && !managedVisionHeaders && ((provider !== "local" && provider !== "ollama") ||
+      ["chatgpt", "grok-account"].includes(active.provider))) {
     return {
       tool_call_id: "",
       output: `Error: Missing API Key for vision analysis (${provider}). Please check your configuration.`,
@@ -434,11 +462,10 @@ export async function runVisionAnalyze(
       max_tokens: maxTokens,
     };
     const requestHeaders = {
-      ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+      ...(managedVisionHeaders ?? (apiKey ? { Authorization: `Bearer ${apiKey}` } : {})),
       "Content-Type": "application/json",
     };
 
-    const active = resolveActiveLlm(env as NodeJS.ProcessEnv);
     const activeBase = (active.endpoint || "").trim().replace(/\/+$/, "");
     const activeEndpoint = activeBase
       ? (/\/chat\/completions$/i.test(activeBase) ? activeBase : `${activeBase}/chat/completions`)
