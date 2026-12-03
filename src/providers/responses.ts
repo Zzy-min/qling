@@ -1,5 +1,6 @@
 import type { AxiosInstance } from 'axios';
 import type { Message, PromptCacheEnvelope, ToolDefinition, RawToolCall } from '../types.js';
+import { toResponsesUserContent } from '../providers/multimodal.js';
 import { extractProviderUsage } from '../token-usage.js';
 import type { LlmChatResponse, LlmStreamCallbacks } from './llm-client.js';
 import { resolveStreamIdleMs } from './model-retry.js';
@@ -11,7 +12,7 @@ export function responsesPayload(input: { model: string; systemPrompt: string; m
       history.push({ type: 'function_call_output', call_id: message.tool_call_id, output: message.content });
       continue;
     }
-    if (message.content) history.push({ role: message.role === 'system' ? 'developer' : message.role, content: message.content });
+    if (message.content || message.images?.length) history.push({ role: message.role === 'system' ? 'developer' : message.role, content: message.role === 'user' ? toResponsesUserContent(message) : message.content });
     for (const call of message.tool_calls ?? []) history.push({ type: 'function_call', call_id: call.id, namespace: 'qling', name: call.function.name, arguments: call.function.arguments });
   }
   const cacheKey = input.promptCache?.stableHash

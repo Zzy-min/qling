@@ -72,6 +72,8 @@ import { buildLocalMcpReport, formatLocalMcpReport } from "./mcp-report.js";
 import { buildLocalHooksReport, formatLocalHooksReport } from "./hooks-report.js";
 import { buildLocalStatusReport, formatLocalStatusReport } from "./local-status-report.js";
 import { runAcpStdioServer } from "./cli/acp-server.js";
+import { runGuiWorkerStdio } from "./cli/gui-worker.js";
+import { loadImageAsDataUrl } from "./providers/multimodal.js";
 import { daemonAuthHeaders } from "./daemon-security.js";
 
 const CURRENT_FILE = fileURLToPath(import.meta.url);
@@ -1196,6 +1198,36 @@ async function main() {
     return;
   }
 
+  if (decision.mode === "gui-worker") {
+    let workerModel = agentConfig.model;
+    for (let i = 0; i < decision.subArgs.length; i++) {
+      const arg = decision.subArgs[i];
+      if (arg === "--model" && decision.subArgs[i + 1]) {
+        workerModel = decision.subArgs[++i];
+      } else if (arg.startsWith("--model=")) {
+        workerModel = arg.slice("--model=".length);
+      }
+    }
+    await runGuiWorkerStdio({
+      createAgent: (opts) => new AgentLoop({
+        ...agentConfig,
+        model: workerModel,
+        tools: [],
+        rawSystemPrompt: true,
+        systemPrompt: opts.systemPrompt ?? "",
+        maxRecentImages: opts.maxRecentImages ?? 2,
+        maxIterations: 1,
+        maxModelTurns: 1,
+        enforceResultEvaluation: false,
+        runtime: {
+          ...agentConfig.runtime!,
+          workspaceDir: null,
+        },
+      }),
+    });
+    return;
+  }
+
   // --- 延迟实例化 AgentLoop，防止 setup 等管理命令因缺失 Key 而崩溃 ---
   // dashboard 顶层命令：临时强制开启本机会话任务工作台（无需手写 env）
   if (decision.mode === "dashboard") {
@@ -1484,7 +1516,10 @@ async function main() {
     }
 
     const task = decision.task ?? "";
-    agent.addUserMessage(task);
+    const imageAttachments = decision.global.images?.length
+      ? await Promise.all(decision.global.images.map((imgPath) => loadImageAsDataUrl(imgPath)))
+      : undefined;
+    agent.addUserMessage(task, undefined, imageAttachments);
     const outcome = await agent.runDetailed();
     if (jsonMode) {
       writeHeadlessLine(formatHeadlessResult(outcome, agent.getSessionStats()));

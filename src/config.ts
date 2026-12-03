@@ -265,6 +265,7 @@ export interface CliGlobalOptions {
   apiKey?: string;
   tuiMode?: "auto" | "fullscreen" | "classic";
   codeRuntime?: "auto" | "native" | "wsl";
+  images?: string[];
 }
 
 export interface LoadedConfig {

@@ -70,9 +70,17 @@ export interface ToolResult {
   meta?: Record<string, unknown> & { progress?: ToolProgressMeta };
 }
 
+export interface MessageImageAttachment {
+  url: string;
+  detail?: "low" | "high" | "auto";
+  mimeType?: string;
+}
+
 export interface Message {
   role: "system" | "user" | "assistant" | "tool";
   content: string;
+  /** Optional native multimodal image attachments on user messages. */
+  images?: MessageImageAttachment[];
   /** User-visible text when a UI appends private file context to the model input. */
   display_text?: string;
   /** Provider reasoning retained for subsequent tool-enabled requests. */
@@ -109,6 +117,10 @@ export interface AgentConfig {
   endpoint?: string;
   model: string;
   systemPrompt: string;
+  /** Bypass coding-agent prompt section assembly and send systemPrompt verbatim. */
+  rawSystemPrompt?: boolean;
+  /** Maximum recent image-bearing messages retained when calling the LLM (default 2). */
+  maxRecentImages?: number;
   maxIterations: number;
   /** Fixed preserves SDK/subagent budgets; continuous treats maxIterations as a checkpoint window. */
   iterationPolicy?: "fixed" | "continuous";

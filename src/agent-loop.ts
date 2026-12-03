@@ -23,7 +23,7 @@ import type { Channel } from "./channels/types.js";
 import { VerificationAgent } from "./pipeline/verification.js";
 import { ContextCompactor } from "./context-compactor.js";
 import { KnowledgeAgentAdapter } from "./knowledge-agent.js";
-import type { AgentConfig, Message, ToolCall, ToolDefinition } from "./types.js";
+import type { AgentConfig, Message, MessageImageAttachment, ToolCall, ToolDefinition } from "./types.js";
 import { WorkflowRuntime } from "./workflow-runtime.js";
 import { DiscoveryRegistry } from "./discovery-registry.js";
 import { DiscoverySource } from "./discovery-types.js";
@@ -280,7 +280,7 @@ export class AgentLoop extends AgentEventEmitter {
       provider,
       endpoint,
       model: resolved.model,
-      systemPrompt: config.systemPrompt ?? "",
+      systemPrompt: config.systemPrompt ?? "", rawSystemPrompt: config.rawSystemPrompt, maxRecentImages: config.maxRecentImages,
       maxIterations: config.maxIterations ?? 50,
       iterationPolicy: config.iterationPolicy ?? "fixed",
       maxModelTurns: config.maxModelTurns ?? 0,
@@ -476,8 +476,8 @@ export class AgentLoop extends AgentEventEmitter {
 
   async waitForInit(): Promise<void> { return this.initPromise; }
 
-  addUserMessage(content: string, displayText?: string): void {
-    this.messages.push({ role: "user", content, ...(displayText === undefined ? {} : { display_text: displayText }) });
+  addUserMessage(content: string, displayText?: string, images?: MessageImageAttachment[]): void {
+    this.messages.push({ role: "user", content, ...(displayText === undefined ? {} : { display_text: displayText }), ...(images?.length ? { images } : {}) });
     this.knowledgeAdapter.onUserMessage(content);
     void captureUserCorrectionIfAny(this.memoryStore, content);
   }
@@ -697,7 +697,8 @@ export class AgentLoop extends AgentEventEmitter {
     return applyLlmSessionForHost(this.asProviderHost(), this.providerOps(), patch);
   }
   getToolCount(): number { return this.config.tools.length; }
-  reset(): void {
+  reset(systemPrompt?: string): void {
+    if (systemPrompt !== undefined) this.config.systemPrompt = systemPrompt;
     this.messages = [];
     this.turnCount = 0;
     this.sessionTokens = 0;

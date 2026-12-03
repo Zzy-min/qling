@@ -214,8 +214,8 @@ class QlingWaaAgent:
             )
             workspace_arg = _to_host_path(str(self.screenshot_dir), self.is_windows_cli)
             cmd = [*self.qling_cmd, "run", "--json", "--workspace", workspace_arg]
-            if self.session_id and (self.step_count - 1) % self.session_rotate_steps != 0:
-                cmd.extend(["--resume", self.session_id])
+            if isinstance(raw_shot, (bytes, bytearray)) and len(raw_shot) > 0:
+                cmd.extend(["--image", _to_host_path(str(self.screenshot_dir / f"step_{self.step_count:03d}.png"), self.is_windows_cli)])
             if self.model and self.model != "default":
                 cmd.extend(["--model", self.model])
             cmd.append(prompt)

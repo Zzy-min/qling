@@ -680,6 +680,7 @@ async function executePreparedToolsScoped(
   let turnToolCalls = 0;
   let turnToolFailures = 0;
   const observations: ToolExecutionObservation[] = [];
+  let latestScreenshotDataUrl: string | null = null;
   const { preparedCalls, messages, runId, attemptId } = context;
 
   if (process.env.QLING_FEATURES_WORKFLOW_RUNTIME === "true") {
@@ -1416,6 +1417,22 @@ async function executePreparedToolsScoped(
       role: "tool",
       content: `${hygienicContent}${artifactNote}`,
       tool_call_id: tc.id,
+    });
+    if (
+      !result.is_error &&
+      typeof result.structuredData?.screenshotDataUrl === "string" &&
+      result.structuredData.screenshotDataUrl.startsWith("data:image/")
+    ) {
+      latestScreenshotDataUrl = result.structuredData.screenshotDataUrl;
+    }
+  }
+
+  if (latestScreenshotDataUrl && process.env.QLING_COMPUTER_USE_NATIVE_VISION !== "0") {
+    messages.push({
+      role: "user",
+      content: "[Computer Use] Latest desktop capture screenshot attached for visual grounding.",
+      images: [{ url: latestScreenshotDataUrl, detail: "high" }],
+      synthetic_reason: "state_snapshot",
     });
   }
 

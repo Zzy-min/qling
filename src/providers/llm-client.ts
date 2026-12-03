@@ -17,6 +17,7 @@ import {
   type ChatUsage,
 } from "../token-usage.js";
 import type { Message, PromptCacheEnvelope, RawToolCall, ToolDefinition } from "../types.js";
+import { toOpenAiMessageContent } from "./multimodal.js";
 import {
   classifyModelError,
   parseRetryAfterMs,
@@ -322,7 +323,7 @@ export class LlmHttpClient {
     const systemMsg: Message = { role: "system", content: input.systemPrompt };
     const wireMessages = [systemMsg, ...input.messages].map((message) => ({
       role: message.role,
-      content: message.content,
+      content: toOpenAiMessageContent(message),
       ...(message.role === "assistant" && typeof message.reasoning_content === "string"
         ? { reasoning_content: message.reasoning_content } : {}),
       ...(message.tool_calls ? { tool_calls: message.tool_calls } : {}),

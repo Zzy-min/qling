@@ -29,6 +29,7 @@ import {
   type TemporalTier,
 } from "../providers/resolve-llm.js";
 import type { LlmChatResponse, LlmHttpClient } from "../providers/llm-client.js";
+import { pruneHistoricalMessageImages } from "../providers/multimodal.js";
 import { callModelWithRetry, resolveModelRetryPolicy, type ModelRetryEvent } from "../providers/model-retry.js";
 import { resolveCostBudgetSignal } from "../cost-budget.js";
 import { redactPromptDiagnostics } from "../harness/prompt-envelope.js";
@@ -216,6 +217,13 @@ export function applyLlmSessionForHost(
 }
 
 export async function buildSystemPromptForHost(host: ProviderSessionHost): Promise<string> {
+  if (host.config.rawSystemPrompt) {
+    const raw = host.config.systemPrompt;
+    const stableHash = createHash("sha256").update(raw, "utf8").digest("hex");
+    host.lastPromptCache = { stablePrefix: raw, stableHash, cacheKey: `qling:raw:${stableHash.slice(0, 24)}` };
+    host.compactor.setPromptCache(host.lastPromptCache);
+    return raw;
+  }
   const structured = await assembleStructuredSystemPrompt({
     baseSystemPrompt: host.config.systemPrompt,
     sectionRegistry: host.sectionRegistry,
@@ -387,6 +395,8 @@ export async function chatForHost(
   const primary = tierSelection.model;
   const models = [primary, ...policy.fallbackModels.filter((model) => model !== primary)];
   let partial = false;
+  const maxRecentImages = host.config.maxRecentImages ?? Number(process.env.QLING_MAX_RECENT_IMAGES || 2);
+  const prunedMessages = pruneHistoricalMessageImages(host.messages, maxRecentImages);
   const response = await callModelWithRetry({
     policy,
     models,
@@ -398,7 +408,7 @@ export async function chatForHost(
       return host.llmClient.chatCompletions({
         model,
         systemPrompt,
-        messages: host.messages,
+        messages: prunedMessages,
         tools: requestTools,
         overrides,
         promptCache: host.lastPromptCache,

@@ -196,6 +196,7 @@ interface CapturePayloadSummary {
   window_id: number;
   data: Record<string, unknown>;
   progress: ToolProgressMeta;
+  screenshotDataUrl?: string;
 }
 
 /** Owns one Agent's desktop state; no shared mutable target and no automatic input replay. */
@@ -1112,6 +1113,7 @@ export class ComputerUseController {
     let screenChanged: boolean | undefined;
     let frameHash: string | undefined;
     let pngBytesForTelemetry: Buffer | undefined;
+    let screenshotDataUrl: string | undefined;
 
     if (b64) {
       const bytes = decodeValidatedPng(b64);
@@ -1137,6 +1139,9 @@ export class ComputerUseController {
       } else {
         this.duplicateStreak = 0;
         screenshot = { screenshot: await this.artifacts.put(bytes, "image/png") };
+        if (bytes.length <= 4 * 1024 * 1024) {
+          screenshotDataUrl = `data:image/png;base64,${b64}`;
+        }
       }
       this.duplicateHash = hash;
     }
@@ -1249,12 +1254,13 @@ export class ComputerUseController {
         stateChanged,
         entityKey: `window:${args.pid}:${window}`,
       },
+      ...(screenshotDataUrl ? { screenshotDataUrl } : {}),
     };
   }
 
   private async capture(args: ComputerAction, owner: string, signal?: AbortSignal): Promise<ToolResult> {
     const summary = await this.captureInternal(args, owner, signal);
-    return reply(
+    const res = reply(
       "capture",
       true,
       "observed",
@@ -1262,5 +1268,13 @@ export class ComputerUseController {
       false,
       summary.progress,
     );
+    if (summary.screenshotDataUrl) {
+      res.structuredData = {
+        screenshotDataUrl: summary.screenshotDataUrl,
+        ...(typeof summary.data.screenshot_width === "number" ? { width: summary.data.screenshot_width } : {}),
+        ...(typeof summary.data.screenshot_height === "number" ? { height: summary.data.screenshot_height } : {}),
+      };
+    }
+    return res;
   }
 }

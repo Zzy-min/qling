@@ -6,6 +6,7 @@
 import type { AxiosInstance } from "axios";
 import { extractProviderUsage, type ChatUsage } from "../token-usage.js";
 import type { Message, PromptCacheEnvelope, RawToolCall, ToolDefinition } from "../types.js";
+import { toAnthropicUserBlocks } from "./multimodal.js";
 import type { LlmChatOverrides, LlmChatResponse, LlmStreamCallbacks } from "./llm-client.js";
 import { resolveStreamIdleMs } from "./model-retry.js";
 
@@ -99,13 +100,14 @@ export function buildAnthropicMessagesPayload(input: {
     }
 
     // user
+    const userBlocks = toAnthropicUserBlocks(msg);
     const prev = wireMessages[wireMessages.length - 1];
     if (prev && prev.role === "user" && Array.isArray(prev.content)) {
-      (prev.content as Array<Record<string, unknown>>).push({ type: "text", text: msg.content });
+      (prev.content as Array<Record<string, unknown>>).push(...userBlocks);
     } else {
       wireMessages.push({
         role: "user",
-        content: [{ type: "text", text: msg.content }],
+        content: userBlocks,
       });
     }
   }
