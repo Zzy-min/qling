@@ -3,7 +3,7 @@
 // Enforces strict workspace jail and sensitive credential file redaction.
 // ============================================================
 
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { lstat, open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { promisify } from "node:util";
@@ -532,4 +532,31 @@ export async function listWorkspaceArtifacts(
   }
 
   return items.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+}
+
+export async function applyWorkspaceGitHunk(
+  workspaceDir: string,
+  input: { relativePath: string; patch: string; action: "stage" | "revert" },
+): Promise<{ ok: boolean; error?: string }> {
+  resolveSafeWorkspacePath(workspaceDir, input.relativePath);
+  if (!input.patch || typeof input.patch !== "string") {
+    return { ok: false, error: "补丁内容为空" };
+  }
+  const args =
+    input.action === "stage"
+      ? ["apply", "--cached", "--whitespace=nowarn", "-"]
+      : ["apply", "-R", "--whitespace=nowarn", "-"];
+  return new Promise((resolve) => {
+    const child = spawn("git", args, { cwd: workspaceDir, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    let stderr = "";
+    child.stderr?.on("data", (chunk: Buffer | string) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", (err) => resolve({ ok: false, error: err.message }));
+    child.on("close", (code) => {
+      resolve(code === 0 ? { ok: true } : { ok: false, error: stderr.trim() || `git apply exited ${code}` });
+    });
+    child.stdin?.write(input.patch, "utf8");
+    child.stdin?.end();
+  });
 }

@@ -5,7 +5,7 @@ import type {
   DesktopGitFileChange,
   DesktopSessionDetail,
 } from "@protocol";
-import { parseUnifiedDiff } from "../lib/diff";
+import { buildSingleHunkPatch, parseDiffHunks, parseUnifiedDiff } from "../lib/diff";
 import {
   formatDuration,
   formatRelativeTime,
@@ -44,6 +44,7 @@ interface InspectorPaneProps {
   gitDiff: DesktopGitDiffPayload | null;
   onResolveApproval: (requestId: string, decision: "allow" | "deny") => Promise<void>;
   onRefreshGitDiff: () => Promise<void>;
+  onApplyDiffHunk?: (relativePath: string, patch: string, action: "stage" | "revert") => Promise<void>;
   onOpenFile: (relativePath: string) => void;
   onCompact: () => Promise<void>;
   onExportDiagnostics?: (defaultName: string, content: string) => Promise<void>;
@@ -114,6 +115,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   gitDiff,
   onResolveApproval,
   onRefreshGitDiff,
+  onApplyDiffHunk,
   onOpenFile,
   onCompact,
   onExportDiagnostics,
@@ -732,6 +734,8 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                   const badge = fileStatusBadge(file.status);
                   const rawDiff = gitDiff?.diffByPath[file.relativePath] ?? "";
                   const parsed = useMemoSafeDiff(rawDiff);
+                  const hunks = parseDiffHunks(rawDiff);
+                  let hunkCursor = -1;
                   const showAllLines = Boolean(expandedDiffLines[file.relativePath]);
                   const visibleLines = showAllLines ? parsed : parsed.slice(0, INITIAL_DIFF_LINE_LIMIT);
                   const hiddenCount = parsed.length - visibleLines.length;
@@ -794,15 +798,38 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                       {expanded ? (
                         parsed.length > 0 ? (
                           <div className="codex-diff-table" data-testid="inspector-diff-view">
-                            {visibleLines.map((line, i) => (
-                              <div key={i} className={`codex-diff-row ${line.kind}`}>
-                                <span className="codex-diff-gutter">
-                                  <span className="codex-diff-ln">{line.oldLine ?? ""}</span>
-                                  <span className="codex-diff-ln">{line.newLine ?? ""}</span>
-                                </span>
-                                <span className="codex-diff-code">{line.text || " "}</span>
-                              </div>
-                            ))}
+                            {visibleLines.map((line, i) => {
+                              const currentHunk = line.kind === "hunk" && !line.isMeta ? hunks[++hunkCursor] : undefined;
+                              return (
+                                <div key={i} className={`codex-diff-row ${line.kind}`}>
+                                  <span className="codex-diff-gutter">
+                                    <span className="codex-diff-ln">{line.oldLine ?? ""}</span>
+                                    <span className="codex-diff-ln">{line.newLine ?? ""}</span>
+                                  </span>
+                                  <span className="codex-diff-code">{line.text || " "}</span>
+                                  {currentHunk && onApplyDiffHunk ? (
+                                    <span className="codex-diff-hunk-actions" style={{ display: "inline-flex", gap: 4, marginLeft: "auto" }}>
+                                      <button
+                                        type="button"
+                                        className="mini-action-btn"
+                                        data-testid={`diff-stage-hunk-${file.relativePath}-${currentHunk.index}`}
+                                        onClick={() => void onApplyDiffHunk(file.relativePath, buildSingleHunkPatch(file.relativePath, currentHunk), "stage")}
+                                      >
+                                        暂存
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="mini-action-btn"
+                                        data-testid={`diff-revert-hunk-${file.relativePath}-${currentHunk.index}`}
+                                        onClick={() => void onApplyDiffHunk(file.relativePath, buildSingleHunkPatch(file.relativePath, currentHunk), "revert")}
+                                      >
+                                        回滚
+                                      </button>
+                                    </span>
+                                  ) : null}
+                                </div>
+                              );
+                            })}
                             {hiddenCount > 0 ? (
                               <button
                                 type="button"

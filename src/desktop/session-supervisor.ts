@@ -81,12 +81,18 @@ import {
   renderDesktopPdfPage,
 } from "./document-preview-service.js";
 import {
+  applyWorkspaceGitHunk,
   getGitBranch,
   getWorkspaceGitDiff,
   listWorkspaceArtifacts,
   listWorkspaceTree,
   readWorkspaceFileSafe,
 } from "./workspace-service.js";
+import {
+  createManagedWorktree,
+  listManagedWorktrees,
+  removeManagedWorktree,
+} from "./worktree-service.js";
 import {
   MAX_TIMELINE_NODES,
   mapExecutionEventToTimelineStatus,
@@ -139,6 +145,7 @@ export interface DesktopAgentLike {
     completionTokens: number;
     compactions: number;
   };
+  getTaskCostSummary?(): { totalCostUsd: number; cacheHitRate: number };
   getRecentRunTrace(sessionId?: string, runId?: string): Promise<ExecutionEvent[]>;
   saveSession(name?: string): Promise<string>;
   restoreSession(nameOrSessionId: string): Promise<SavedSessionSummary | null>;
@@ -910,6 +917,7 @@ export class DesktopSessionSupervisor {
 
   private buildSessionDetail(managed: ManagedSession): DesktopSessionDetail {
     const stats = managed.agent.getSessionStats();
+    const costSummary = managed.agent.getTaskCostSummary?.();
     const model = managed.agent.getModel();
     const provider = managed.agent.getProvider();
     const win = lookupModelWindow(model);
@@ -942,6 +950,8 @@ export class DesktopSessionSupervisor {
       pendingApprovals: this.approvalBroker.listPending(managed.sessionId),
       interruptedRunNotice: managed.interruptedRunNotice,
       toolCount: managed.agent.getToolCount(),
+      ...(costSummary && Number.isFinite(costSummary.totalCostUsd) ? { costUsd: costSummary.totalCostUsd } : {}),
+      ...(costSummary && Number.isFinite(costSummary.cacheHitRate) ? { cacheHitRate: costSummary.cacheHitRate } : {}),
     };
   }
 
@@ -1330,6 +1340,35 @@ export class DesktopSessionSupervisor {
 
       case "workspace.gitDiff": {
         return getWorkspaceGitDiff(this.workspaceDir);
+      }
+
+      case "workspace.applyHunk": {
+        const relativePath = String(params.relativePath ?? "");
+        const patch = String(params.patch ?? "");
+        const action = params.action === "revert" ? "revert" : "stage";
+        return applyWorkspaceGitHunk(this.workspaceDir, { relativePath, patch, action });
+      }
+
+      case "worktree.list": {
+        return { worktrees: await listManagedWorktrees(this.workspaceDir) };
+      }
+
+      case "worktree.create": {
+        const name = String(params.name ?? "");
+        const baseBranch = typeof params.baseBranch === "string" ? params.baseBranch : undefined;
+        return createManagedWorktree(this.workspaceDir, { name, baseBranch });
+      }
+
+      case "worktree.remove": {
+        const worktreePath = String(params.path ?? "");
+        const force = params.force === true;
+        const activeSessionWorkspaces = [...this.managedSessions.values()].map(
+          (item) => item.agent.getWorkspaceDir(),
+        );
+        return removeManagedWorktree(this.workspaceDir, worktreePath, {
+          activeSessionWorkspaces,
+          force,
+        });
       }
 
       case "workspace.artifacts": {

@@ -39,8 +39,11 @@ import {
 import {
   GatewayChallengeStore,
   getOrCreateDaemonToken,
+  hasUntrustedProxyHeaders,
+  isAllowedLoopbackHostHeader,
   isAllowedLoopbackOrigin,
   isDaemonRequestAuthorized,
+  isLoopbackHost,
   readJsonBody,
   resolveDaemonBinding,
   resolveDaemonBodyLimit,
@@ -567,6 +570,20 @@ async function main() {
         }
         res.end(JSON.stringify(agentCardResp.card));
         return;
+      }
+
+      if (isLoopbackHost(HOST)) {
+        const rawHost = typeof req.headers.host === "string" ? req.headers.host : undefined;
+        if (rawHost !== undefined && !isAllowedLoopbackHostHeader(rawHost)) {
+          res.writeHead(403);
+          res.end(JSON.stringify({ error: "Forbidden host header", code: "DAEMON_FORBIDDEN_HOST" }));
+          return;
+        }
+        if (process.env.QLING_DAEMON_TRUST_PROXY !== "1" && hasUntrustedProxyHeaders(req.headers)) {
+          res.writeHead(403);
+          res.end(JSON.stringify({ error: "Untrusted proxy header", code: "DAEMON_FORBIDDEN_PROXY_HEADER" }));
+          return;
+        }
       }
 
       if (!isAllowedLoopbackOrigin(req.headers.origin)) {

@@ -96,18 +96,42 @@ export class SoftPathSandboxDriver implements SandboxDriver {
 }
 
 export function resolveSandboxDriver(
-  requestedKind?: SandboxDriverKind,
+  requestedKind?: SandboxDriverKind | "auto",
   env: NodeJS.ProcessEnv = process.env
 ): {
   driver: SandboxDriver;
   requestedKind: SandboxDriverKind;
   fallbackApplied: boolean;
 } {
-  const raw = (requestedKind ?? env.QLING_SANDBOX_DRIVER ?? "soft-path") as SandboxDriverKind;
-  const normalized: SandboxDriverKind =
-    raw === "mxc-process" || raw === "mxc-session" || raw === "docker-microvm"
+  const raw = (requestedKind ?? env.QLING_SANDBOX_DRIVER ?? "auto") as SandboxDriverKind | "auto";
+  const normalized: SandboxDriverKind | "auto" =
+    raw === "auto" || raw === "mxc-process" || raw === "mxc-session" || raw === "docker-microvm"
       ? raw
       : "soft-path";
+
+  if (normalized === "auto") {
+    const mxc = detectMxcRuntime(env);
+    if (mxc.available) {
+      return {
+        driver: new MxcSandboxDriver("mxc-process", mxc),
+        requestedKind: "mxc-process",
+        fallbackApplied: false,
+      };
+    }
+    const container = detectOsContainerRuntime(env);
+    if (container.available) {
+      return {
+        driver: new MxcSandboxDriver("docker-microvm", container),
+        requestedKind: "docker-microvm",
+        fallbackApplied: false,
+      };
+    }
+    return {
+      driver: new SoftPathSandboxDriver(),
+      requestedKind: "soft-path",
+      fallbackApplied: false,
+    };
+  }
 
   if (normalized === "soft-path") {
     return {

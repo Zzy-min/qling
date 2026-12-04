@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { DesktopSessionListItem } from "@protocol";
+import type { DesktopSessionListItem, DesktopWorktreeItem } from "@protocol";
+import { t, type DesktopLocale } from "../lib/i18n";
 import { basenameOf, formatCompactRelativeTime, statusMeta } from "../lib/format";
 import type { ActiveNavView } from "../state/useDesktopWorkbench";
 import {
@@ -44,6 +45,11 @@ interface SidebarProps {
   onToggleBrowser?: () => void;
   onPickWorkspace?: () => void;
   onNewSessionInWorkspace?: (workspaceDir: string) => void;
+  worktrees?: DesktopWorktreeItem[];
+  onCreateWorktree?: (name: string) => Promise<void>;
+  onRemoveWorktree?: (path: string) => Promise<void>;
+  locale?: DesktopLocale;
+  onChangeLocale?: (locale: DesktopLocale) => void;
 }
 
 type ThreadFilter = "all" | "running" | "pinned";
@@ -116,6 +122,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onToggleBrowser,
   onPickWorkspace,
   onNewSessionInWorkspace,
+  worktrees,
+  onCreateWorktree,
+  onRemoveWorktree,
+  locale = "zh",
+  onChangeLocale,
 }) => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -662,18 +673,72 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Zone 4: Pinned Bottom Footer */}
       <div className="codex-sidebar-footer">
-        <button
-          type="button"
-          className={`codex-action-row ${activeView === "settings" ? "active" : ""}`}
-          data-testid="nav-settings"
-          onClick={() => onSelectView("settings")}
-        >
-          <span className="codex-action-left">
-            <IconSettings size={14} />
-            <span>设置</span>
-          </span>
-          <span className="codex-row-kbd">Ctrl+,</span>
-        </button>
+        {worktrees && worktrees.length > 0 ? (
+          <div className="codex-worktree-strip" data-testid="sidebar-worktrees" style={{ padding: "4px 6px", fontSize: 11 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+              <span style={{ color: "var(--text-secondary)" }}>{t(locale, "worktrees")} ({worktrees.length})</span>
+              {onCreateWorktree ? (
+                <button
+                  type="button"
+                  className="mini-action-btn"
+                  data-testid="sidebar-worktree-create"
+                  onClick={() => void onCreateWorktree(`wt-${Date.now().toString(36).slice(-4)}`)}
+                >
+                  +
+                </button>
+              ) : null}
+            </div>
+            {worktrees.slice(0, 3).map((wt) => (
+              <div key={wt.path} style={{ display: "flex", alignItems: "center", gap: 4, marginBottom: 2 }}>
+                <button
+                  type="button"
+                  className="mini-action-btn"
+                  style={{ flex: 1, textAlign: "left", overflow: "hidden", textOverflow: "ellipsis" }}
+                  onClick={() => onNewSessionInWorkspace?.(wt.path)}
+                  title={wt.path}
+                >
+                  {wt.name}
+                </button>
+                {!wt.isMain && onRemoveWorktree ? (
+                  <button
+                    type="button"
+                    className="mini-action-btn"
+                    title={t(locale, "removeWorktree")}
+                    onClick={() => void onRemoveWorktree(wt.path)}
+                  >
+                    <IconX size={10} />
+                  </button>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        ) : null}
+        <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+          <button
+            type="button"
+            className={`codex-action-row ${activeView === "settings" ? "active" : ""}`}
+            data-testid="nav-settings"
+            style={{ flex: 1 }}
+            onClick={() => onSelectView("settings")}
+          >
+            <span className="codex-action-left">
+              <IconSettings size={14} />
+              <span>{locale === "en" ? "Settings" : "设置"}</span>
+            </span>
+            <span className="codex-row-kbd">Ctrl+,</span>
+          </button>
+          {onChangeLocale ? (
+            <button
+              type="button"
+              className="mini-action-btn"
+              data-testid="locale-toggle-btn"
+              onClick={() => onChangeLocale(locale === "zh" ? "en" : "zh")}
+              title={t(locale, "languageLabel")}
+            >
+              {locale.toUpperCase()}
+            </button>
+          ) : null}
+        </div>
       </div>
     </aside>
   );

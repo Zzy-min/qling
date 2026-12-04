@@ -56,11 +56,16 @@ export interface LlmClientOptions {
   onRetry?: () => void;
 }
 
+export function isGeminiModel(model?: string): boolean {
+  return /gemini/i.test(String(model ?? ""));
+}
+
 export function shouldUseAnthropicCacheControl(
   provider?: string,
   endpoint?: string,
   model?: string
 ): boolean {
+  if (isGeminiModel(model)) return false;
   const normProvider = String(provider ?? "").trim().toLowerCase();
   const normEndpoint = String(endpoint ?? "").trim();
   if (normProvider === "anthropic" || normProvider === "openrouter") return true;
@@ -75,9 +80,11 @@ export function applyPromptCacheToPayload(
   context: { provider?: string; endpoint?: string; model?: string; enableCacheControl?: boolean }
 ): Record<string, unknown> {
   if (!promptCache || !promptCache.stablePrefix) return payload;
+  if (isGeminiModel(context.model)) return payload;
   const useAnthropic =
-    context.enableCacheControl === true ||
-    shouldUseAnthropicCacheControl(context.provider, context.endpoint, context.model);
+    !isGeminiModel(context.model) &&
+    (context.enableCacheControl === true ||
+      shouldUseAnthropicCacheControl(context.provider, context.endpoint, context.model));
   if (!useAnthropic) return payload;
 
   const rawMessages = Array.isArray(payload.messages) ? payload.messages : [];

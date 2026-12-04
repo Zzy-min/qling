@@ -1,6 +1,10 @@
 // ============================================================
 // Phase F2.4: 团队硬预算上限与集中式 Egress 密钥代理（终端零真实 API Key）
+// 支持 NaN/负数免疫与可选零依赖原子磁盘持久化。
 // ============================================================
+
+import * as fs from "node:fs";
+import * as path from "node:path";
 
 export interface TeamBudgetState {
   teamId: string;
@@ -10,17 +14,61 @@ export interface TeamBudgetState {
   blocked: boolean;
 }
 
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
+  fs.renameSync(tmp, filePath);
+}
+
 export class TeamBudgetEnforcer {
   private readonly caps = new Map<string, number>();
   private readonly spent = new Map<string, number>();
+  private readonly storagePath?: string;
+
+  constructor(options: { storagePath?: string } = {}) {
+    this.storagePath = options.storagePath;
+    if (this.storagePath && fs.existsSync(this.storagePath)) {
+      try {
+        const raw = JSON.parse(fs.readFileSync(this.storagePath, "utf8")) as {
+          caps?: Record<string, number>;
+          spent?: Record<string, number>;
+        };
+        for (const [k, v] of Object.entries(raw.caps ?? {})) {
+          if (Number.isFinite(v) && v >= 0) this.caps.set(k, v);
+        }
+        for (const [k, v] of Object.entries(raw.spent ?? {})) {
+          if (Number.isFinite(v) && v >= 0) this.spent.set(k, v);
+        }
+      } catch {
+        // ignore corrupted budget file on init
+      }
+    }
+  }
+
+  private persist(): void {
+    if (!this.storagePath) return;
+    writeJsonAtomic(this.storagePath, {
+      caps: Object.fromEntries(this.caps.entries()),
+      spent: Object.fromEntries(this.spent.entries()),
+    });
+  }
 
   setCap(teamId: string, capUsd: number): void {
-    this.caps.set(teamId, Math.max(0, capUsd));
+    if (!Number.isFinite(capUsd) || capUsd < 0) {
+      throw new RangeError("capUsd must be a finite non-negative number");
+    }
+    this.caps.set(teamId, capUsd);
+    this.persist();
   }
 
   recordUsage(teamId: string, costUsd: number): TeamBudgetState {
-    const nextSpent = (this.spent.get(teamId) ?? 0) + Math.max(0, costUsd);
-    this.spent.set(teamId, nextSpent);
+    if (Number.isFinite(costUsd) && costUsd > 0) {
+      const nextSpent = (this.spent.get(teamId) ?? 0) + costUsd;
+      this.spent.set(teamId, nextSpent);
+      this.persist();
+    }
     return this.check(teamId);
   }
 

@@ -37,6 +37,31 @@
     ],
     "artifactName": "qling-desktop-win-${arch}-${version}.${ext}"
   },
+  "mac": {
+    "target": [
+      {
+        "target": "dmg",
+        "arch": [
+          "x64",
+          "arm64"
+        ]
+      }
+    ],
+    "category": "public.app-category.developer-tools",
+    "artifactName": "qling-desktop-mac-${arch}-${version}.${ext}"
+  },
+  "linux": {
+    "target": [
+      {
+        "target": "AppImage",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "category": "Development",
+    "artifactName": "qling-desktop-linux-${arch}-${version}.${ext}"
+  },
   "nsis": {
     "oneClick": false,
     "perMachine": false,

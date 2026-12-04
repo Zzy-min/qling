@@ -128,6 +128,8 @@ export interface DesktopSessionDetail {
   pendingApprovals: DesktopApprovalItem[];
   interruptedRunNotice: string | null;
   toolCount: number;
+  costUsd?: number;
+  cacheHitRate?: number;
 }
 
 export interface DesktopWorkspaceEntry {
@@ -153,6 +155,14 @@ export interface DesktopGitDiffPayload {
   branch: string | null;
   files: DesktopGitFileChange[];
   diffByPath: Record<string, string>;
+}
+
+export interface DesktopWorktreeItem {
+  name: string;
+  branch: string;
+  path: string;
+  head: string;
+  isMain?: boolean;
 }
 
 export interface DesktopFileReadResult {

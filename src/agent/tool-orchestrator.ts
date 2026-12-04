@@ -4,6 +4,7 @@
 // ============================================================
 
 import { dispatch } from "../tools/index.js";
+import { checkPlanModeToolGate } from "./tool-masking.js";
 import type { ToolDispatcher } from "../tools/index.js";
 import type { ToolPipeline } from "../pipeline/hooks.js";
 import { checkToolConsistency } from "../pipeline/consistency-checker.js";
@@ -425,6 +426,8 @@ export interface ExecuteToolsContext {
   sessionLeaseToken?: string;
   /** Optional AbortSignal to cancel in-flight or queued tool executions. */
   signal?: AbortSignal;
+  /** Session execution mode for plan-mode read-only preflight gating. */
+  sessionMode?: "agent" | "plan";
 }
 
 /**
@@ -816,6 +819,25 @@ async function executePreparedToolsScoped(
             error: { code: "SUBTASK_OWNERSHIP_DENIED", message, category: "permission" },
           };
         }
+      }
+    }
+
+    if (!preflightResult && context.sessionMode === "plan") {
+      const planGate = checkPlanModeToolGate(tc.name, tc.arguments, "plan");
+      if (!planGate.allowed) {
+        preflightResult = {
+          tool_call_id: tc.id,
+          output: `Error: [PLAN_MODE_BLOCKED] ${planGate.reason}`,
+          is_error: true,
+          sideEffectStatus: "none",
+          retryable: false,
+          error: {
+            code: "PLAN_MODE_BLOCKED",
+            message: planGate.reason ?? "blocked in plan mode",
+            retriable: false,
+            category: "permission",
+          },
+        };
       }
     }
 

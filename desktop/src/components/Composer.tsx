@@ -17,6 +17,8 @@ interface ComposerProps {
   presets: DesktopProviderPresetSummary[];
   sessionTokens: number;
   contextWindow: number | null;
+  costUsd?: number;
+  cacheHitRate?: number;
   onSend: (text: string, attachments?: DesktopAttachment[]) => Promise<boolean>;
   onCancel: () => Promise<void>;
   onPickFiles: () => Promise<DesktopAttachment[]>;
@@ -36,6 +38,8 @@ export const Composer: React.FC<ComposerProps> = ({
   presets,
   sessionTokens,
   contextWindow,
+  costUsd,
+  cacheHitRate,
   onSend,
   onCancel,
   onPickFiles,
@@ -210,6 +214,13 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
 
           <div className="composer-tools-right">
+            {costUsd !== undefined || cacheHitRate !== undefined ? (
+              <span className="composer-cost-hud" data-testid="composer-cost-hud">
+                {costUsd !== undefined ? `$${costUsd.toFixed(4)}` : ""}
+                {costUsd !== undefined && cacheHitRate !== undefined ? " · " : ""}
+                {cacheHitRate !== undefined ? `Cache ${Math.round(cacheHitRate * 100)}%` : ""}
+              </span>
+            ) : null}
             <button
               type="button"
               className={`token-meter tone-${meterTone}`}

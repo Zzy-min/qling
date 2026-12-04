@@ -1,8 +1,11 @@
 // ============================================================
 // Phase F2.3: 不可篡改审计归档（DurableEventLog + OTel Trace 哈希链）
+// 支持可选零依赖 JSONL 磁盘持久化。
 // ============================================================
 
 import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
 
 export interface EnterpriseAuditEventInput {
   actor: string;
@@ -27,6 +30,22 @@ function hashAuditRecord(body: Omit<EnterpriseAuditRecord, "hash">): string {
 
 export class EnterpriseAuditArchive {
   private readonly records: EnterpriseAuditRecord[] = [];
+  private readonly storagePath?: string;
+
+  constructor(options: { storagePath?: string } = {}) {
+    this.storagePath = options.storagePath;
+    if (this.storagePath && fs.existsSync(this.storagePath)) {
+      try {
+        const lines = fs.readFileSync(this.storagePath, "utf8").split(/\r?\n/);
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          this.records.push(JSON.parse(line) as EnterpriseAuditRecord);
+        }
+      } catch {
+        // ignore unreadable archive on init
+      }
+    }
+  }
 
   append(input: EnterpriseAuditEventInput): EnterpriseAuditRecord {
     const prevHash = this.records.length > 0 ? this.records[this.records.length - 1].hash : "0".repeat(64);
@@ -44,6 +63,10 @@ export class EnterpriseAuditArchive {
     };
     const record: EnterpriseAuditRecord = { ...unsigned, hash: hashAuditRecord(unsigned) };
     this.records.push(record);
+    if (this.storagePath) {
+      fs.mkdirSync(path.dirname(this.storagePath), { recursive: true });
+      fs.appendFileSync(this.storagePath, `${JSON.stringify(record)}\n`, "utf8");
+    }
     return record;
   }
 

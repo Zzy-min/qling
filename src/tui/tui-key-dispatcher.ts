@@ -8,6 +8,7 @@ import { coalesceMouseEvents, consumeMouseInput } from "./fullscreen.js";
 import { readClipboardText } from "../runtime/clipboard.js";
 import { overlayWheelStep } from "./input-layout.js";
 import { DIM, S, type StreamUIHost } from "./tui-host.js";
+import { createVimState, isTuiVimEnabled, stepVimState, type VimModeState } from "./vim-mode.js";
 
 function resetDraftDisplaySourceIfEmpty(host: StreamUIHost): void {
   if (!host.input.value) host.draftDisplaySource = null;
@@ -393,6 +394,20 @@ export function setupInput(host: StreamUIHost): void {
   let mousePartial = "";
   let bracketedPaste = false;
   let pasteSawCarriageReturn = false;
+  let vimState: VimModeState | null = isTuiVimEnabled() ? { ...createVimState(), mode: "INSERT" } : null;
+
+  const syncHostInputFromVim = (next: VimModeState) => {
+    if (host.input.value !== next.value) {
+      host.input.clear();
+      for (const c of next.value) {
+        if (c === "\n") host.input.insertNewline();
+        else host.input.insertChar(c);
+      }
+    }
+    host.input.moveStart();
+    for (let i = 0; i < next.cursor; i++) host.input.moveRight();
+    host.redrawInput();
+  };
 
   host.dataHandler = (chunk: string) => {
     if (!host.running) return;
@@ -417,7 +432,15 @@ export function setupInput(host: StreamUIHost): void {
       void host.inputCallback?.(`/recover ${action}`);
       return;
     }
-    if (chunk === "\x1b") { partial = ""; if (host.overlay) host.dismissOverlay(); return; }
+    if (chunk === "\x1b") {
+      partial = "";
+      if (host.overlay) { host.dismissOverlay(); return; }
+      if (vimState && host.focus === "prompt") {
+        vimState = stepVimState({ ...vimState, value: host.input.value, cursor: host.input.cursorPos }, "\x1b");
+        syncHostInputFromVim(vimState);
+      }
+      return;
+    }
 
     const isPurePasteableChunk =
       !bracketedPaste &&
@@ -549,6 +572,11 @@ export function setupInput(host: StreamUIHost): void {
         } else if (isInsertableInputChar(ch)) {
           partial = "";
           if (host.overlay && !(host.overlay.kind === "options" && host.overlay.filterable)) continue;
+          if (vimState && !host.overlay && host.focus === "prompt" && vimState.mode === "NORMAL") {
+            vimState = stepVimState({ ...vimState, value: host.input.value, cursor: host.input.cursorPos }, ch);
+            syncHostInputFromVim(vimState);
+            continue;
+          }
           handleChar(host, ch);
         } else {
           partial = "";

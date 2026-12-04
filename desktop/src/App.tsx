@@ -11,8 +11,11 @@ import { MissionCenter } from "./components/MissionCenter";
 import { SettingsCenter } from "./components/SettingsCenter";
 import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
+import { OnboardingWizard } from "./components/OnboardingWizard";
 import { getDesktopClient, type DesktopBridgeClient } from "./lib/desktop-client";
 import { useDesktopWorkbench } from "./state/useDesktopWorkbench";
+import { useWorktreeManager } from "./state/useWorktreeManager";
+import { useWorkbenchPreferences } from "./state/useWorkbenchPreferences";
 
 interface AppProps {
   client?: DesktopBridgeClient;
@@ -21,6 +24,8 @@ interface AppProps {
 export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
   const client = useMemo(() => injectedClient ?? getDesktopClient(), [injectedClient]);
   const wb = useDesktopWorkbench(client);
+  const wt = useWorktreeManager(client);
+  const prefs = useWorkbenchPreferences();
   const [draggingPane, setDraggingPane] = useState<"left" | "right" | null>(null);
   const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(
     () => typeof window !== "undefined" && window.innerWidth < 1100
@@ -162,6 +167,15 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               onToggleBrowser={wb.toggleBrowserInSidebar}
               onPickWorkspace={() => void wb.pickWorkspaceDirectory()}
               onNewSessionInWorkspace={(dir) => void wb.createSession(dir)}
+              worktrees={wt.worktrees}
+              onCreateWorktree={async (name) => {
+                await wt.createWorktree(name);
+              }}
+              onRemoveWorktree={async (wtPath) => {
+                await wt.removeWorktree(wtPath);
+              }}
+              locale={prefs.locale}
+              onChangeLocale={prefs.setLocale}
             />
             <div
               className={`pane-resizer ${draggingPane === "left" ? "dragging" : ""}`}
@@ -293,6 +307,15 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               gitDiff={wb.gitDiff}
               onResolveApproval={wb.resolveApproval}
               onRefreshGitDiff={wb.refreshGitDiff}
+              onApplyDiffHunk={async (relativePath, patch, action) => {
+                const res = await client.rpc<{ ok: boolean; error?: string }>("workspace.applyHunk", {
+                  relativePath,
+                  patch,
+                  action,
+                });
+                if (!res?.ok) wb.pushToast(res?.error || "应用 Hunk 失败", "error");
+                await wb.refreshGitDiff();
+              }}
               onOpenFile={wb.openFileInWorkspace}
               onCompact={wb.compactSession}
               onClose={wb.toggleInspector}
@@ -334,6 +357,15 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               gitDiff={wb.gitDiff}
               onResolveApproval={wb.resolveApproval}
               onRefreshGitDiff={wb.refreshGitDiff}
+              onApplyDiffHunk={async (relativePath, patch, action) => {
+                const res = await client.rpc<{ ok: boolean; error?: string }>("workspace.applyHunk", {
+                  relativePath,
+                  patch,
+                  action,
+                });
+                if (!res?.ok) wb.pushToast(res?.error || "应用 Hunk 失败", "error");
+                await wb.refreshGitDiff();
+              }}
               onOpenFile={wb.openFileInWorkspace}
               onCompact={wb.compactSession}
               onClose={wb.toggleInspector}
@@ -439,6 +471,17 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
         onToggleDensity={() => wb.setDensity(wb.density === "compact" ? "comfortable" : "compact")}
         onNewWindow={() => void client.newWindow()}
         onOpenBrowser={() => wb.openBrowserInSidebar()}
+      />
+
+      <OnboardingWizard
+        open={!prefs.onboardingDone}
+        locale={prefs.locale}
+        provider={activeSession.provider}
+        model={activeSession.model}
+        workspaceDir={wb.workspaceDir}
+        onChangeLocale={prefs.setLocale}
+        onPickWorkspace={() => void wb.pickWorkspaceDirectory()}
+        onComplete={prefs.completeOnboarding}
       />
 
       {wb.toasts.length > 0 ? (

@@ -168,6 +168,36 @@ export function isAllowedLoopbackOrigin(
   return true;
 }
 
+export function isAllowedLoopbackHostHeader(hostHeader: string | undefined): boolean {
+  if (!hostHeader || typeof hostHeader !== "string") return false;
+  if (/[\s/?#@\\]/.test(hostHeader)) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(`http://${hostHeader}`);
+  } catch {
+    return false;
+  }
+  if (
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.pathname !== "/" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    return false;
+  }
+  return isLoopbackHost(parsed.hostname);
+}
+
+export function hasUntrustedProxyHeaders(headers: http.IncomingHttpHeaders): boolean {
+  const proxyKeys = ["x-forwarded-host", "x-forwarded-for", "x-forwarded-proto", "forwarded"] as const;
+  return proxyKeys.some((key) => {
+    const val = headers[key];
+    if (Array.isArray(val)) return val.some((item) => String(item).trim().length > 0);
+    return typeof val === "string" && val.trim().length > 0;
+  });
+}
+
 export interface GatewayChallengeNonce {
   nonce: string;
   expiresAt: number;

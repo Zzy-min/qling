@@ -166,6 +166,7 @@ export async function executeToolBatchStep(ctx: ToolBatchStepContext): Promise<T
       sessionId: host.sessionId,
       sessionLeaseToken: host.sessionLeaseToken,
       signal: host.signal,
+      sessionMode: host.pipeline.isPlanMode() ? "plan" : "agent",
     },
   );
 

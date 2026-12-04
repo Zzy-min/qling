@@ -166,6 +166,54 @@ function resolveImport(fromFile, spec) {
   return target;
 }
 
+export function findDependencyCycles(fileEdges) {
+  const adj = new Map();
+  for (const { from, to } of fileEdges) {
+    if (!adj.has(from)) adj.set(from, new Set());
+    adj.get(from).add(to);
+    if (!adj.has(to)) adj.set(to, new Set());
+  }
+  let index = 0;
+  const indices = new Map();
+  const lowlink = new Map();
+  const onStack = new Set();
+  const stack = [];
+  const sccs = [];
+
+  function strongConnect(v) {
+    indices.set(v, index);
+    lowlink.set(v, index);
+    index++;
+    stack.push(v);
+    onStack.add(v);
+    for (const w of adj.get(v) || []) {
+      if (!indices.has(w)) {
+        strongConnect(w);
+        lowlink.set(v, Math.min(lowlink.get(v), lowlink.get(w)));
+      } else if (onStack.has(w)) {
+        lowlink.set(v, Math.min(lowlink.get(v), indices.get(w)));
+      }
+    }
+    if (lowlink.get(v) === indices.get(v)) {
+      const comp = [];
+      while (true) {
+        const w = stack.pop();
+        onStack.delete(w);
+        comp.push(w);
+        if (w === v) break;
+      }
+      if (comp.length > 1 || (adj.get(v) && adj.get(v).has(v))) {
+        sccs.push(comp.reverse());
+      }
+    }
+  }
+
+  for (const node of [...adj.keys()].sort()) {
+    if (!indices.has(node)) strongConnect(node);
+  }
+  return sccs;
+}
+
 export async function scanLayers() {
   const files = await walk(SRC);
   /** @type {Map<string, number>} */
@@ -174,6 +222,8 @@ export async function scanLayers() {
   const forbidden = [];
   /** @type {Record<string, number>} */
   const layerCounts = {};
+  /** @type {Array<{from:string,to:string}>} */
+  const allFileEdges = [];
 
   for (const f of files) {
     const rel = relative(SRC, f).replace(/\\/g, "/");
@@ -187,6 +237,7 @@ export async function scanLayers() {
       const tRel = relative(SRC, targetAbs).replace(/\\/g, "/");
       if (tRel.startsWith("..")) continue;
       if (!tRel.endsWith(".ts") && !existsSync(join(SRC, tRel))) continue;
+      allFileEdges.push({ from: rel, to: tRel });
       const toL = layerOf(tRel);
       if (fromL === toL) continue;
       const key = `${fromL}->${toL}`;
@@ -202,6 +253,8 @@ export async function scanLayers() {
     }
   }
 
+  const cycles = findDependencyCycles(allFileEdges);
+
   return {
     fileCount: files.length,
     layerCounts,
@@ -210,6 +263,8 @@ export async function scanLayers() {
       .sort((a, b) => b.count - a.count),
     forbidden: forbidden.slice(0, 200),
     forbiddenCount: forbidden.length,
+    cycles,
+    cycleCount: cycles.length,
   };
 }
 
@@ -248,6 +303,8 @@ function formatMermaid(layerCounts, edges) {
 
 const asJson = process.argv.includes("--json");
 const strict = process.argv.includes("--strict");
+const checkCycles = process.argv.includes("--check-cycles");
+const strictCycles = process.argv.includes("--strict-cycles");
 const baselineMode = process.argv.includes("--baseline");
 const writeBaseline = process.argv.includes("--write-baseline");
 const writeDoc = process.argv.includes("--write-doc");
@@ -267,6 +324,12 @@ if (asJson) {
   console.log("cross-layer edges:");
   for (const e of result.edges) console.log(`  ${e.count}\t${e.edge}`);
   console.log(`forbidden reverse edges: ${result.forbiddenCount}`);
+  if (checkCycles || strictCycles) {
+    console.log(`dependency cycles (SCC): ${result.cycleCount}`);
+    for (const c of result.cycles.slice(0, 20)) {
+      console.log(`  cycle(${c.length}): ${c.join(" <-> ")}`);
+    }
+  }
   if (result.forbiddenCount > 0) {
     console.log("sample forbidden (up to 15):");
     for (const f of result.forbidden.slice(0, 15)) {
@@ -337,5 +400,8 @@ if (baselineMode) {
 }
 
 if (strict && result.forbiddenCount > 0) {
+  process.exit(1);
+}
+if (strictCycles && result.cycleCount > 0) {
   process.exit(1);
 }

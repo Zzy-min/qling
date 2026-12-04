@@ -2030,3 +2030,20 @@ select:focus-visible,
   border-radius: var(--radius-xs);
   box-shadow: var(--shadow-sm);
 }
+
+.msg-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
+.composer-cost-hud {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--bg-elevated, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.08));
+}

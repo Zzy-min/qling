@@ -633,6 +633,10 @@ export class ToolPipeline {
     this.toolDefs = toolDefs;
   }
 
+  isPlanMode(): boolean {
+    return this.hookManager.isPlanMode();
+  }
+
   async execute(
     toolCall: ToolCall,
     runner: (tc: ToolCall, signal?: AbortSignal) => Promise<ToolResult>,

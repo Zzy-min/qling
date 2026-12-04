@@ -2,6 +2,7 @@
 // AgentLoop 上下文压缩与恢复策略辅助
 // ============================================================
 
+import { createHash } from "node:crypto";
 import { ContextCompactor } from "../context-compactor.js";
 import type { KillSwitchController } from "../guard/kill-switch.js";
 import type { MemoryStore } from "../memory.js";
@@ -144,6 +145,12 @@ export function configureCompactorSummarizer(host: CompactionHost, ops: Compacti
       }
     }
 
+    const compactHash = createHash("sha256").update(`compaction:${systemPrompt}`, "utf8").digest("hex");
+    const isolatedCompactCache: PromptCacheEnvelope = {
+      stablePrefix: systemPrompt,
+      stableHash: compactHash,
+      cacheKey: `qling:compact:${compactHash.slice(0, 24)}`,
+    };
     const response = await callModelWithRetry({
       policy,
       models: [model],
@@ -160,7 +167,7 @@ export function configureCompactorSummarizer(host: CompactionHost, ops: Compacti
           tools: [],
           overrides: { max_tokens: maxTokens, temperature: 0 },
           signal: host.runAbortController?.signal,
-          promptCache: promptCache ?? host.lastPromptCache,
+          promptCache: isolatedCompactCache,
         }),
       onEvent: (event) => ops.noteModelRetry(event, false),
     });
