@@ -18,7 +18,7 @@ const DEFAULT_CONTAINER_EXEC_SCRIPT = path.resolve(
   THIS_DIR,
   "../../benchmarks/swebench/container_test_exec.mjs",
 );
-const AUTH_ERROR_RE = /needs_login|401|403|重新授权|QLING_API_KEY_MISSING/i;
+export const AUTH_ERROR_RE = /needs_login|401|403|重新授权|缺少可用连接|qling setup|qling login|QLING_API_KEY_MISSING/i;
 
 export interface SweBenchTask {
   instance_id: string;
@@ -101,6 +101,40 @@ export type SweBenchExecutor = (input: {
   timeoutMs?: number;
 }) => Promise<SweBenchExecOutcome>;
 
+export function buildSweBenchChildEnv(
+  baseEnv: NodeJS.ProcessEnv,
+  deadlineMs: number,
+): NodeJS.ProcessEnv {
+  return {
+    ...baseEnv,
+    QLING_SANDBOX_DRIVER: "soft-path",
+    QLING_GUARD_PERMISSIONS_DEFAULT: "allow",
+    QLING_PERMISSIONS_MODE: "allow",
+    QLING_TURBO_MODE: "true",
+    QLING_TRUST_ALL_WORKSPACES: "true",
+    QLING_FEATURES_SEMANTIC_MEMORY: "false",
+    QLING_RUN_DEADLINE_MS: String(deadlineMs),
+  };
+}
+
+export async function resetRepoWorktree(repoDir: string): Promise<void> {
+  try {
+    await fs.stat(path.join(repoDir, ".git"));
+  } catch {
+    return;
+  }
+  await execFileAsync("git", ["reset", "--hard", "HEAD"], {
+    cwd: repoDir,
+    timeout: 30_000,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  await execFileAsync("git", ["clean", "-fd"], {
+    cwd: repoDir,
+    timeout: 30_000,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+}
+
 async function defaultQlingSweExecutor(input: {
   repoDir: string;
   prompt: string;
@@ -123,12 +157,7 @@ async function defaultQlingSweExecutor(input: {
       cwd: input.repoDir,
       timeout: timeoutMs,
       maxBuffer: 16 * 1024 * 1024,
-      env: {
-        ...process.env,
-        QLING_PERMISSIONS_MODE: "allow",
-        QLING_TRUST_ALL_WORKSPACES: "true",
-        QLING_RUN_DEADLINE_MS: String(deadlineMs),
-      },
+      env: buildSweBenchChildEnv(process.env, deadlineMs),
     });
     stdoutText = String(stdout ?? "");
     stderrText = String(stderr ?? "");

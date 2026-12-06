@@ -4,6 +4,7 @@
 // 剔除宿主机敏感凭证环境变量并注入本地 ZeroCredentialEgressProxy 代理变量。
 // ============================================================
 
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import {
@@ -87,6 +88,35 @@ export function detectMxcRuntime(
   return { available: false, reason: `${candidates.map((c) => c.exe).join("/")} not found on PATH` };
 }
 
+const DOCKER_DAEMON_PROBE_TTL_MS = 30_000;
+const dockerDaemonProbeCache = new Map<string, { ok: boolean; checkedAt: number }>();
+
+export function clearDockerDaemonProbeCache(): void {
+  dockerDaemonProbeCache.clear();
+}
+
+function isDockerDaemonReachable(binaryPath: string, env: NodeJS.ProcessEnv): boolean {
+  if (env.QLING_DOCKER_DAEMON_PROBE === "skip") return true;
+  const now = Date.now();
+  const cached = dockerDaemonProbeCache.get(binaryPath);
+  if (cached && now - cached.checkedAt < DOCKER_DAEMON_PROBE_TTL_MS) {
+    return cached.ok;
+  }
+  try {
+    execFileSync(binaryPath, ["info", "--format", "{{.ServerVersion}}"], {
+      env,
+      timeout: 1500,
+      stdio: "ignore",
+      windowsHide: true,
+    });
+    dockerDaemonProbeCache.set(binaryPath, { ok: true, checkedAt: now });
+    return true;
+  } catch {
+    dockerDaemonProbeCache.set(binaryPath, { ok: false, checkedAt: now });
+    return false;
+  }
+}
+
 export function detectOsContainerRuntime(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform
@@ -109,15 +139,23 @@ export function detectOsContainerRuntime(
 
   const pathEnv = env.PATH ?? env.Path ?? "";
   const entries = pathEnv.split(path.delimiter).filter(Boolean);
+  let unreachableDockerReason: string | undefined;
   for (const dir of entries) {
     for (const c of candidates) {
       const candidate = path.join(dir, c.exe);
       if (existsSync(candidate)) {
+        if (c.backend === "docker" && !isDockerDaemonReachable(candidate, env)) {
+          unreachableDockerReason ??= `docker binary found at ${candidate}, but daemon is not reachable`;
+          continue;
+        }
         return { available: true, binaryPath: candidate, backend: c.backend };
       }
     }
   }
-  return { available: false, reason: "No OS container runtime (wxc-exec/mxc/docker/bwrap/seatbelt) found" };
+  return {
+    available: false,
+    reason: unreachableDockerReason ?? "No OS container runtime (wxc-exec/mxc/docker/bwrap/seatbelt) found",
+  };
 }
 
 export function buildMxcLaunchSpec(options: {

@@ -10,7 +10,18 @@ import {
   resolveSweBenchDockerImage,
   sanitizeContainerName,
 } from "../../dist/eval/swebench-container.js";
-import { buildSweBenchPrompt, runSweBenchInstance } from "../../dist/eval/swebench-runner.js";
+import {
+  AUTH_ERROR_RE,
+  buildSweBenchChildEnv,
+  buildSweBenchPrompt,
+  runSweBenchInstance,
+} from "../../dist/eval/swebench-runner.js";
+import {
+  clearDockerDaemonProbeCache,
+  detectOsContainerRuntime,
+} from "../../dist/guard/mxc-sandbox-adapter.js";
+import { resolveSandboxDriver } from "../../dist/guard/sandbox-driver.js";
+import { HookManager } from "../../dist/pipeline/hooks.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -119,5 +130,110 @@ print("STRATIFIED_OK")
 `;
     const { stdout } = await execFileAsync(pyBin, ["-c", pyScript]);
     assert.ok(stdout.includes("STRATIFIED_OK"), stdout);
+  });
+
+  it("5. AUTH_ERROR_RE and runSweBenchInstance fail fast on Chinese auth-expiry message", async () => {
+    const chineseMsg =
+      "当前提供商缺少可用连接；请在交互式终端运行 qling setup，并检查显式 --provider/--endpoint 参数。";
+    assert.equal(AUTH_ERROR_RE.test(chineseMsg), true);
+
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-swe-cn-auth-"));
+    let calls = 0;
+    try {
+      const res = await runSweBenchInstance(
+        {
+          instance_id: "sympy__sympy-12345",
+          repo_dir: tmpDir,
+          problem_statement: "Fix bug",
+        },
+        {
+          maxRetries: 3,
+          retryBackoffMs: 1,
+          executor: async () => {
+            calls += 1;
+            return {
+              ok: false,
+              patch: "",
+              errorSummary: chineseMsg,
+            };
+          },
+        },
+      );
+      assert.equal(calls, 1);
+      assert.equal(res.telemetry.attempts, 1);
+      assert.ok(res.telemetry.errorSummary?.includes("缺少可用连接"));
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("6. buildSweBenchChildEnv sets soft-path, turbo mode, allow permissions, and disables semantic memory", () => {
+    const env = buildSweBenchChildEnv({ FOO: "bar" }, 123456);
+    assert.equal(env.FOO, "bar");
+    assert.equal(env.QLING_SANDBOX_DRIVER, "soft-path");
+    assert.equal(env.QLING_GUARD_PERMISSIONS_DEFAULT, "allow");
+    assert.equal(env.QLING_PERMISSIONS_MODE, "allow");
+    assert.equal(env.QLING_TURBO_MODE, "true");
+    assert.equal(env.QLING_TRUST_ALL_WORKSPACES, "true");
+    assert.equal(env.QLING_FEATURES_SEMANTIC_MEMORY, "false");
+    assert.equal(env.QLING_RUN_DEADLINE_MS, "123456");
+  });
+
+  it("7. detectOsContainerRuntime and resolveSandboxDriver('auto') reject unreachable docker stub", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-docker-stub-"));
+    const dockerStubName = process.platform === "win32" ? "docker.exe" : "docker";
+    await fs.writeFile(path.join(tmpDir, dockerStubName), "not a real executable", "utf8");
+    clearDockerDaemonProbeCache();
+    try {
+      const detected = detectOsContainerRuntime({ PATH: tmpDir });
+      assert.equal(detected.available, false);
+      assert.match(detected.reason ?? "", /daemon is not reachable/i);
+
+      const resolved = resolveSandboxDriver("auto", { PATH: tmpDir });
+      assert.equal(resolved.driver.kind, "soft-path");
+      assert.equal(resolved.fallbackApplied, false);
+    } finally {
+      clearDockerDaemonProbeCache();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("8. HookManager honors QLING_TURBO_MODE='true' for complex bash while still blocking dangerous/planMode", async () => {
+    const prevTurbo = process.env.QLING_TURBO_MODE;
+    process.env.QLING_TURBO_MODE = "true";
+    try {
+      const hooks = new HookManager([
+        {
+          name: "bash",
+          description: "run bash",
+          parameters: { type: "object", properties: {} },
+        },
+      ]);
+
+      const complexOk = await hooks.runPreHook({
+        toolName: "bash",
+        toolCallId: "tc-1",
+        arguments: { command: "echo a | cat" },
+      });
+      assert.equal(complexOk.decision, "allow");
+
+      const dangerous = await hooks.runPreHook({
+        toolName: "bash",
+        toolCallId: "tc-2",
+        arguments: { command: "rm -rf /" },
+      });
+      assert.equal(dangerous.decision, "deny");
+
+      hooks.setPlanMode(true);
+      const inPlan = await hooks.runPreHook({
+        toolName: "bash",
+        toolCallId: "tc-3",
+        arguments: { command: "echo a | cat" },
+      });
+      assert.equal(inPlan.decision, "deny");
+    } finally {
+      if (prevTurbo === undefined) delete process.env.QLING_TURBO_MODE;
+      else process.env.QLING_TURBO_MODE = prevTurbo;
+    }
   });
 });

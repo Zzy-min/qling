@@ -5,11 +5,14 @@
  */
 import fs from "node:fs/promises";
 import path from "node:path";
-import { runSweBenchInstance, writePredictionsJsonl } from "../../dist/eval/swebench-runner.js";
+import {
+  AUTH_ERROR_RE,
+  resetRepoWorktree,
+  runSweBenchInstance,
+  writePredictionsJsonl,
+} from "../../dist/eval/swebench-runner.js";
 import { pruneSweBenchImages } from "../../dist/eval/swebench-container.js";
 import { aggregateBenchmarkScoreboard, renderScoreboardMarkdown } from "../../dist/eval/benchmark-scoreboard.js";
-
-const AUTH_ERROR_RE = /needs_login|401|403|重新授权|QLING_API_KEY_MISSING/i;
 
 function parseArgs(argv) {
   const args = {
@@ -101,6 +104,7 @@ for (let idx = 0; idx < tasks.length; idx++) {
     continue;
   }
 
+  await resetRepoWorktree(task.repo_dir);
   const res = await runSweBenchInstance(task, {
     modelNameOrPath: opts.model || "default",
     modelLabel: opts.model || opts.modelLabel,

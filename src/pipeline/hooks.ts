@@ -299,6 +299,7 @@ export class HookManager {
 
   constructor(toolDefs: ToolDefinition[], guardConfig?: GuardConfig) {
     this.classifier = new SpeculativeClassifier(toolDefs);
+    this.turboMode = /^(1|true|yes|on)$/i.test(String(process.env.QLING_TURBO_MODE ?? "").trim());
     if (guardConfig) {
       this.guardConfig = guardConfig;
       if (guardConfig.permissions) {
