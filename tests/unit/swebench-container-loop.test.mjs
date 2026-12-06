@@ -14,6 +14,7 @@ import {
   AUTH_ERROR_RE,
   buildSweBenchChildEnv,
   buildSweBenchPrompt,
+  parseHeadlessRunOutput,
   runSweBenchInstance,
 } from "../../dist/eval/swebench-runner.js";
 import {
@@ -235,5 +236,18 @@ print("STRATIFIED_OK")
       if (prevTurbo === undefined) delete process.env.QLING_TURBO_MODE;
       else process.env.QLING_TURBO_MODE = prevTurbo;
     }
+  });
+
+  it("9. parseHeadlessRunOutput captures result failure text over unrelated stderr", () => {
+    const stdout = JSON.stringify({
+      type: "result",
+      ok: false,
+      result: "HTTP 401 Unauthorized: session expired",
+    });
+    const stderr = "[Metrics] enabled\n🚀 Dashboard 运行在: http://127.0.0.1:9999\n[MCP] Connected 1 servers, 3 tools";
+    const parsed = parseHeadlessRunOutput(stdout, stderr, false);
+    assert.equal(parsed.ok, false);
+    assert.equal(parsed.errorSummary, "HTTP 401 Unauthorized: session expired");
+    assert.equal(AUTH_ERROR_RE.test(parsed.errorSummary ?? ""), true);
   });
 });

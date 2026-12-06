@@ -18,7 +18,7 @@ const DEFAULT_CONTAINER_EXEC_SCRIPT = path.resolve(
   THIS_DIR,
   "../../benchmarks/swebench/container_test_exec.mjs",
 );
-export const AUTH_ERROR_RE = /needs_login|401|403|重新授权|缺少可用连接|qling setup|qling login|QLING_API_KEY_MISSING/i;
+export const AUTH_ERROR_RE = /needs_login|401|403|unauthorized|重新授权|缺少可用连接|qling setup|qling login|QLING_API_KEY_MISSING/i;
 
 export interface SweBenchTask {
   instance_id: string;
@@ -135,6 +135,82 @@ export async function resetRepoWorktree(repoDir: string): Promise<void> {
   });
 }
 
+export function parseHeadlessRunOutput(
+  stdoutText: string,
+  stderrText: string,
+  exitedOk: boolean,
+  model = "deepseek-v4-1-flash-1017",
+): SweBenchExecOutcome {
+  let cacheHitRate = 0;
+  let costUsd = 0;
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let cacheReadTokens = 0;
+  let resultOk = exitedOk;
+  let errorSummary = "";
+
+  for (const line of stdoutText.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{")) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      const usage =
+        parsed.usage && typeof parsed.usage === "object"
+          ? (parsed.usage as Record<string, unknown>)
+          : null;
+      const rawCacheRate = usage?.cacheHitRate ?? parsed.cacheHitRate;
+      if (typeof rawCacheRate === "number" && Number.isFinite(rawCacheRate)) cacheHitRate = rawCacheRate;
+
+      const rawCost = usage?.costUsd ?? parsed.costUsd;
+      const parsedCost = typeof rawCost === "number" ? rawCost : typeof rawCost === "string" ? Number(rawCost) : NaN;
+      if (Number.isFinite(parsedCost) && parsedCost > 0) costUsd = parsedCost;
+
+      if (typeof usage?.promptTokens === "number") promptTokens = usage.promptTokens;
+      if (typeof usage?.completionTokens === "number") completionTokens = usage.completionTokens;
+      if (typeof usage?.cacheReadTokens === "number") cacheReadTokens = usage.cacheReadTokens;
+
+      if (parsed.type === "result" && typeof parsed.ok === "boolean") {
+        resultOk = parsed.ok;
+        if (!parsed.ok && !errorSummary && typeof parsed.result === "string" && parsed.result.trim()) {
+          errorSummary = parsed.result.trim().slice(0, 240);
+        }
+      }
+      if (parsed.type === "error" && parsed.error && typeof parsed.error === "object") {
+        const errObj = parsed.error as Record<string, unknown>;
+        errorSummary = String(errObj.message ?? errObj.code ?? "").slice(0, 240);
+      }
+    } catch {
+      // ignore non-json stdout line
+    }
+  }
+
+  if (costUsd <= 0 && (promptTokens > 0 || completionTokens > 0)) {
+    const ledger = new TaskCostLedger({ fxRateCny: 7.25 });
+    const record = ledger.recordUsage("swebench", model || "deepseek-v4-1-flash-1017", {
+      promptTokens: Math.max(0, promptTokens - cacheReadTokens),
+      cacheReadTokens,
+      completionTokens,
+      totalTokens: promptTokens + completionTokens,
+    });
+    costUsd = record.costUsd;
+    if (cacheHitRate === 0 && cacheReadTokens > 0 && promptTokens > 0) {
+      cacheHitRate = Number(Math.min(1, cacheReadTokens / Math.max(promptTokens, cacheReadTokens)).toFixed(4));
+    }
+  }
+
+  if (!resultOk && !errorSummary && stderrText.trim()) {
+    errorSummary = stderrText.trim().split(/\r?\n/).slice(-3).join(" | ").slice(0, 240);
+  }
+
+  return {
+    ok: resultOk,
+    cacheHitRate,
+    costUsd,
+    costCny: Number((costUsd * 7.25).toFixed(4)),
+    ...(errorSummary ? { errorSummary } : {}),
+  };
+}
+
 async function defaultQlingSweExecutor(input: {
   repoDir: string;
   prompt: string;
@@ -169,71 +245,7 @@ async function defaultQlingSweExecutor(input: {
     }
   }
 
-  let cacheHitRate = 0;
-  let costUsd = 0;
-  let promptTokens = 0;
-  let completionTokens = 0;
-  let cacheReadTokens = 0;
-  let resultOk = exitedOk;
-  let errorSummary = "";
-
-  for (const line of stdoutText.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("{")) continue;
-    try {
-      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-      const usage =
-        parsed.usage && typeof parsed.usage === "object"
-          ? (parsed.usage as Record<string, unknown>)
-          : null;
-      const rawCacheRate = usage?.cacheHitRate ?? parsed.cacheHitRate;
-      if (typeof rawCacheRate === "number" && Number.isFinite(rawCacheRate)) cacheHitRate = rawCacheRate;
-
-      const rawCost = usage?.costUsd ?? parsed.costUsd;
-      const parsedCost = typeof rawCost === "number" ? rawCost : typeof rawCost === "string" ? Number(rawCost) : NaN;
-      if (Number.isFinite(parsedCost) && parsedCost > 0) costUsd = parsedCost;
-
-      if (typeof usage?.promptTokens === "number") promptTokens = usage.promptTokens;
-      if (typeof usage?.completionTokens === "number") completionTokens = usage.completionTokens;
-      if (typeof usage?.cacheReadTokens === "number") cacheReadTokens = usage.cacheReadTokens;
-
-      if (parsed.type === "result" && typeof parsed.ok === "boolean") {
-        resultOk = parsed.ok;
-      }
-      if (parsed.type === "error" && parsed.error && typeof parsed.error === "object") {
-        const errObj = parsed.error as Record<string, unknown>;
-        errorSummary = String(errObj.message ?? errObj.code ?? "").slice(0, 240);
-      }
-    } catch {
-      // ignore non-json stdout line
-    }
-  }
-
-  if (costUsd <= 0 && (promptTokens > 0 || completionTokens > 0)) {
-    const ledger = new TaskCostLedger({ fxRateCny: 7.25 });
-    const record = ledger.recordUsage("swebench", input.model || "deepseek-v4-1-flash-1017", {
-      promptTokens: Math.max(0, promptTokens - cacheReadTokens),
-      cacheReadTokens,
-      completionTokens,
-      totalTokens: promptTokens + completionTokens,
-    });
-    costUsd = record.costUsd;
-    if (cacheHitRate === 0 && cacheReadTokens > 0 && promptTokens > 0) {
-      cacheHitRate = Number(Math.min(1, cacheReadTokens / Math.max(promptTokens, cacheReadTokens)).toFixed(4));
-    }
-  }
-
-  if (!resultOk && !errorSummary && stderrText.trim()) {
-    errorSummary = stderrText.trim().split(/\r?\n/).slice(-3).join(" | ").slice(0, 240);
-  }
-
-  return {
-    ok: resultOk,
-    cacheHitRate,
-    costUsd,
-    costCny: Number((costUsd * 7.25).toFixed(4)),
-    ...(errorSummary ? { errorSummary } : {}),
-  };
+  return parseHeadlessRunOutput(stdoutText, stderrText, exitedOk, input.model);
 }
 
 export async function extractGitDiff(repoDir: string): Promise<string> {
