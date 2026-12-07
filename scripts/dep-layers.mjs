@@ -88,6 +88,7 @@ export function layerOf(rel) {
   }
   if (
     p === "sdk.ts" ||
+    p.startsWith("sdk/") ||
     p === "daemon.ts" ||
     p === "dashboard-server.ts" ||
     p.startsWith("dashboard/") ||

@@ -11,6 +11,36 @@
       "import": "./dist/sdk.js",
       "default": "./dist/sdk.js"
     },
+    "./llm": {
+      "types": "./dist/sdk/llm.d.ts",
+      "import": "./dist/sdk/llm.js",
+      "default": "./dist/sdk/llm.js"
+    },
+    "./metrics": {
+      "types": "./dist/sdk/metrics.d.ts",
+      "import": "./dist/sdk/metrics.js",
+      "default": "./dist/sdk/metrics.js"
+    },
+    "./mcp": {
+      "types": "./dist/sdk/mcp.d.ts",
+      "import": "./dist/sdk/mcp.js",
+      "default": "./dist/sdk/mcp.js"
+    },
+    "./mission": {
+      "types": "./dist/sdk/mission.d.ts",
+      "import": "./dist/sdk/mission.js",
+      "default": "./dist/sdk/mission.js"
+    },
+    "./guard": {
+      "types": "./dist/sdk/guard.d.ts",
+      "import": "./dist/sdk/guard.js",
+      "default": "./dist/sdk/guard.js"
+    },
+    "./channels": {
+      "types": "./dist/sdk/channels.d.ts",
+      "import": "./dist/sdk/channels.js",
+      "default": "./dist/sdk/channels.js"
+    },
     "./package.json": "./package.json"
   },
   "bin": {
@@ -111,6 +141,8 @@
     "eval:qling-9": "npm run build && node scripts/eval-qling-9.mjs",
     "validate:packaging": "node scripts/validate-packaging.mjs",
     "validate:packaging:release": "node scripts/validate-packaging.mjs --release",
+    "validate:sdk": "node scripts/validate-sdk-exports.mjs",
+    "build:sdk": "npm run build && node scripts/build-sdk-package.mjs",
     "dep:layers": "node scripts/dep-layers.mjs",
     "dep:layers:json": "node scripts/dep-layers.mjs --json",
     "dep:layers:baseline": "node scripts/dep-layers.mjs --baseline",

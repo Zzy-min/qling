@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import YAML from "yaml";
 import { createHash } from "node:crypto";
+import { validateSdkExports } from "./validate-sdk-exports.mjs";
 
 const defaultRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 export async function validatePackaging(root = defaultRoot, { release = false } = {}) {
@@ -127,6 +128,13 @@ if (release) {
       }
     } catch { errors.push('missing or invalid portable metadata for release artifact'); }
   } catch { errors.push('missing release artifact dist-portable/qling-win-x64.zip'); }
+}
+const hasSdkSubpaths = Object.keys(pkg.exports ?? {}).some(
+  (key) => key.startsWith("./") && key !== "./package.json"
+);
+if (hasSdkSubpaths && existsSync(join(root, "dist"))) {
+  const sdkValidation = await validateSdkExports(root);
+  errors.push(...sdkValidation.errors);
 }
 return { errors, sourceVersion, publishedVersion: version, scoopUrl, scoopHash };
 }
