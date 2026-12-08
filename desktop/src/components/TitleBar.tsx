@@ -1,6 +1,7 @@
 import React from "react";
 import type { DesktopTimelineStatus } from "@protocol";
 import { basenameOf, statusMeta } from "../lib/format";
+import { t, type DesktopLocale } from "../lib/i18n";
 import type { ResolvedTheme, ThemeMode } from "../state/useDesktopWorkbench";
 import {
   IconBranch,
@@ -31,6 +32,7 @@ interface TitleBarProps {
   onToggleTheme: () => void;
   onOpenPalette: () => void;
   onNewWindow: () => void;
+  locale?: DesktopLocale;
 }
 
 export const TitleBar: React.FC<TitleBarProps> = ({
@@ -51,6 +53,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onToggleTheme,
   onOpenPalette,
   onNewWindow: _onNewWindow,
+  locale = "zh",
 }) => {
   const status = statusMeta(runStatus);
   const isQuietStatus = runStatus === "idle" || runStatus === "succeeded";
@@ -115,7 +118,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
           onClick={onOpenPalette}
         >
           <IconSearch />
-          <span className="palette-btn-label">命令面板</span>
+          <span className="palette-btn-label">{t(locale, "commandPalette")}</span>
           <span className="kbd-chip" data-testid="palette-kbd-chip">{paletteShortcut}</span>
         </button>
 

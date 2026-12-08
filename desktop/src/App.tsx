@@ -13,6 +13,7 @@ import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { OnboardingWizard } from "./components/OnboardingWizard";
 import { getDesktopClient, type DesktopBridgeClient } from "./lib/desktop-client";
+import { t } from "./lib/i18n";
 import { useDesktopWorkbench } from "./state/useDesktopWorkbench";
 import { useWorktreeManager } from "./state/useWorktreeManager";
 import { useWorkbenchPreferences } from "./state/useWorkbenchPreferences";
@@ -24,7 +25,77 @@ interface AppProps {
 export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
   const client = useMemo(() => injectedClient ?? getDesktopClient(), [injectedClient]);
   const wb = useDesktopWorkbench(client);
-  const wt = useWorktreeManager(client);
+  const wt = useWorktreeManager(client, wb.workspaceDir);
+  const [governancePosture, setGovernancePosture] = useState({
+    killSwitchActive: false,
+    sandboxKind: "soft-path",
+    a2aProtocolVersion: "1.0.0",
+  });
+  const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
+
+  useEffect(() => {
+    let active = true;
+    void client
+      .rpc<{ killSwitchActive: boolean; sandboxKind: string; a2aProtocolVersion: string }>("governance.status")
+      .then((res) => {
+        if (active && res && typeof res.killSwitchActive === "boolean") {
+          setGovernancePosture({
+            killSwitchActive: res.killSwitchActive,
+            sandboxKind: res.sandboxKind || "soft-path",
+            a2aProtocolVersion: res.a2aProtocolVersion || "1.0.0",
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [client]);
+
+  const handleToggleKillSwitch = async (nextActive: boolean) => {
+    try {
+      const res = await client.rpc<{
+        killSwitchActive: boolean;
+        sandboxKind: string;
+        a2aProtocolVersion: string;
+        canceledRuns?: number;
+      }>("governance.setKillSwitch", { active: nextActive });
+      if (res && typeof res.killSwitchActive === "boolean") {
+        setGovernancePosture({
+          killSwitchActive: res.killSwitchActive,
+          sandboxKind: res.sandboxKind || "soft-path",
+          a2aProtocolVersion: res.a2aProtocolVersion || "1.0.0",
+        });
+      }
+      wb.pushToast(
+        nextActive
+          ? `已激活后端急停${res?.canceledRuns ? `并中止 ${res.canceledRuns} 个运行中任务` : ""}`
+          : "已解除后端急停，恢复受控工具执行",
+        nextActive ? "warn" : "info",
+      );
+    } catch (err) {
+      wb.pushToast(err instanceof Error ? err.message : "切换急停状态失败", "error");
+    }
+  };
+
+  const handleApplyDiffHunk = async (relativePath: string, patch: string, action: "stage" | "revert") => {
+    try {
+      const res = await client.rpc<{ ok: boolean; error?: string }>("workspace.applyHunk", {
+        relativePath,
+        patch,
+        action,
+        sessionId: wb.activeSessionId || undefined,
+      });
+      if (!res?.ok) {
+        wb.pushToast(res?.error || "应用 Hunk 失败", "error");
+      } else {
+        wb.pushToast(action === "revert" ? `已回滚 ${relativePath} 片段` : `已暂存 ${relativePath} 片段`, "info");
+      }
+      await wb.refreshGitDiff();
+    } catch (err) {
+      wb.pushToast(err instanceof Error ? err.message : "应用 Hunk 失败", "error");
+    }
+  };
   const prefs = useWorkbenchPreferences();
   const [draggingPane, setDraggingPane] = useState<"left" | "right" | null>(null);
   const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(
@@ -41,7 +112,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
   const showNarrowInspectorDrawer =
     isNarrowViewport &&
     wb.inspectorOpen &&
-    (wb.inspectorTab === "document" || wb.inspectorTab === "browser");
+    wb.activeView === "chat";
 
   useEffect(() => {
     if (!showNarrowInspectorDrawer) return;
@@ -83,7 +154,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
   if (wb.loading && !wb.activeSession) {
     return (
       <div className="desktop-shell" style={{ alignItems: "center", justifyContent: "center", gap: 10 }}>
-        <span className="brand-dot" style={{ width: 28, height: 28, fontSize: 15 }}>Q</span>
+        <span className="brand-dot" style={{ width: 28, height: 28, fontSize: 15 }}>轻</span>
         <div style={{ color: "var(--text-secondary)", fontSize: 13.5 }}>
           正在连接本地 Qling Agent 内核…
         </div>
@@ -134,6 +205,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
         onToggleTheme={() => wb.setTheme(wb.resolvedTheme === "dark" ? "light" : "dark")}
         onOpenPalette={() => wb.setPaletteOpen(true)}
         onNewWindow={() => void client.newWindow()}
+        locale={prefs.locale}
       />
 
       {wb.bootError || wb.loading ? (
@@ -169,10 +241,21 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               onNewSessionInWorkspace={(dir) => void wb.createSession(dir)}
               worktrees={wt.worktrees}
               onCreateWorktree={async (name) => {
-                await wt.createWorktree(name);
+                try {
+                  const created = await wt.createWorktree(name);
+                  wb.pushToast(`已创建仓外 Worktree：${created.name}`, "info");
+                  if (created?.path) void wb.createSession(created.path);
+                } catch (err) {
+                  wb.pushToast(err instanceof Error ? err.message : "创建 Worktree 失败", "error");
+                }
               }}
               onRemoveWorktree={async (wtPath) => {
-                await wt.removeWorktree(wtPath);
+                try {
+                  await wt.removeWorktree(wtPath);
+                  wb.pushToast("已移除 Worktree", "info");
+                } catch (err) {
+                  wb.pushToast(err instanceof Error ? err.message : "移除 Worktree 失败", "error");
+                }
               }}
               locale={prefs.locale}
               onChangeLocale={prefs.setLocale}
@@ -194,7 +277,9 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
             draft={wb.composerDraft}
             onDraftChange={wb.setComposerDraft}
             onSend={wb.sendMessage}
+            onPause={wb.pauseRun}
             onCancel={wb.cancelRun}
+            locale={prefs.locale}
             onRegenerate={wb.regenerateLast}
             onRewind={wb.rewindSession}
             onCompact={wb.compactSession}
@@ -220,16 +305,6 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
           />
         ) : null}
 
-        {wb.activeView === "computerUse" ? (
-          <ComputerUseWorkspace
-            client={client}
-            activeSessionId={wb.activeSessionId}
-            liveState={wb.computerUseState}
-            onStateUpdated={wb.setComputerUseState}
-            onToast={wb.pushToast}
-          />
-        ) : null}
-
         {wb.activeView === "files" ? (
           <FilesWorkspace
             client={client}
@@ -242,43 +317,52 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
           />
         ) : null}
 
-        {wb.activeView === "approvals" ? (
-          <div className="approvals-shell">
-            <GovernancePanel
-              posture={{
-                killSwitchActive: false,
-                sandboxKind: "soft-path",
-                a2aProtocolVersion: "1.0.0",
-              }}
-              cards={wb.pendingApprovals.map((item) => ({
-                surfaceId: `approval-${item.requestId}`,
-                title: `审批请求：${item.toolName}`,
-                severity: "warning" as const,
-                summary: item.reason ?? "等待人工确认",
-                requestId: item.requestId,
-              }))}
-              onToggleKillSwitch={async (nextActive) => {
-                wb.pushToast(nextActive ? "已在控制面请求激活急停" : "已请求解除急停", nextActive ? "warn" : "info");
-              }}
-              onResolveSurfaceAction={wb.resolveApproval}
-            />
-            <ApprovalsView
-              client={client}
-              pendingApprovals={wb.pendingApprovals}
-              permissionMode={activeSession.permissionMode}
-              onResolveApproval={wb.resolveApproval}
-              onChangePermissionMode={wb.setPermissionMode}
-            />
-          </div>
-        ) : null}
-
-        {wb.activeView === "settings" ? (
+        {wb.activeView === "settings" || wb.activeView === "approvals" || wb.activeView === "computerUse" ? (
           <SettingsCenter
             client={client}
             settings={wb.settings}
             theme={wb.theme}
             fontScale={wb.fontScale}
             density={wb.density}
+            initialSection={
+              wb.activeView === "approvals"
+                ? "approvals"
+                : wb.activeView === "computerUse"
+                  ? "computerUse"
+                  : undefined
+            }
+            approvalsSlot={
+              <div className="approvals-shell">
+                <GovernancePanel
+                  posture={governancePosture}
+                  cards={wb.pendingApprovals.map((item) => ({
+                    surfaceId: `approval-${item.requestId}`,
+                    title: `审批请求：${item.toolName}`,
+                    severity: "warning" as const,
+                    summary: item.reason ?? "等待人工确认",
+                    requestId: item.requestId,
+                  }))}
+                  onToggleKillSwitch={handleToggleKillSwitch}
+                  onResolveSurfaceAction={wb.resolveApproval}
+                />
+                <ApprovalsView
+                  client={client}
+                  pendingApprovals={wb.pendingApprovals}
+                  permissionMode={activeSession.permissionMode}
+                  onResolveApproval={wb.resolveApproval}
+                  onChangePermissionMode={wb.setPermissionMode}
+                />
+              </div>
+            }
+            computerUseSlot={
+              <ComputerUseWorkspace
+                client={client}
+                activeSessionId={wb.activeSessionId}
+                liveState={wb.computerUseState}
+                onStateUpdated={wb.setComputerUseState}
+                onToast={wb.pushToast}
+              />
+            }
             onSettingsUpdated={wb.setSettings}
             onChangeTheme={wb.setTheme}
             onChangeFontScale={wb.setFontScale}
@@ -307,15 +391,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               gitDiff={wb.gitDiff}
               onResolveApproval={wb.resolveApproval}
               onRefreshGitDiff={wb.refreshGitDiff}
-              onApplyDiffHunk={async (relativePath, patch, action) => {
-                const res = await client.rpc<{ ok: boolean; error?: string }>("workspace.applyHunk", {
-                  relativePath,
-                  patch,
-                  action,
-                });
-                if (!res?.ok) wb.pushToast(res?.error || "应用 Hunk 失败", "error");
-                await wb.refreshGitDiff();
-              }}
+              onApplyDiffHunk={handleApplyDiffHunk}
               onOpenFile={wb.openFileInWorkspace}
               onCompact={wb.compactSession}
               onClose={wb.toggleInspector}
@@ -335,6 +411,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               onSendBrowserToChat={wb.appendToComposerDraft}
               onOpenExternalUrl={(url) => void client.openExternal(url)}
               onToast={wb.pushToast}
+              locale={prefs.locale}
             />
           </>
         ) : null}
@@ -357,15 +434,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               gitDiff={wb.gitDiff}
               onResolveApproval={wb.resolveApproval}
               onRefreshGitDiff={wb.refreshGitDiff}
-              onApplyDiffHunk={async (relativePath, patch, action) => {
-                const res = await client.rpc<{ ok: boolean; error?: string }>("workspace.applyHunk", {
-                  relativePath,
-                  patch,
-                  action,
-                });
-                if (!res?.ok) wb.pushToast(res?.error || "应用 Hunk 失败", "error");
-                await wb.refreshGitDiff();
-              }}
+              onApplyDiffHunk={handleApplyDiffHunk}
               onOpenFile={wb.openFileInWorkspace}
               onCompact={wb.compactSession}
               onClose={wb.toggleInspector}
@@ -380,6 +449,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               onSendBrowserToChat={wb.appendToComposerDraft}
               onOpenExternalUrl={(url) => void client.openExternal(url)}
               onToast={wb.pushToast}
+              locale={prefs.locale}
             />
           </div>
         </>
@@ -414,7 +484,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
         <div className="statusbar-left">
           <span className={`statusbar-conn ${wb.bootError ? "err" : "ok"}`}>
             <span className="status-dot" />
-            <span>{wb.bootError ? "宿主已断开" : "就绪"}</span>
+            <span>{wb.bootError ? t(prefs.locale, "statusDisconnected") : t(prefs.locale, "statusReady")}</span>
           </span>
           <span className="statusbar-sep">·</span>
           <span>{activeSession.mode === "plan" ? "Plan 只读规划" : activeSession.mode === "turbo" ? "Turbo 全部放行" : activeSession.mode === "auto" ? "Auto 自动" : "Agent 模式"}</span>
@@ -449,7 +519,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
         </div>
         <div className="statusbar-right">
           <button type="button" className="statusbar-link" onClick={() => wb.setPaletteOpen(true)}>
-            Ctrl+K
+            {isMac ? "⌘K" : "Ctrl+K"}
           </button>
           <span className="statusbar-sep">·</span>
           <span>v{wb.version}</span>
@@ -471,6 +541,11 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
         onToggleDensity={() => wb.setDensity(wb.density === "compact" ? "comfortable" : "compact")}
         onNewWindow={() => void client.newWindow()}
         onOpenBrowser={() => wb.openBrowserInSidebar()}
+        currentMode={activeSession.mode}
+        onChangeMode={(mode) => void wb.setAgentMode(mode)}
+        onCompact={() => void wb.compactSession()}
+        killSwitchActive={governancePosture.killSwitchActive}
+        onToggleKillSwitch={(next) => void handleToggleKillSwitch(next)}
       />
 
       <OnboardingWizard

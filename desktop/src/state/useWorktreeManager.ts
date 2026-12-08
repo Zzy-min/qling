@@ -1,8 +1,8 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import type { DesktopWorktreeItem } from "@protocol";
 import type { DesktopBridgeClient } from "../lib/desktop-client";
 
-export function useWorktreeManager(client: DesktopBridgeClient) {
+export function useWorktreeManager(client: DesktopBridgeClient, workspaceDir?: string) {
   const [worktrees, setWorktrees] = useState<DesktopWorktreeItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -41,6 +41,10 @@ export function useWorktreeManager(client: DesktopBridgeClient) {
     },
     [client, refreshWorktrees],
   );
+
+  useEffect(() => {
+    void refreshWorktrees();
+  }, [refreshWorktrees, workspaceDir]);
 
   return {
     worktrees,

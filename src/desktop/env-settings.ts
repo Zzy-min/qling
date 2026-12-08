@@ -26,10 +26,21 @@ export function maskSecret(raw: string | undefined): string | null {
   return `${value.slice(0, 4)}••••${value.slice(-4)}`;
 }
 
-export function buildProviderPresetsSummary(): DesktopProviderPresetSummary[] {
-  return listProviderPresets().map((preset) => {
+export function buildProviderPresetsSummary(activeContext?: {
+  provider?: string;
+  hasActiveKey?: boolean;
+}): DesktopProviderPresetSummary[] {
+  const summaries = listProviderPresets().map((preset) => {
     const known = knownModelsForProvider(preset.provider);
     const models = Array.from(new Set([preset.model, ...known]));
+    const envKeyName = providerApiKeyEnv(preset.provider);
+    const envHasKey = Boolean(envKeyName && isUsableApiKey(process.env[envKeyName]));
+    const isActiveConfigured = Boolean(
+      activeContext?.provider &&
+        activeContext.provider === preset.provider &&
+        activeContext.hasActiveKey
+    );
+    const available = !preset.requiresApiKey || envHasKey || isActiveConfigured;
     return {
       id: preset.id,
       displayName: preset.displayName,
@@ -40,7 +51,16 @@ export function buildProviderPresetsSummary(): DesktopProviderPresetSummary[] {
       contextWindow: preset.contextWindow,
       models,
       tags: preset.tags,
+      available,
     };
+  });
+  return summaries.sort((a, b) => {
+    const aActive = a.provider === activeContext?.provider ? 1 : 0;
+    const bActive = b.provider === activeContext?.provider ? 1 : 0;
+    if (aActive !== bActive) return bActive - aActive;
+    const aAvail = a.available ? 1 : 0;
+    const bAvail = b.available ? 1 : 0;
+    return bAvail - aAvail;
   });
 }
 
@@ -66,7 +86,7 @@ export function buildSanitizedSettingsSnapshot(input: {
     requiresApiKey,
     contextWindow: win?.contextWindow ?? getProviderPreset(input.provider)?.contextWindow ?? null,
     permissionMode: input.permissionMode,
-    presets: buildProviderPresetsSummary(),
+    presets: buildProviderPresetsSummary({ provider: input.provider, hasActiveKey: usableKey || !requiresApiKey }),
     storagePaths: {
       workspaceDir: input.workspaceDir,
       stateDir: input.stateDir,

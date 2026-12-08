@@ -8,6 +8,7 @@ import type {
   DesktopSessionDetail,
 } from "@protocol";
 import { basenameOf, formatDuration, statusMeta } from "../lib/format";
+import { t, type DesktopLocale } from "../lib/i18n";
 import { MarkdownRenderer } from "../lib/markdown";
 import { ApprovalCard } from "./ApprovalCard";
 import { Composer } from "./Composer";
@@ -20,7 +21,9 @@ interface ChatWorkbenchProps {
   draft: string;
   onDraftChange: React.Dispatch<React.SetStateAction<string>>;
   onSend: (text: string, attachments?: DesktopAttachment[]) => Promise<boolean>;
+  onPause?: () => Promise<void>;
   onCancel: () => Promise<void>;
+  locale?: DesktopLocale;
   onRegenerate: () => Promise<void>;
   onRewind: (turns?: number) => Promise<void>;
   onCompact: () => Promise<void>;
@@ -315,7 +318,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   draft,
   onDraftChange,
   onSend,
+  onPause,
   onCancel,
+  locale = "zh",
   onRegenerate,
   onRewind,
   onCompact,
@@ -345,6 +350,11 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   useEffect(() => {
     setVisibleLimit(WINDOW_BATCH);
     setShowScrollBottom(false);
+    const raf = requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (el) el.scrollTop = el.scrollHeight;
+    });
+    return () => cancelAnimationFrame(raf);
   }, [session.sessionId]);
 
   const handleScroll = useCallback(() => {
@@ -387,7 +397,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       {session.mode === "plan" ? (
         <div className="plan-mode-banner" data-testid="plan-mode-banner">
           <span>
-            🛡 <strong>Plan 只读规划模式已激活</strong> — 工具 Schema 保持静态冻结以保护 KV-Cache，所有写入/危险 Shell 命令将在执行前硬拦截。
+            🛡 <strong>{t(locale, "planBannerPrefix")}</strong> — {t(locale, "planBannerDesc")}
           </span>
           <button
             type="button"
@@ -395,7 +405,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
             data-testid="exit-plan-mode-btn"
             onClick={() => void onChangeMode("agent")}
           >
-            切回 Agent 执行
+            {t(locale, "exitPlanMode")}
           </button>
         </div>
       ) : null}
@@ -403,7 +413,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
       <div className="chat-scroll" ref={scrollRef} onScroll={handleScroll}>
         {session.messages.length === 0 ? (
           <div className="welcome-stage">
-            <h1 className="welcome-heading">今天想推进什么任务？</h1>
+            <h1 className="welcome-heading">{t(locale, "welcomeHeading")}</h1>
             <p className="welcome-sub">
               直接下达编码、分析、文件整理或自动化指令。Qling 会实时展示每一步工具执行，并在高风险操作前请求你的明确授权。
             </p>
@@ -549,7 +559,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         costUsd={session.costUsd}
         cacheHitRate={session.cacheHitRate}
         onSend={onSend}
+        onPause={onPause}
         onCancel={onCancel}
+        locale={locale}
         onPickFiles={onPickFiles}
         onDropFiles={onDropFiles}
         onChangeMode={onChangeMode}

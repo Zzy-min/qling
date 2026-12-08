@@ -909,8 +909,11 @@ async function runSmokeCheck(win) {
   if (SMOKE_VIEW === "approvals") {
     await win.webContents.executeJavaScript(`
       (() => {
-        document.querySelector('[data-testid="nav-more-toggle"]')?.click();
-        setTimeout(() => document.querySelector('[data-testid="nav-approvals"]')?.click(), 30);
+        document.querySelector('[data-testid="nav-settings"]')?.click();
+        setTimeout(() => {
+          const btn = Array.from(document.querySelectorAll('.settings-nav button')).find((el) => el.textContent?.includes('授权'));
+          btn?.click();
+        }, 50);
       })()
     `);
     await new Promise((r) => setTimeout(r, 250));

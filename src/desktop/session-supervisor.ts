@@ -14,6 +14,7 @@ import { AgentLoop, type LlmSessionPatch } from "../agent-loop.js";
 import { applyConfigToProcessEnv, loadQlingConfig, type QlingConfig } from "../config.js";
 import { loadHostEnvFiles } from "./host-env.js";
 import { buildDoctorReport } from "../doctor.js";
+import { KillSwitchController } from "../guard/kill-switch.js";
 import type { ExecutionEvent, RecoveryState, RunOutcome } from "../execution/types.js";
 import { listMcpPresets } from "../mcp/presets.js";
 import {
@@ -207,6 +208,7 @@ export class DesktopSessionSupervisor {
   private readonly missionManager: MissionManager;
   private readonly approvalBroker: DesktopApprovalBroker;
   private readonly computerUseService: DesktopComputerUseService;
+  private readonly killSwitch: KillSwitchController;
   private activeSessionId: string | null = null;
   private loadedConfig: QlingConfig | null = null;
   private lastAgentMode: DesktopAgentMode | null = null;
@@ -234,6 +236,7 @@ export class DesktopSessionSupervisor {
     this.customAgentFactory = options.agentFactory;
     this.sessionRegistry = new SessionRegistry({ stateDir: this.stateDir });
     this.missionManager = new MissionManager(this.stateDir);
+    this.killSwitch = new KillSwitchController({ stateDir: this.stateDir });
     this.approvalBroker = new DesktopApprovalBroker(
       this.stateDir,
       (item) => {
@@ -1339,14 +1342,74 @@ export class DesktopSessionSupervisor {
       }
 
       case "workspace.gitDiff": {
-        return getWorkspaceGitDiff(this.workspaceDir);
+        const sessionId = typeof params.sessionId === "string" ? params.sessionId : this.activeSessionId;
+        const managed = sessionId ? this.managedSessions.get(sessionId) : undefined;
+        const targetDir =
+          (typeof params.workspaceDir === "string" && params.workspaceDir.trim()
+            ? path.resolve(params.workspaceDir)
+            : undefined) ??
+          managed?.agent.getWorkspaceDir() ??
+          this.workspaceDir;
+        return getWorkspaceGitDiff(targetDir);
       }
 
       case "workspace.applyHunk": {
         const relativePath = String(params.relativePath ?? "");
         const patch = String(params.patch ?? "");
         const action = params.action === "revert" ? "revert" : "stage";
-        return applyWorkspaceGitHunk(this.workspaceDir, { relativePath, patch, action });
+        const sessionId = typeof params.sessionId === "string" ? params.sessionId : this.activeSessionId;
+        const managed = sessionId ? this.managedSessions.get(sessionId) : undefined;
+        const targetDir =
+          (typeof params.workspaceDir === "string" && params.workspaceDir.trim()
+            ? path.resolve(params.workspaceDir)
+            : undefined) ??
+          managed?.agent.getWorkspaceDir() ??
+          this.workspaceDir;
+        return applyWorkspaceGitHunk(targetDir, { relativePath, patch, action });
+      }
+
+      case "governance.status": {
+        const ks = this.killSwitch.getState();
+        const sandboxKind = process.env.QLING_SANDBOX_MODE?.trim() || "soft-path";
+        return {
+          killSwitchActive: ks.active,
+          reason: ks.reason,
+          triggeredAt: ks.triggeredAt,
+          triggeredBy: ks.triggeredBy,
+          sandboxKind,
+          a2aProtocolVersion: "1.0.0",
+        };
+      }
+
+      case "governance.setKillSwitch": {
+        const active = Boolean(params.active);
+        const reason = typeof params.reason === "string" && params.reason.trim()
+          ? params.reason.trim()
+          : "Desktop operator triggered emergency kill switch";
+        const nextState = active
+          ? await this.killSwitch.engage(reason, "desktop-ui")
+          : await this.killSwitch.reset();
+        let canceledRuns = 0;
+        if (active) {
+          for (const [sid, managed] of this.managedSessions.entries()) {
+            this.approvalBroker.denyAllForSession(sid);
+            if (managed.activeRunId && managed.agent.cancelActiveRun()) {
+              managed.runStatus = "canceled";
+              canceledRuns += 1;
+            }
+          }
+          this.scheduleSessionListBroadcast();
+        }
+        const sandboxKind = process.env.QLING_SANDBOX_MODE?.trim() || "soft-path";
+        return {
+          killSwitchActive: nextState.active,
+          reason: nextState.reason,
+          triggeredAt: nextState.triggeredAt,
+          triggeredBy: nextState.triggeredBy,
+          sandboxKind,
+          a2aProtocolVersion: "1.0.0",
+          canceledRuns,
+        };
       }
 
       case "worktree.list": {

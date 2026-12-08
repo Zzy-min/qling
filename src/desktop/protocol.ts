@@ -273,6 +273,8 @@ export interface DesktopProviderPresetSummary {
   contextWindow?: number;
   models: string[];
   tags?: string[];
+  /** True when the provider requires no API key or has a usable credential configured in env */
+  available?: boolean;
 }
 
 export interface DesktopSettingsSnapshot {

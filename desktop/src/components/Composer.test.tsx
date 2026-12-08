@@ -123,3 +123,57 @@ it("applies mode-plan and mode-turbo classes on composer-box", () => {
   expect(container.querySelector(".composer-box.mode-turbo")).toBeTruthy();
   expect(screen.getByTestId("mode-btn-turbo").className).toContain("active");
 });
+
+it("groups ready vs unconfigured models and invokes onPause when running", () => {
+  const onPause = vi.fn(async () => {});
+  const { container } = render(
+    <Composer
+      draft=""
+      onDraftChange={() => {}}
+      isRunning
+      model="deepseek-chat"
+      provider="deepseek"
+      mode="agent"
+      presets={[
+        {
+          id: "unconfigured",
+          displayName: "OpenAI",
+          provider: "openai",
+          endpoint: "https://api.openai.com/v1",
+          model: "gpt-4.1",
+          requiresApiKey: true,
+          models: ["gpt-4.1"],
+          available: false,
+        },
+        {
+          id: "ready",
+          displayName: "DeepSeek",
+          provider: "deepseek",
+          endpoint: "https://api.deepseek.com",
+          model: "deepseek-chat",
+          requiresApiKey: true,
+          models: ["deepseek-chat"],
+          available: true,
+        },
+      ]}
+      sessionTokens={0}
+      contextWindow={null}
+      onSend={async () => true}
+      onPause={onPause}
+      onCancel={async () => {}}
+      onPickFiles={async () => []}
+      onChangeMode={async () => {}}
+      onChangeModel={async () => {}}
+      onCompact={async () => {}}
+    />
+  );
+
+  const groups = Array.from(container.querySelectorAll("#model-select optgroup, [data-testid='model-select'] optgroup"));
+  expect(groups).toHaveLength(2);
+  expect(groups[0]?.getAttribute("label")).toContain("可用模型");
+  expect(groups[0]?.textContent).toContain("● DeepSeek");
+  expect(groups[1]?.getAttribute("label")).toContain("未配置");
+
+  fireEvent.click(screen.getByTestId("chat-pause-btn"));
+  expect(onPause).toHaveBeenCalledTimes(1);
+});

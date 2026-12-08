@@ -15,6 +15,7 @@ import {
   statusMeta,
 } from "../lib/format";
 import type { DesktopBridgeClient } from "../lib/desktop-client";
+import { t, type DesktopLocale } from "../lib/i18n";
 import type { InspectorTab } from "../state/useDesktopWorkbench";
 import { ApprovalCard } from "./ApprovalCard";
 import { BrowserPane, type BrowserPendingNavigation } from "./BrowserPane";
@@ -61,6 +62,7 @@ interface InspectorPaneProps {
   onSendBrowserToChat?: (markdownSnippet: string) => void;
   onOpenExternalUrl?: (url: string) => void;
   onToast?: (text: string, level?: "info" | "warn" | "error") => void;
+  locale?: DesktopLocale;
 }
 
 const SECRET_PATTERN = /\b(sk-[A-Za-z0-9_-]{8,}|Bearer\s+[A-Za-z0-9._-]{8,}|ghp_[A-Za-z0-9]{10,}|xai-[A-Za-z0-9_-]{8,})\b/g;
@@ -132,6 +134,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   onSendBrowserToChat,
   onOpenExternalUrl,
   onToast,
+  locale = "zh",
 }) => {
   const [timelineFilter, setTimelineFilter] = useState<"all" | "tool" | "error">("all");
   const [inspectorLevel, setInspectorLevel] = useState<"l1" | "l2" | "l3">("l2");
@@ -210,7 +213,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
     session.contextWindow && session.contextWindow > 0
       ? Math.min(100, Math.round((session.sessionTokens / session.contextWindow) * 100))
       : null;
-  const isWide = width >= 480;
+  const isWide = width >= 540;
 
   return (
     <aside
@@ -230,7 +233,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
             data-testid="inspector-tab-changes"
             onClick={() => onSelectTab("changes")}
           >
-            <span>变更</span>
+            <span>{t(locale, "tabChanges")}</span>
             {diffFiles.length > 0 ? <span className="codex-tab-count">{diffFiles.length}</span> : null}
           </button>
 
@@ -242,7 +245,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
             data-testid="inspector-tab-document"
             onClick={() => onSelectTab("document")}
           >
-            <span>文档</span>
+            <span>{t(locale, "tabDocument")}</span>
             {activeDocumentPath ? <span className="codex-tab-dot" aria-hidden="true" /> : null}
           </button>
 
@@ -254,7 +257,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
             data-testid="inspector-tab-browser"
             onClick={() => onSelectTab("browser")}
           >
-            <span>网页</span>
+            <span>{t(locale, "tabBrowser")}</span>
           </button>
 
           <button
@@ -265,7 +268,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
             data-testid="inspector-tab-timeline"
             onClick={() => onSelectTab("timeline")}
           >
-            <span>时间线</span>
+            <span>{t(locale, "tabTimeline")}</span>
             {session.timeline.length > 0 ? (
               <span className="codex-tab-count">{session.timeline.length}</span>
             ) : null}
@@ -279,7 +282,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
             data-testid="inspector-tab-approvals"
             onClick={() => onSelectTab("approvals")}
           >
-            <span>授权</span>
+            <span>{t(locale, "tabApprovals")}</span>
             {allPendingApprovals.length > 0 ? (
               <span className="codex-tab-count warn">{allPendingApprovals.length}</span>
             ) : null}
@@ -293,7 +296,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
             data-testid="inspector-tab-context"
             onClick={() => onSelectTab("context")}
           >
-            <span>上下文</span>
+            <span>{t(locale, "tabContext")}</span>
           </button>
         </div>
 
@@ -306,7 +309,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                 title={isWide ? "还原侧边栏宽度" : "加宽侧边栏"}
                 aria-label={isWide ? "还原右侧栏宽度" : "加宽右侧栏"}
                 data-testid="inspector-expand-width"
-                onClick={() => onResizeWidth(isWide ? 368 : 560)}
+                onClick={() => onResizeWidth(isWide ? 380 : Math.max(760, Math.floor((typeof window !== "undefined" ? window.innerWidth : 1280) * 0.65)))}
               >
                 <IconMaximize size={13} />
               </button>

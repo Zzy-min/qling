@@ -163,15 +163,14 @@ describe("Codex-style Sidebar", () => {
     expect(screen.queryByTestId("pinned-threads-section")).toBeNull();
   });
 
-  it("provides on-demand inline search, status filter pills, browser shortcut nav, and footer settings", () => {
-    const onToggleBrowser = vi.fn();
+  it("provides on-demand inline search, status filter pills, locale switching, and footer settings", () => {
     const onSelectView = vi.fn();
     const sessions: DesktopSessionListItem[] = [
       makeSessionItem({ sessionId: "sess-a", title: "修复登录鉴权", runStatus: "running" }),
       makeSessionItem({ sessionId: "sess-b", title: "重构侧边栏样式", runStatus: "idle" }),
     ];
 
-    render(
+    const { rerender } = render(
       <Sidebar
         width={256}
         activeView="chat"
@@ -181,13 +180,11 @@ describe("Codex-style Sidebar", () => {
         activeMissionsCount={0}
         changedFilesCount={0}
         workspaceDir={"D:\\Projects\\Alpha"}
-        browserActive={false}
         onSelectView={onSelectView}
         onNewSession={vi.fn()}
         onSelectSession={vi.fn()}
         onForkSession={vi.fn()}
         onDeleteSession={vi.fn()}
-        onToggleBrowser={onToggleBrowser}
       />
     );
 
@@ -210,11 +207,30 @@ describe("Codex-style Sidebar", () => {
     expect(screen.getByTestId("session-item-sess-a")).toBeTruthy();
     expect(screen.queryByTestId("session-item-sess-b")).toBeNull();
 
-    // Optional browser nav and footer settings work
-    fireEvent.click(screen.getByTestId("nav-browser"));
-    expect(onToggleBrowser).toHaveBeenCalledTimes(1);
+    // Footer settings & English locale
     fireEvent.click(screen.getByTestId("nav-settings"));
     expect(onSelectView).toHaveBeenCalledWith("settings");
+
+    rerender(
+      <Sidebar
+        width={256}
+        activeView="chat"
+        sessions={sessions}
+        activeSessionId="sess-a"
+        pendingApprovalCount={0}
+        activeMissionsCount={0}
+        changedFilesCount={0}
+        workspaceDir={"D:\\Projects\\Alpha"}
+        locale="en"
+        onSelectView={onSelectView}
+        onNewSession={vi.fn()}
+        onSelectSession={vi.fn()}
+        onForkSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+      />
+    );
+    expect(screen.getByText("New thread")).toBeTruthy();
+    expect(screen.getByText("Settings")).toBeTruthy();
   });
 
   it("supports inline worktree naming form and submits custom branch name", () => {
@@ -230,7 +246,7 @@ describe("Codex-style Sidebar", () => {
         changedFilesCount={0}
         workspaceDir={"D:\\Projects\\Alpha"}
         worktrees={[
-          { name: "main", path: "D:\\Projects\\Alpha", branch: "main", isMain: true },
+          { name: "main", path: "D:\\Projects\\Alpha", branch: "main", head: "abc1234", isMain: true },
         ]}
         onCreateWorktree={onCreateWorktree}
         onSelectView={vi.fn()}

@@ -180,9 +180,9 @@ describe("Qling Frontend 11.0 verification", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("Qling 12.0: Sidebar progressive disclosure keeps primary nav calm while preserving 100% access to Computer Use and Approvals", () => {
+  it("Qling Studio v2: Sidebar streamlines primary nav while SettingsCenter mounts Approvals and Computer Use slots cleanly", () => {
     const onSelectView = vi.fn();
-    const { rerender } = render(
+    render(
       <Sidebar
         width={252}
         activeView="chat"
@@ -202,32 +202,34 @@ describe("Qling Frontend 11.0 verification", () => {
     expect(screen.getByTestId("nav-missions")).toBeTruthy();
     expect(screen.getByTestId("nav-files")).toBeTruthy();
     expect(screen.getByTestId("nav-settings")).toBeTruthy();
-    expect(screen.queryByTestId("nav-computer-use")).toBeNull();
+    expect(screen.queryByTestId("nav-more-toggle")).toBeNull();
 
-    // Manual progressive disclosure opens low-frequency tools with zero feature loss
-    fireEvent.click(screen.getByTestId("nav-more-toggle"));
-    fireEvent.click(screen.getByTestId("nav-computer-use"));
-    expect(onSelectView).toHaveBeenCalledWith("computerUse");
-
-    // Auto-opens when pendingApprovalCount > 0 even if manual toggle is closed
-    fireEvent.click(screen.getByTestId("nav-more-toggle"));
-    rerender(
-      <Sidebar
-        width={252}
-        activeView="chat"
-        sessions={[]}
-        activeSessionId=""
-        pendingApprovalCount={2}
-        activeMissionsCount={0}
-        changedFilesCount={0}
-        onSelectView={onSelectView}
-        onNewSession={vi.fn()}
-        onSelectSession={vi.fn()}
-        onForkSession={vi.fn()}
-        onDeleteSession={vi.fn()}
+    cleanup();
+    const mockClient = { rpc: vi.fn(async () => ({})) } as unknown as DesktopBridgeClient;
+    const { container } = render(
+      <SettingsCenter
+        client={mockClient}
+        settings={null}
+        theme="light"
+        fontScale="md"
+        density="comfortable"
+        initialSection="approvals"
+        approvalsSlot={<div data-testid="slot-approvals">Approvals Slot</div>}
+        computerUseSlot={<div data-testid="slot-cua">CUA Slot</div>}
+        onSettingsUpdated={vi.fn()}
+        onChangeTheme={vi.fn()}
+        onChangeFontScale={vi.fn()}
+        onChangeDensity={vi.fn()}
+        onChangePermissionMode={vi.fn(async () => {})}
+        onCompactContext={vi.fn(async () => {})}
+        onToast={vi.fn()}
       />
     );
-    expect(screen.getByTestId("nav-approvals")).toBeTruthy();
+    expect(screen.getByTestId("slot-approvals")).toBeTruthy();
+    expect(container.querySelector(".settings-panel-slot")).toBeTruthy();
+    fireEvent.click(screen.getByText("桌面控制 (CUA)"));
+    expect(screen.getByTestId("slot-cua")).toBeTruthy();
+    expect(container.querySelector(".settings-panel-wide")).toBeTruthy();
   });
 
   it("Qling Studio: ApprovalCard collapses raw JSON by default and ChatWorkbench renders Plan banner", () => {
@@ -238,6 +240,7 @@ describe("Qling Frontend 11.0 verification", () => {
       runId: "run-1",
       toolName: "bash",
       arguments: { command: "git status --short" },
+      argSummary: "git status --short",
       reason: "检查工作区变更",
       riskLevel: "medium",
       timestamp: Date.now(),

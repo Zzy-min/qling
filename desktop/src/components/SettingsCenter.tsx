@@ -8,11 +8,13 @@ import type {
 import type { DesktopBridgeClient } from "../lib/desktop-client";
 import type { DensityMode, FontScale, ThemeMode } from "../state/useDesktopWorkbench";
 
-type SettingsSection =
+export type SettingsSection =
   | "models"
   | "mcp"
   | "skills"
   | "permissions"
+  | "approvals"
+  | "computerUse"
   | "memory"
   | "appearance"
   | "diagnostics";
@@ -30,6 +32,9 @@ interface SettingsCenterProps {
   onChangePermissionMode: (mode: DesktopPermissionMode) => Promise<void>;
   onCompactContext: () => Promise<void>;
   onToast: (text: string, level?: "info" | "warn" | "error") => void;
+  initialSection?: SettingsSection;
+  approvalsSlot?: React.ReactNode;
+  computerUseSlot?: React.ReactNode;
 }
 
 export const SettingsCenter: React.FC<SettingsCenterProps> = ({
@@ -45,8 +50,15 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
   onChangePermissionMode,
   onCompactContext,
   onToast,
+  initialSection,
+  approvalsSlot,
+  computerUseSlot,
 }) => {
-  const [section, setSection] = useState<SettingsSection>("models");
+  const [section, setSection] = useState<SettingsSection>(initialSection ?? "models");
+
+  useEffect(() => {
+    if (initialSection) setSection(initialSection);
+  }, [initialSection]);
 
   // Provider form (API Key is strictly write-only; never populated from server!)
   const [provider, setProvider] = useState(settings?.provider ?? "deepseek");
@@ -172,6 +184,8 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
     { id: "mcp", label: "MCP 外部工具" },
     { id: "skills", label: "Skills 技能库" },
     { id: "permissions", label: "权限与安全策略" },
+    ...(approvalsSlot ? [{ id: "approvals" as const, label: "授权与急停治理" }] : []),
+    ...(computerUseSlot ? [{ id: "computerUse" as const, label: "桌面控制 (CUA)" }] : []),
     { id: "memory", label: "记忆与上下文" },
     { id: "appearance", label: "外观、字体与快捷键" },
     { id: "diagnostics", label: "日志、存储与诊断" },
@@ -203,7 +217,17 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
           ))}
         </div>
 
-        <div className="settings-panel">
+        <div
+          className={`settings-panel ${
+            section === "approvals"
+              ? "settings-panel-slot"
+              : section === "computerUse"
+                ? "settings-panel-wide"
+                : ""
+          }`}
+        >
+          {section === "approvals" && approvalsSlot ? approvalsSlot : null}
+          {section === "computerUse" && computerUseSlot ? computerUseSlot : null}
           {section === "models" ? (
             <>
               <div className="section-card">

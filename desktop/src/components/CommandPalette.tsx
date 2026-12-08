@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import type { DesktopSessionListItem } from "@protocol";
+import type { DesktopAgentMode, DesktopSessionListItem } from "@protocol";
 import type { ActiveNavView, DensityMode, ResolvedTheme, ThemeMode } from "../state/useDesktopWorkbench";
 
 interface CommandPaletteProps {
@@ -17,6 +17,11 @@ interface CommandPaletteProps {
   onToggleDensity: () => void;
   onNewWindow: () => void;
   onOpenBrowser?: () => void;
+  currentMode?: DesktopAgentMode;
+  onChangeMode?: (mode: DesktopAgentMode) => void;
+  onCompact?: () => void;
+  killSwitchActive?: boolean;
+  onToggleKillSwitch?: (nextActive: boolean) => void;
 }
 
 interface PaletteCommand {
@@ -41,6 +46,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onToggleDensity,
   onNewWindow,
   onOpenBrowser,
+  currentMode,
+  onChangeMode,
+  onCompact,
+  killSwitchActive,
+  onToggleKillSwitch,
 }) => {
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
@@ -76,8 +86,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: "theme",
         label:
           resolvedTheme === "dark"
-            ? `切换为浅色主题 (Alabaster) · 当前 ${theme}`
-            : `切换为深色主题 (Obsidian) · 当前 ${theme}`,
+            ? `切换为浅色主题 (宣纸 Porcelain) · 当前 ${theme}`
+            : `切换为深色主题 (墨玉 Inkstone) · 当前 ${theme}`,
         hint: "Theme",
         run: onToggleTheme,
       },
@@ -88,6 +98,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         run: onToggleDensity,
       },
       { id: "new-win", label: "新建独立桌面窗口", hint: "Ctrl+Shift+N", run: onNewWindow },
+      ...(onChangeMode
+        ? [
+            { id: "mode-plan", label: "切换模式：Plan（只读规划）", hint: currentMode === "plan" ? "当前" : "Mode", run: () => onChangeMode("plan") },
+            { id: "mode-agent", label: "切换模式：Agent（敏感询问）", hint: currentMode === "agent" ? "当前" : "Mode", run: () => onChangeMode("agent") },
+            { id: "mode-auto", label: "切换模式：Auto（自动批准）", hint: currentMode === "auto" ? "当前" : "Mode", run: () => onChangeMode("auto") },
+            { id: "mode-turbo", label: "切换模式：Turbo（全部放行）", hint: currentMode === "turbo" ? "当前" : "Mode", run: () => onChangeMode("turbo") },
+          ]
+        : []),
+      ...(onCompact ? [{ id: "compact-ctx", label: "立即压缩当前会话上下文 (/compact)", hint: "Context", run: onCompact }] : []),
+      ...(onToggleKillSwitch
+        ? [{ id: "kill-switch", label: killSwitchActive ? "解除安全急停 (Kill Switch)" : "触发紧急熔断急停 (Kill Switch)", hint: "Guard", run: () => onToggleKillSwitch(!killSwitchActive) }]
+        : []),
       ...sessions.slice(0, 15).map((s) => ({
         id: `sess-${s.sessionId}`,
         label: `切换会话：${s.title}`,
@@ -110,6 +132,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     onSelectView,
     onToggleDensity,
     onToggleTheme,
+    currentMode,
+    onChangeMode,
+    onCompact,
+    killSwitchActive,
+    onToggleKillSwitch,
     query,
     resolvedTheme,
     sessions,

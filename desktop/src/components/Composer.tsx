@@ -5,6 +5,7 @@ import type {
   DesktopProviderPresetSummary,
 } from "@protocol";
 import { formatTokens } from "../lib/format";
+import { t, type DesktopLocale } from "../lib/i18n";
 import { IconArrowUp, IconPaperclip, IconStop } from "./Icons";
 
 interface ComposerProps {
@@ -20,7 +21,9 @@ interface ComposerProps {
   costUsd?: number;
   cacheHitRate?: number;
   onSend: (text: string, attachments?: DesktopAttachment[]) => Promise<boolean>;
+  onPause?: () => Promise<void>;
   onCancel: () => Promise<void>;
+  locale?: DesktopLocale;
   onPickFiles: () => Promise<DesktopAttachment[]>;
   onDropFiles?: (files: File[]) => Promise<DesktopAttachment[]>;
   onChangeMode: (mode: DesktopAgentMode) => Promise<void>;
@@ -41,7 +44,9 @@ export const Composer: React.FC<ComposerProps> = ({
   costUsd,
   cacheHitRate,
   onSend,
+  onPause,
   onCancel,
+  locale = "zh",
   onPickFiles,
   onDropFiles,
   onChangeMode,
@@ -88,15 +93,19 @@ export const Composer: React.FC<ComposerProps> = ({
       : 0;
   const meterTone = pct >= 95 ? "err" : pct >= 85 ? "warn" : "normal";
 
-  const modelOptions = presets.flatMap((p) =>
+  const sortedPresets = [...presets].sort((a, b) => Number(Boolean(b.available)) - Number(Boolean(a.available)));
+  const modelOptions = sortedPresets.flatMap((p) =>
     p.models.slice(0, 4).map((m) => ({
       key: `${p.id}::${m}`,
-      label: `${p.displayName} · ${m}`,
+      label: `${p.available ? "● " : ""}${p.displayName} · ${m}`,
       provider: p.provider,
       endpoint: p.endpoint,
       model: m,
+      available: Boolean(p.available),
     }))
   );
+  const availableModelOptions = modelOptions.filter((o) => o.available);
+  const unconfiguredModelOptions = modelOptions.filter((o) => !o.available);
   const currentOptionValue =
     modelOptions.find((o) => o.provider === provider && o.model === model)?.key ?? "__current__";
 
@@ -150,7 +159,7 @@ export const Composer: React.FC<ComposerProps> = ({
           ref={textareaRef}
           className="composer-textarea"
           data-testid="chat-composer-input"
-          placeholder="向 Qling 描述任务、代码改动或排查目标… (Enter 发送，Shift+Enter 换行)"
+          placeholder={t(locale, "composerPlaceholder")}
           value={draft}
           onChange={(e) => onDraftChange(e.target.value)}
           onKeyDown={(e) => {
@@ -171,7 +180,7 @@ export const Composer: React.FC<ComposerProps> = ({
               onClick={() => void handleAttach()}
             >
               <IconPaperclip size={13} />
-              <span>附件</span>
+              <span>{t(locale, "attach")}</span>
             </button>
 
             <div
@@ -222,11 +231,24 @@ export const Composer: React.FC<ComposerProps> = ({
               {currentOptionValue === "__current__" ? (
                 <option value="__current__">{provider} · {model}</option>
               ) : null}
-              {modelOptions.map((opt) => (
-                <option key={opt.key} value={opt.key}>
-                  {opt.label}
-                </option>
-              ))}
+              {availableModelOptions.length > 0 ? (
+                <optgroup label={t(locale, "availableModelsGroup")}>
+                  {availableModelOptions.map((opt) => (
+                    <option key={opt.key} value={opt.key}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null}
+              {unconfiguredModelOptions.length > 0 ? (
+                <optgroup label={t(locale, "unconfiguredModelsGroup")}>
+                  {unconfiguredModelOptions.map((opt) => (
+                    <option key={opt.key} value={opt.key}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </optgroup>
+              ) : null}
             </select>
           </div>
 
@@ -260,15 +282,27 @@ export const Composer: React.FC<ComposerProps> = ({
             </button>
 
             {isRunning ? (
-              <button
-                type="button"
-                className="btn-stop"
-                data-testid="chat-stop-btn"
-                onClick={() => void onCancel()}
-              >
-                <IconStop size={12} />
-                <span>中止</span>
-              </button>
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                {onPause ? (
+                  <button
+                    type="button"
+                    className="composer-pill-btn"
+                    data-testid="chat-pause-btn"
+                    onClick={() => void onPause()}
+                  >
+                    <span>{t(locale, "pause")}</span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn-stop"
+                  data-testid="chat-stop-btn"
+                  onClick={() => void onCancel()}
+                >
+                  <IconStop size={12} />
+                  <span>{t(locale, "stop")}</span>
+                </button>
+              </div>
             ) : (
               <button
                 type="button"

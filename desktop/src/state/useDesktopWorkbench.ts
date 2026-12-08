@@ -92,10 +92,12 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
 
   const [activeView, setActiveView] = useState<ActiveNavView>("chat");
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("timeline");
-  const [activeDocumentPath, setActiveDocumentPath] = useState<string | null>(null);
-  const [recentDocuments, setRecentDocuments] = useState<RecentDocumentItem[]>(() =>
-    readStored<RecentDocumentItem[]>("qling.recentDocuments", [])
+  const [activeDocBySession, setActiveDocBySession] = useState<Record<string, string | null>>({});
+  const [recentDocsBySession, setRecentDocsBySession] = useState<Record<string, RecentDocumentItem[]>>(() =>
+    readStored<Record<string, RecentDocumentItem[]>>("qling.recentDocsBySession", {})
   );
+  const activeDocumentPath = activeSessionId ? (activeDocBySession[activeSessionId] ?? null) : null;
+  const recentDocuments = activeSessionId ? (recentDocsBySession[activeSessionId] ?? []) : [];
   const [autoOpenDocuments, setAutoOpenDocumentsState] = useState<boolean>(() =>
     readStored<boolean>("qling.autoOpenDocuments", true)
   );
@@ -207,7 +209,9 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
   }, []);
 
   const updateInspectorWidth = useCallback((w: number) => {
-    const clamped = Math.max(300, Math.min(760, Math.round(w)));
+    const viewportMax = typeof window !== "undefined" ? Math.floor(window.innerWidth * 0.75) : 960;
+    const maxW = Math.max(840, viewportMax);
+    const clamped = Math.max(300, Math.min(maxW, Math.round(w)));
     setInspectorWidth(clamped);
     writeStored("qling.inspectorWidth", clamped);
   }, []);
@@ -225,14 +229,17 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
       const normalized = docPath.trim();
       if (!normalized) return;
       const title = (opts?.title ?? "").trim() || basenameOf(normalized);
-      setActiveDocumentPath(normalized);
-      setRecentDocuments((prev) => {
-        const next: RecentDocumentItem[] = [
+      const sid = activeSessionRef.current || "__global__";
+      setActiveDocBySession((prev) => ({ ...prev, [sid]: normalized }));
+      setRecentDocsBySession((prev) => {
+        const cur = prev[sid] ?? [];
+        const nextList: RecentDocumentItem[] = [
           { path: normalized, title, openedAt: Date.now(), reason: opts?.reason ?? "user" },
-          ...prev.filter((item) => item.path !== normalized),
+          ...cur.filter((item) => item.path !== normalized),
         ].slice(0, 12);
-        writeStored("qling.recentDocuments", next);
-        return next;
+        const nextMap = { ...prev, [sid]: nextList };
+        writeStored("qling.recentDocsBySession", nextMap);
+        return nextMap;
       });
       setInspectorOpen(true);
       writeStored("qling.inspectorOpen", true);
@@ -242,7 +249,8 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
   );
 
   const closeDocumentInSidebar = useCallback(() => {
-    setActiveDocumentPath(null);
+    const sid = activeSessionRef.current || "__global__";
+    setActiveDocBySession((prev) => ({ ...prev, [sid]: null }));
     setInspectorTab((cur) => (cur === "document" ? "timeline" : cur));
   }, []);
 
@@ -278,9 +286,12 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
     [setComposerDraft]
   );
 
-  const refreshGitDiff = useCallback(async () => {
+  const refreshGitDiff = useCallback(async (targetSessionId?: string) => {
     try {
-      const diff = await client.rpc<DesktopGitDiffPayload>("workspace.gitDiff");
+      const sid = targetSessionId ?? (activeSessionRef.current || undefined);
+      const diff = await client.rpc<DesktopGitDiffPayload>("workspace.gitDiff", {
+        ...(sid ? { sessionId: sid } : {}),
+      });
       setGitDiff(diff);
       if (diff.branch !== undefined) setGitBranch(diff.branch);
     } catch {
@@ -343,13 +354,16 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
         } else {
           const normalized = rawEvent.path.trim();
           const title = (rawEvent.title ?? "").trim() || basenameOf(normalized);
-          setRecentDocuments((prev) => {
-            const next: RecentDocumentItem[] = [
+          const sid = activeSessionRef.current || "__global__";
+          setRecentDocsBySession((prev) => {
+            const cur = prev[sid] ?? [];
+            const nextList: RecentDocumentItem[] = [
               { path: normalized, title, openedAt: Date.now(), reason: rawEvent.reason ?? "generated" },
-              ...prev.filter((item) => item.path !== normalized),
+              ...cur.filter((item) => item.path !== normalized),
             ].slice(0, 12);
-            writeStored("qling.recentDocuments", next);
-            return next;
+            const nextMap = { ...prev, [sid]: nextList };
+            writeStored("qling.recentDocsBySession", nextMap);
+            return nextMap;
           });
         }
         return;
@@ -785,6 +799,7 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
       setActiveView("chat");
       if (sessionCache[sessionId]) {
         setActiveSessionId(sessionId);
+        void refreshGitDiff(sessionId);
         return;
       }
       try {
@@ -792,6 +807,7 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
         if (selection !== sessionSelection.current) return;
         setSessionCache((prev) => ({ ...prev, [loaded.sessionId]: loaded }));
         setActiveSessionId(loaded.sessionId);
+        void refreshGitDiff(loaded.sessionId);
       } catch (err) {
         if (selection === sessionSelection.current) {
           pushToast(err instanceof Error ? err.message : String(err), "error");
@@ -853,6 +869,17 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
     },
     [bootError, client, loading, pushToast]
   );
+
+  const pauseRun = useCallback(async () => {
+    const sid = activeSessionRef.current;
+    if (!sid) return;
+    try {
+      await client.rpc("chat.pause", { sessionId: sid });
+      pushToast("已暂停当前运行", "info");
+    } catch (err) {
+      pushToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  }, [client, pushToast]);
 
   const cancelRun = useCallback(async () => {
     const sid = activeSessionRef.current;
@@ -1147,6 +1174,7 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
     deleteSession,
     forkSession,
     sendMessage,
+    pauseRun,
     cancelRun,
     regenerateLast,
     rewindSession,

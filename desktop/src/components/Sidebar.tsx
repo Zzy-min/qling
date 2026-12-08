@@ -12,15 +12,12 @@ import {
   IconFilter,
   IconFolder,
   IconFolderPlus,
-  IconGlobe,
   IconMission,
   IconPin,
   IconPlus,
   IconSearch,
   IconSettings,
-  IconShield,
   IconTrash,
-  IconWindow,
   IconX,
 } from "./Icons";
 import "../styles/codex-sidebar.css";
@@ -107,19 +104,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
   activeView,
   sessions,
   activeSessionId,
-  pendingApprovalCount,
+  pendingApprovalCount: _pendingApprovalCount,
   activeMissionsCount,
   changedFilesCount,
-  computerUseStreaming,
+  computerUseStreaming: _computerUseStreaming,
   workspaceDir,
   gitBranch,
-  browserActive,
+  browserActive: _browserActive,
   onSelectView,
   onNewSession,
   onSelectSession,
   onForkSession,
   onDeleteSession,
-  onToggleBrowser,
+  onToggleBrowser: _onToggleBrowser,
   onPickWorkspace,
   onNewSessionInWorkspace,
   worktrees,
@@ -132,7 +129,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [filterOpen, setFilterOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [threadFilter, setThreadFilter] = useState<ThreadFilter>("all");
-  const [moreOpenManual, setMoreOpenManual] = useState(false);
   const [worktreeCreating, setWorktreeCreating] = useState(false);
   const [worktreeDraft, setWorktreeDraft] = useState("");
   const [pinnedIds, setPinnedIds] = useState<string[]>(() =>
@@ -142,13 +138,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     readStorage<Record<string, boolean>>(COLLAPSED_STORAGE_KEY, {})
   );
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-
-  const moreAutoActive =
-    activeView === "computerUse" ||
-    activeView === "approvals" ||
-    pendingApprovalCount > 0 ||
-    Boolean(computerUseStreaming);
-  const moreOpen = moreOpenManual || moreAutoActive;
 
   useEffect(() => {
     if (searchOpen) {
@@ -361,7 +350,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <span className="codex-action-left">
             <IconCompose size={14} />
-            <span>新建线程</span>
+            <span>{t(locale, "navNewThread")}</span>
           </span>
           <span className="codex-row-kbd">Ctrl+N</span>
         </button>
@@ -374,7 +363,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <span className="codex-action-left">
             <IconChat size={14} />
-            <span>对话</span>
+            <span>{t(locale, "navChat")}</span>
           </span>
         </button>
 
@@ -386,7 +375,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <span className="codex-action-left">
             <IconMission size={14} />
-            <span>自动任务</span>
+            <span>{t(locale, "navMissions")}</span>
           </span>
           {activeMissionsCount > 0 ? (
             <span className="codex-nav-badge">{activeMissionsCount}</span>
@@ -401,83 +390,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
         >
           <span className="codex-action-left">
             <IconFolder size={14} />
-            <span>文件</span>
+            <span>{t(locale, "navFiles")}</span>
           </span>
           {changedFilesCount > 0 ? (
             <span className="codex-nav-badge">{changedFilesCount}</span>
           ) : null}
         </button>
 
-        {onToggleBrowser ? (
-          <button
-            type="button"
-            className={`codex-action-row ${browserActive ? "active" : ""}`}
-            data-testid="nav-browser"
-            onClick={onToggleBrowser}
-          >
-            <span className="codex-action-left">
-              <IconGlobe size={14} />
-              <span>网页搜索</span>
-            </span>
-            <span className="codex-row-kbd">Ctrl+Shift+B</span>
-          </button>
-        ) : null}
 
-        <button
-          type="button"
-          className="codex-more-toggle"
-          data-testid="nav-more-toggle"
-          aria-expanded={moreOpen}
-          onClick={() => setMoreOpenManual((v) => !v)}
-        >
-          <span className="codex-action-left">
-            {moreOpen ? <IconChevronDown size={12} /> : <IconChevronRight size={12} />}
-            <span>更多工具</span>
-          </span>
-          {pendingApprovalCount > 0 ? (
-            <span className="codex-nav-badge warn">{pendingApprovalCount}</span>
-          ) : computerUseStreaming ? (
-            <span className="codex-nav-badge warn">LIVE</span>
-          ) : null}
-        </button>
-
-        {moreOpen ? (
-          <div className="codex-sublist">
-            <button
-              type="button"
-              className={`codex-action-row ${activeView === "computerUse" ? "active" : ""}`}
-              data-testid="nav-computer-use"
-              onClick={() => onSelectView("computerUse")}
-            >
-              <span className="codex-action-left">
-                <IconWindow size={14} />
-                <span>桌面控制</span>
-              </span>
-              {computerUseStreaming ? <span className="codex-nav-badge warn">LIVE</span> : null}
-            </button>
-
-            <button
-              type="button"
-              className={`codex-action-row ${activeView === "approvals" ? "active" : ""}`}
-              data-testid="nav-approvals"
-              onClick={() => onSelectView("approvals")}
-            >
-              <span className="codex-action-left">
-                <IconShield size={14} />
-                <span>授权与审计</span>
-              </span>
-              {pendingApprovalCount > 0 ? (
-                <span className="codex-nav-badge warn">{pendingApprovalCount}</span>
-              ) : null}
-            </button>
-          </div>
-        ) : null}
       </nav>
 
       {/* Zone 2: Threads Header & On-Demand Search / Filter */}
       <div className="codex-threads-header">
         <div className="codex-threads-title-group">
-          <span className="codex-threads-title">线程</span>
+          <span className="codex-threads-title">{t(locale, "threadsTitle")}</span>
           {runningCount > 0 ? (
             <span className="codex-running-chip" data-testid="sidebar-running-count">
               {runningCount} 运行中
@@ -675,12 +601,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Zone 4: Pinned Bottom Footer */}
       <div className="codex-sidebar-footer">
-        {worktrees && worktrees.length > 0 ? (
+        {onCreateWorktree || (worktrees && worktrees.length > 0) ? (
           <div className="codex-worktree-strip" data-testid="sidebar-worktrees">
             <div className="codex-worktree-header">
               <span className="codex-worktree-title">
                 <IconBranch size={11} />
-                <span>{t(locale, "worktrees")} ({worktrees.length})</span>
+                <span>{t(locale, "worktrees")} ({worktrees?.length ?? 0})</span>
               </span>
               {onCreateWorktree ? (
                 <button
@@ -729,7 +655,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </form>
             ) : null}
             <div className="codex-worktree-list">
-              {worktrees.slice(0, 3).map((wt) => (
+              {(worktrees ?? []).slice(0, 3).map((wt) => (
                 <div key={wt.path} className="codex-worktree-row">
                   <button
                     type="button"

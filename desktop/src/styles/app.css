@@ -1178,13 +1178,7 @@ select:focus-visible,
   transition: border-color var(--dur-fast);
 }
 
-.composer-box.mode-plan {
-  border-color: var(--accent-border);
-}
-
-.composer-box.mode-turbo {
-  border-color: var(--status-warn-border);
-}
+/* Keep composer outer border neutral across modes (mode state shown in pill & banner) */
 
 .composer-box:focus-within {
   border-color: var(--border-strong);
@@ -1721,6 +1715,18 @@ select:focus-visible,
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+.settings-panel.settings-panel-slot {
+  max-width: none;
+  padding: 0;
+  overflow: hidden;
+  gap: 0;
+}
+
+.settings-panel.settings-panel-wide {
+  max-width: none;
+  padding: 16px 20px;
 }
 
 .field-group {
@@ -2335,19 +2341,27 @@ select:focus-visible,
   color: var(--status-warn);
 }
 
-@container (max-width: 660px) {
+@container (max-width: 680px) {
   .composer-toolbar {
-    flex-wrap: wrap;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
   }
   .composer-tools-left {
+    flex: none;
+    width: 100%;
     flex-wrap: wrap;
     overflow: visible;
   }
   .composer-tools-right {
-    margin-left: auto;
+    width: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
   }
   .composer-select {
     min-width: 120px;
+    max-width: 100%;
+    flex: 1 1 140px;
   }
 }
 

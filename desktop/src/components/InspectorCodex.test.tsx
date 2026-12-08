@@ -131,7 +131,7 @@ describe("Codex-style Right InspectorPane", () => {
 
     // Top chrome expand & close buttons
     fireEvent.click(screen.getByTestId("inspector-expand-width"));
-    expect(onResizeWidth).toHaveBeenCalledWith(560);
+    expect(onResizeWidth).toHaveBeenCalledWith(760);
     fireEvent.click(screen.getByTestId("inspector-close-btn"));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
