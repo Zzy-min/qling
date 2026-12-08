@@ -243,7 +243,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
         ) : null}
 
         {wb.activeView === "approvals" ? (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12, flex: 1, minHeight: 0, overflow: "auto" }}>
+          <div className="approvals-shell">
             <GovernancePanel
               posture={{
                 killSwitchActive: false,

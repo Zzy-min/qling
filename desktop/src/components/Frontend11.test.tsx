@@ -9,6 +9,9 @@ import { ChatWorkbench } from "./ChatWorkbench";
 import { CommandPalette } from "./CommandPalette";
 import { Sidebar } from "./Sidebar";
 import { TitleBar } from "./TitleBar";
+import { ApprovalsView } from "./ApprovalsView";
+import { SettingsCenter } from "./SettingsCenter";
+import type { DesktopBridgeClient } from "../lib/desktop-client";
 import { MarkdownRenderer } from "../lib/markdown";
 import { humanizeTimelineTitle, resolveEffectiveTimelineStatus, statusMeta } from "../lib/format";
 
@@ -320,5 +323,88 @@ describe("Qling Frontend 11.0 verification", () => {
     );
     expect(screen.getByTestId("palette-kbd-chip").textContent).toBe("⌘K");
     platformSpy.mockRestore();
+  });
+
+  it("Qling Studio: ApprovalsView truncates long audit args and SettingsCenter wraps long MCP paths without crushing buttons", async () => {
+    const longArg = "action=click, pid=7448, snapshot_id=e2012148-cc58-416b-b49f-fd788a0a1d25, window_id=1640284, x=500, y=400";
+    const mockClient = {
+      rpc: vi.fn(async (method: string) => {
+        if (method === "approval.audit") {
+          return {
+            items: [
+              {
+                requestId: "aud-1",
+                sessionId: "session-1795803212502",
+                runId: "run-1",
+                toolName: "computer_use",
+                arguments: {},
+                argSummary: longArg,
+                reason: "这个操作可能具有破坏性",
+                riskLevel: "high",
+                timestamp: Date.now(),
+                resolvedAt: Date.now(),
+                status: "allowed",
+              },
+            ],
+          };
+        }
+        if (method === "permissions.get") return { rules: [] };
+        if (method === "mcp.list") {
+          return {
+            servers: [
+              {
+                name: "rea",
+                transport: "stdio",
+                command: "node",
+                args: ["C:\\Users\\Lenovo\\AppData\\Roaming\\npm\\node_modules\\rea-agents\\scripts\\rea.mjs", "--mcp"],
+                enabled: true,
+              },
+            ],
+            presets: [],
+          };
+        }
+        if (method === "mcp.presets") return { presets: [] };
+        if (method === "skills.list") return { skills: [] };
+        if (method === "memory.summary") return { totalEntries: 0, entries: [] };
+        if (method === "diagnostics.overview") return { ok: true };
+        return {};
+      }),
+    } as unknown as DesktopBridgeClient;
+
+    const { container } = render(
+      <ApprovalsView
+        client={mockClient}
+        pendingApprovals={[]}
+        permissionMode="allow"
+        onResolveApproval={vi.fn(async () => {})}
+        onChangePermissionMode={vi.fn(async () => {})}
+      />
+    );
+    const titleEl = await screen.findByText(longArg);
+    expect(titleEl.getAttribute("title")).toBe(longArg);
+    expect(container.querySelector(".audit-item-main")).toBeTruthy();
+
+    cleanup();
+    const { container: settingsContainer } = render(
+      <SettingsCenter
+        client={mockClient}
+        settings={null}
+        theme="light"
+        fontScale="md"
+        density="comfortable"
+        onSettingsUpdated={vi.fn()}
+        onChangeTheme={vi.fn()}
+        onChangeFontScale={vi.fn()}
+        onChangeDensity={vi.fn()}
+        onChangePermissionMode={vi.fn(async () => {})}
+        onCompactContext={vi.fn(async () => {})}
+        onToast={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByText("MCP 外部工具"));
+    await screen.findByText("rea");
+    expect(settingsContainer.querySelector(".mcp-server-row")).toBeTruthy();
+    expect(settingsContainer.querySelector(".mcp-server-info")).toBeTruthy();
+    expect(settingsContainer.querySelector(".mcp-server-actions")).toBeTruthy();
   });
 });

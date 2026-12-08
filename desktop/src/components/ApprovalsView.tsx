@@ -67,7 +67,7 @@ export const ApprovalsView: React.FC<ApprovalsViewProps> = ({
       </div>
 
       <div className="split-view">
-        <div className="split-left" style={{ width: 380 }}>
+        <div className="split-left" style={{ width: "clamp(280px, 34%, 380px)" }}>
           <div className="field-label" style={{ padding: "4px 6px" }}>
             待处理授权请求（{pendingApprovals.length}）
           </div>
@@ -114,9 +114,9 @@ export const ApprovalsView: React.FC<ApprovalsViewProps> = ({
               {auditItems.map((item) => (
                 <div key={`${item.requestId}-${item.resolvedAt}`} className="timeline-item">
                   <div className="timeline-item-head">
-                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                    <div className="audit-item-main">
                       <span className="tool-name-badge">{item.toolName}</span>
-                      <span className="timeline-item-title">{item.argSummary}</span>
+                      <span className="timeline-item-title" title={item.argSummary}>{item.argSummary}</span>
                     </div>
                     <span className={`status-pill tone-${item.status === "allowed" ? "ok" : "err"}`}>
                       {item.status === "allowed" ? "已批准" : "已拒绝"}
@@ -127,7 +127,7 @@ export const ApprovalsView: React.FC<ApprovalsViewProps> = ({
                     <span>·</span>
                     <span>{formatRelativeTime(item.resolvedAt ?? item.timestamp)}</span>
                   </div>
-                  <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{item.reason}</div>
+                  <div style={{ fontSize: 12, color: "var(--text-secondary)", overflowWrap: "anywhere" }}>{item.reason}</div>
                 </div>
               ))}
             </div>

@@ -35,10 +35,14 @@ describe("GovernancePanel", () => {
     expect(screen.getByText(/mxc-session/)).toBeInTheDocument();
     expect(screen.getByText("Approval Required: bash")).toBeInTheDocument();
 
-    await user.click(screen.getByRole("button", { name: "触发急停" }));
+    const killBtn = screen.getByRole("button", { name: "触发急停" });
+    expect(killBtn.className).toContain("btn");
+    await user.click(killBtn);
     expect(onToggleKillSwitch).toHaveBeenCalledWith(true);
 
-    await user.click(screen.getByRole("button", { name: "允许" }));
+    const allowBtn = screen.getByRole("button", { name: "允许" });
+    expect(allowBtn.className).toContain("btn");
+    await user.click(allowBtn);
     expect(onResolveSurfaceAction).toHaveBeenCalledWith("req-9", "allow");
   });
 });

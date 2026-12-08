@@ -281,14 +281,14 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                 ) : (
                   mcpServers.map((s) => (
                     <div key={s.name} className="timeline-item">
-                      <div className="row-between">
-                        <div>
-                          <strong>{s.name}</strong>{" "}
-                          <span style={{ fontSize: 12, color: "var(--text-tertiary)", fontFamily: "var(--font-mono)" }}>
+                      <div className="mcp-server-row">
+                        <div className="mcp-server-info">
+                          <strong>{s.name}</strong>
+                          <span className="mcp-server-cmd">
                             {s.transport === "http" ? s.url : `${s.command} ${s.args.join(" ")}`}
                           </span>
                         </div>
-                        <div style={{ display: "flex", gap: 6 }}>
+                        <div className="mcp-server-actions">
                           <button
                             type="button"
                             className="btn"
@@ -508,14 +508,14 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                     className={`btn ${theme === "dark" ? "btn-primary" : ""}`}
                     onClick={() => onChangeTheme("dark")}
                   >
-                    深色暖炭黑 (Obsidian)
+                    深色墨玉 (Inkstone)
                   </button>
                   <button
                     type="button"
                     className={`btn ${theme === "light" ? "btn-primary" : ""}`}
                     onClick={() => onChangeTheme("light")}
                   >
-                    浅色暖纸白 (Alabaster)
+                    浅色白瓷 (Porcelain)
                   </button>
                 </div>
 
@@ -571,10 +571,13 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                   <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5 }}>
                     {Object.entries(settings.storagePaths).map(([label, p]) => (
                       <div key={label} className="row-between">
-                        <span style={{ fontFamily: "var(--font-mono)", color: "var(--text-secondary)", overflow: "hidden", textOverflow: "ellipsis" }}>
+                        <span
+                          title={p}
+                          style={{ fontFamily: "var(--font-mono)", color: "var(--text-secondary)", minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                        >
                           <strong>{label}:</strong> {p}
                         </span>
-                        <button type="button" className="text-btn" onClick={() => void client.revealInFolder(p)}>
+                        <button type="button" className="text-btn" style={{ flexShrink: 0 }} onClick={() => void client.revealInFolder(p)}>
                           定位
                         </button>
                       </div>

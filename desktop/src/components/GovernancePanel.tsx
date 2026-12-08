@@ -30,7 +30,7 @@ export function GovernancePanel({
   return (
     <section className="governance-panel" aria-label="安全治理与 A2UI 控制台">
       <div className="governance-header">
-        <div>
+        <div className="governance-header-title">
           <strong>安全治理控制面</strong>
           <span
             data-testid="kill-switch-badge"
@@ -41,6 +41,7 @@ export function GovernancePanel({
         </div>
         <button
           type="button"
+          className={posture.killSwitchActive ? "btn btn-primary" : "btn btn-danger"}
           onClick={() => void onToggleKillSwitch(!posture.killSwitchActive)}
         >
           {posture.killSwitchActive ? "解除急停" : "触发急停"}
@@ -62,12 +63,14 @@ export function GovernancePanel({
                 <div className="a2ui-actions">
                   <button
                     type="button"
+                    className="btn btn-primary"
                     onClick={() => void onResolveSurfaceAction(card.requestId!, "allow")}
                   >
                     允许
                   </button>
                   <button
                     type="button"
+                    className="btn btn-danger"
                     onClick={() => void onResolveSurfaceAction(card.requestId!, "deny")}
                   >
                     拒绝

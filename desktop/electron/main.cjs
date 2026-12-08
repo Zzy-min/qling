@@ -45,6 +45,7 @@ function getArgValue(flag) {
 const SCREENSHOT_PATH = getArgValue("--screenshot");
 const SMOKE_THEME = getArgValue("--theme");
 const SMOKE_WIDTH = Number(getArgValue("--width")) || 0;
+const SMOKE_VIEW = getArgValue("--view");
 const INITIAL_WORKSPACE = path.resolve(getArgValue("--workspace") || process.env.QLING_WORKSPACE_DIR || REPO_ROOT);
 const SMOKE_TEMP_STATE_DIR = SMOKE_MODE ? path.join(os.tmpdir(), `qling-desktop-smoke-state-${process.pid}`) : null;
 const INITIAL_STATE_DIR = path.resolve(
@@ -904,6 +905,26 @@ async function runSmokeCheck(win) {
       `document.documentElement.dataset.theme = ${JSON.stringify(SMOKE_THEME)}; void window.qlingDesktop?.setThemeOverlay?.(${JSON.stringify(SMOKE_THEME)});`
     );
     await new Promise((r) => setTimeout(r, 120));
+  }
+  if (SMOKE_VIEW === "approvals") {
+    await win.webContents.executeJavaScript(`
+      (() => {
+        document.querySelector('[data-testid="nav-more-toggle"]')?.click();
+        setTimeout(() => document.querySelector('[data-testid="nav-approvals"]')?.click(), 30);
+      })()
+    `);
+    await new Promise((r) => setTimeout(r, 250));
+  } else if (SMOKE_VIEW === "settings-mcp") {
+    await win.webContents.executeJavaScript(`
+      (() => {
+        document.querySelector('[data-testid="nav-settings"]')?.click();
+        setTimeout(() => {
+          const btn = Array.from(document.querySelectorAll('.settings-nav button')).find((el) => el.textContent?.includes('MCP'));
+          btn?.click();
+        }, 50);
+      })()
+    `);
+    await new Promise((r) => setTimeout(r, 250));
   }
 
   if (SCREENSHOT_PATH) {
