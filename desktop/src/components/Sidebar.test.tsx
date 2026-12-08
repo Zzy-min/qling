@@ -216,4 +216,35 @@ describe("Codex-style Sidebar", () => {
     fireEvent.click(screen.getByTestId("nav-settings"));
     expect(onSelectView).toHaveBeenCalledWith("settings");
   });
+
+  it("supports inline worktree naming form and submits custom branch name", () => {
+    const onCreateWorktree = vi.fn();
+    render(
+      <Sidebar
+        width={256}
+        activeView="chat"
+        sessions={[]}
+        activeSessionId=""
+        pendingApprovalCount={0}
+        activeMissionsCount={0}
+        changedFilesCount={0}
+        workspaceDir={"D:\\Projects\\Alpha"}
+        worktrees={[
+          { name: "main", path: "D:\\Projects\\Alpha", branch: "main", isMain: true },
+        ]}
+        onCreateWorktree={onCreateWorktree}
+        onSelectView={vi.fn()}
+        onNewSession={vi.fn()}
+        onSelectSession={vi.fn()}
+        onForkSession={vi.fn()}
+        onDeleteSession={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId("sidebar-worktree-create"));
+    const input = screen.getByTestId("sidebar-worktree-name-input") as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "feat/celadon-ui" } });
+    fireEvent.click(screen.getByTestId("sidebar-worktree-submit"));
+    expect(onCreateWorktree).toHaveBeenCalledWith("feat/celadon-ui");
+  });
 });

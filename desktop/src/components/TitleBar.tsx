@@ -54,6 +54,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 }) => {
   const status = statusMeta(runStatus);
   const isQuietStatus = runStatus === "idle" || runStatus === "succeeded";
+  const isMac =
+    typeof navigator !== "undefined" &&
+    /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent || "");
+  const paletteShortcut = isMac ? "⌘K" : "Ctrl+K";
 
   return (
     <header className="titlebar" data-testid="desktop-titlebar">
@@ -106,13 +110,13 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         <button
           type="button"
           className="composer-pill-btn"
-          title="命令面板与快速跳转 (Ctrl+K)"
+          title={`命令面板与快速跳转 (${paletteShortcut})`}
           aria-label="打开命令面板"
           onClick={onOpenPalette}
         >
           <IconSearch />
-          <span>命令面板</span>
-          <span className="kbd-chip">⌘K</span>
+          <span className="palette-btn-label">命令面板</span>
+          <span className="kbd-chip" data-testid="palette-kbd-chip">{paletteShortcut}</span>
         </button>
 
         <button

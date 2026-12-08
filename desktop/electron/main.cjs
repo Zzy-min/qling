@@ -29,7 +29,7 @@ const BOOT_STARTED_AT = Date.now();
 let hostReadyMs = 0;
 
 const APP_ID = "com.qling.desktop";
-const APP_NAME = "Qling Desktop";
+const APP_NAME = "Qling Studio";
 const SMOKE_MODE = process.argv.includes("--smoke");
 const NO_SINGLE_LOCK = SMOKE_MODE || process.argv.includes("--allow-multiple");
 

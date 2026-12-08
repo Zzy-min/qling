@@ -76,3 +76,50 @@ it("switches execution modes via the 4-mode segmented control", () => {
   fireEvent.click(screen.getByTestId("mode-btn-plan"));
   expect(onChangeMode).toHaveBeenCalledWith("plan");
 });
+
+it("applies mode-plan and mode-turbo classes on composer-box", () => {
+  const { container, rerender } = render(
+    <Composer
+      draft=""
+      onDraftChange={() => {}}
+      isRunning={false}
+      model="deepseek-chat"
+      provider="deepseek"
+      mode="plan"
+      presets={[]}
+      sessionTokens={0}
+      contextWindow={null}
+      onSend={async () => true}
+      onCancel={async () => {}}
+      onPickFiles={async () => []}
+      onChangeMode={async () => {}}
+      onChangeModel={async () => {}}
+      onCompact={async () => {}}
+    />
+  );
+
+  expect(container.querySelector(".composer-box.mode-plan")).toBeTruthy();
+
+  rerender(
+    <Composer
+      draft=""
+      onDraftChange={() => {}}
+      isRunning={false}
+      model="deepseek-chat"
+      provider="deepseek"
+      mode="turbo"
+      presets={[]}
+      sessionTokens={0}
+      contextWindow={null}
+      onSend={async () => true}
+      onCancel={async () => {}}
+      onPickFiles={async () => []}
+      onChangeMode={async () => {}}
+      onChangeModel={async () => {}}
+      onCompact={async () => {}}
+    />
+  );
+
+  expect(container.querySelector(".composer-box.mode-turbo")).toBeTruthy();
+  expect(screen.getByTestId("mode-btn-turbo").className).toContain("active");
+});

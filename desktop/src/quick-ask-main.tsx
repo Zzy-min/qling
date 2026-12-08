@@ -1,5 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import "@fontsource/inter/400.css";
+import "@fontsource/inter/500.css";
+import "@fontsource/inter/600.css";
+import "@fontsource/inter/700.css";
+import "@fontsource/jetbrains-mono/400.css";
+import "@fontsource/jetbrains-mono/500.css";
+import "@fontsource/jetbrains-mono/600.css";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import { getDesktopClient } from "./lib/desktop-client";
@@ -23,8 +30,8 @@ const QuickAskApp: React.FC = () => {
     <div className="quick-ask-shell">
       <div className="row-between">
         <span className="brand-mark" style={{ padding: 0 }}>
-          <span className="brand-dot">Q</span>
-          <span>Qling 快捷提问</span>
+          <span className="brand-dot" aria-hidden="true">轻</span>
+          <span>Qling Studio · 快捷提问</span>
         </span>
         <span className="kbd-hint">Enter 发送 · Esc 关闭</span>
       </div>

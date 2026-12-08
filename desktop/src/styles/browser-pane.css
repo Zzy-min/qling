@@ -246,7 +246,7 @@
 
 .browser-send-chat-btn:hover:not(:disabled) {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-on, #061311);
 }
 
 .browser-send-chat-btn:disabled {

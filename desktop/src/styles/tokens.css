@@ -66,6 +66,7 @@
   /* Geometry, spacing, z-index, density & motion */
   --titlebar-h: 42px;
   --statusbar-h: 24px;
+  --cua-pip-right: 20px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;

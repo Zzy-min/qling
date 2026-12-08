@@ -103,7 +103,8 @@ export const Composer: React.FC<ComposerProps> = ({
   return (
     <div className="composer-dock">
       <div
-        className={`composer-box ${isDragOver ? "drag-over" : ""}`}
+        className={`composer-box mode-${mode} ${isDragOver ? "drag-over" : ""}`}
+        data-mode={mode}
         onDragOver={(e) => {
           e.preventDefault();
           setIsDragOver(true);

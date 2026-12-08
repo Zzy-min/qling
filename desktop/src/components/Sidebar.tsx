@@ -133,6 +133,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const [query, setQuery] = useState("");
   const [threadFilter, setThreadFilter] = useState<ThreadFilter>("all");
   const [moreOpenManual, setMoreOpenManual] = useState(false);
+  const [worktreeCreating, setWorktreeCreating] = useState(false);
+  const [worktreeDraft, setWorktreeDraft] = useState("");
   const [pinnedIds, setPinnedIds] = useState<string[]>(() =>
     readStorage<string[]>(PINNED_STORAGE_KEY, [])
   );
@@ -674,43 +676,83 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Zone 4: Pinned Bottom Footer */}
       <div className="codex-sidebar-footer">
         {worktrees && worktrees.length > 0 ? (
-          <div className="codex-worktree-strip" data-testid="sidebar-worktrees" style={{ padding: "4px 6px", fontSize: 11 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
-              <span style={{ color: "var(--text-secondary)" }}>{t(locale, "worktrees")} ({worktrees.length})</span>
+          <div className="codex-worktree-strip" data-testid="sidebar-worktrees">
+            <div className="codex-worktree-header">
+              <span className="codex-worktree-title">
+                <IconBranch size={11} />
+                <span>{t(locale, "worktrees")} ({worktrees.length})</span>
+              </span>
               {onCreateWorktree ? (
                 <button
                   type="button"
-                  className="mini-action-btn"
+                  className={`mini-action-btn ${worktreeCreating ? "active" : ""}`}
                   data-testid="sidebar-worktree-create"
-                  onClick={() => void onCreateWorktree(`wt-${Date.now().toString(36).slice(-4)}`)}
+                  title={t(locale, "newWorktree")}
+                  onClick={() => setWorktreeCreating((v) => !v)}
                 >
-                  +
+                  {worktreeCreating ? <IconX size={10} /> : "+"}
                 </button>
               ) : null}
             </div>
-            {worktrees.slice(0, 3).map((wt) => (
-              <div key={wt.path} style={{ display: "flex", alignItems: "center", gap: 4, marginBottom: 2 }}>
+            {worktreeCreating && onCreateWorktree ? (
+              <form
+                className="codex-worktree-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const branchName = worktreeDraft.trim() || `wt-${Date.now().toString(36).slice(-4)}`;
+                  setWorktreeDraft("");
+                  setWorktreeCreating(false);
+                  void onCreateWorktree(branchName);
+                }}
+              >
+                <input
+                  type="text"
+                  className="codex-worktree-input"
+                  data-testid="sidebar-worktree-name-input"
+                  placeholder="分支/目录名（留空自动命名）"
+                  value={worktreeDraft}
+                  autoFocus
+                  onChange={(e) => setWorktreeDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setWorktreeCreating(false);
+                    }
+                  }}
+                />
                 <button
-                  type="button"
+                  type="submit"
                   className="mini-action-btn"
-                  style={{ flex: 1, textAlign: "left", overflow: "hidden", textOverflow: "ellipsis" }}
-                  onClick={() => onNewSessionInWorkspace?.(wt.path)}
-                  title={wt.path}
+                  data-testid="sidebar-worktree-submit"
                 >
-                  {wt.name}
+                  创建
                 </button>
-                {!wt.isMain && onRemoveWorktree ? (
+              </form>
+            ) : null}
+            <div className="codex-worktree-list">
+              {worktrees.slice(0, 3).map((wt) => (
+                <div key={wt.path} className="codex-worktree-row">
                   <button
                     type="button"
-                    className="mini-action-btn"
-                    title={t(locale, "removeWorktree")}
-                    onClick={() => void onRemoveWorktree(wt.path)}
+                    className="codex-worktree-item"
+                    onClick={() => onNewSessionInWorkspace?.(wt.path)}
+                    title={`${wt.name} (${wt.path})`}
                   >
-                    <IconX size={10} />
+                    <IconBranch size={11} className="codex-worktree-branch-icon" />
+                    <span className="codex-worktree-name">{wt.name}</span>
                   </button>
-                ) : null}
-              </div>
-            ))}
+                  {!wt.isMain && onRemoveWorktree ? (
+                    <button
+                      type="button"
+                      className="mini-action-btn"
+                      title={t(locale, "removeWorktree")}
+                      onClick={() => void onRemoveWorktree(wt.path)}
+                    >
+                      <IconX size={10} />
+                    </button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
           </div>
         ) : null}
         <div style={{ display: "flex", alignItems: "center", gap: 4 }}>

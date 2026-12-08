@@ -100,9 +100,9 @@
   left: 50%;
   bottom: 10px;
   transform: translateX(-50%);
-  background: rgba(15, 18, 26, 0.86);
-  color: #f4f7fb;
-  border: 1px solid rgba(139, 92, 246, 0.45);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border: 1px solid var(--accent-border);
   backdrop-filter: blur(8px);
   border-radius: 999px;
   padding: 4px 12px;
@@ -127,9 +127,9 @@
   border-radius: 999px;
   font-size: 11px;
   font-weight: 500;
-  background: rgba(16, 185, 129, 0.14);
-  color: #34d399;
-  border: 1px solid rgba(16, 185, 129, 0.32);
+  background: var(--status-ok-soft);
+  color: var(--status-ok);
+  border: 1px solid var(--accent-border);
   white-space: nowrap;
 }
 
@@ -278,8 +278,8 @@
 
 .cua-action-row:hover,
 .cua-action-row.selected {
-  border-color: var(--accent, #8b5cf6);
-  background: rgba(139, 92, 246, 0.1);
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
 }
 
 .cua-action-row-main {

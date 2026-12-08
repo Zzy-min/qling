@@ -808,7 +808,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                                   </span>
                                   <span className="codex-diff-code">{line.text || " "}</span>
                                   {currentHunk && onApplyDiffHunk ? (
-                                    <span className="codex-diff-hunk-actions" style={{ display: "inline-flex", gap: 4, marginLeft: "auto" }}>
+                                    <span className="codex-diff-hunk-actions">
                                       <button
                                         type="button"
                                         className="mini-action-btn"

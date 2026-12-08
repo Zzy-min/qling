@@ -15,5 +15,9 @@
   },
   "devDependencies": {
     "electron": "40.9.3"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.3.1",
+    "@fontsource/jetbrains-mono": "^5.3.1"
   }
 }

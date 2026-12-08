@@ -8,6 +8,7 @@ import { ApprovalCard } from "./ApprovalCard";
 import { ChatWorkbench } from "./ChatWorkbench";
 import { CommandPalette } from "./CommandPalette";
 import { Sidebar } from "./Sidebar";
+import { TitleBar } from "./TitleBar";
 import { MarkdownRenderer } from "../lib/markdown";
 import { humanizeTimelineTitle, resolveEffectiveTimelineStatus, statusMeta } from "../lib/format";
 
@@ -270,5 +271,54 @@ describe("Qling Frontend 11.0 verification", () => {
     expect(screen.getByTestId("plan-mode-banner")).toBeTruthy();
     fireEvent.click(screen.getByTestId("exit-plan-mode-btn"));
     expect(onChangeMode).toHaveBeenCalledWith("agent");
+  });
+
+  it("Qling Studio: TitleBar renders Ctrl+K on Windows and ⌘K on macOS", () => {
+    const platformSpy = vi.spyOn(navigator, "platform", "get");
+    platformSpy.mockReturnValue("Win32");
+    const { rerender, container } = render(
+      <TitleBar
+        workspaceDir="D:\\Projects\\qling"
+        gitBranch="main"
+        sessionTitle="新对话"
+        runStatus="idle"
+        sidebarOpen
+        inspectorOpen={false}
+        inspectorBadgeCount={0}
+        theme="dark"
+        resolvedTheme="dark"
+        onToggleSidebar={vi.fn()}
+        onToggleInspector={vi.fn()}
+        onPickWorkspace={vi.fn()}
+        onToggleTheme={vi.fn()}
+        onOpenPalette={vi.fn()}
+        onNewWindow={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId("palette-kbd-chip").textContent).toBe("Ctrl+K");
+    expect(container.querySelector(".palette-btn-label")?.textContent).toBe("命令面板");
+
+    platformSpy.mockReturnValue("MacIntel");
+    rerender(
+      <TitleBar
+        workspaceDir="/Users/dev/qling"
+        gitBranch="main"
+        sessionTitle="新对话"
+        runStatus="idle"
+        sidebarOpen
+        inspectorOpen={false}
+        inspectorBadgeCount={0}
+        theme="dark"
+        resolvedTheme="dark"
+        onToggleSidebar={vi.fn()}
+        onToggleInspector={vi.fn()}
+        onPickWorkspace={vi.fn()}
+        onToggleTheme={vi.fn()}
+        onOpenPalette={vi.fn()}
+        onNewWindow={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId("palette-kbd-chip").textContent).toBe("⌘K");
+    platformSpy.mockRestore();
   });
 });
