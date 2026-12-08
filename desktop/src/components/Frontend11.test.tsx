@@ -225,4 +225,50 @@ describe("Qling Frontend 11.0 verification", () => {
     );
     expect(screen.getByTestId("nav-approvals")).toBeTruthy();
   });
+
+  it("Qling Studio: ApprovalCard collapses raw JSON by default and ChatWorkbench renders Plan banner", () => {
+    const onResolve = vi.fn();
+    const approval: DesktopApprovalItem = {
+      requestId: "req-studio-1",
+      sessionId: "sess-fe11",
+      runId: "run-1",
+      toolName: "bash",
+      arguments: { command: "git status --short" },
+      reason: "检查工作区变更",
+      riskLevel: "medium",
+      timestamp: Date.now(),
+      status: "pending",
+    };
+
+    render(<ApprovalCard approval={approval} onResolve={onResolve} />);
+    expect(screen.getByTestId("approval-cmd-req-studio-1").textContent).toContain("$ git status --short");
+    expect(screen.queryByTestId("approval-raw-json-req-studio-1")).toBeNull();
+    fireEvent.click(screen.getByTestId("approval-toggle-json-req-studio-1"));
+    expect(screen.getByTestId("approval-raw-json-req-studio-1")).toBeTruthy();
+
+    const onChangeMode = vi.fn(async () => {});
+    render(
+      <ChatWorkbench
+        session={makeSession({ mode: "plan" })}
+        presets={[]}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn(async () => true)}
+        onCancel={vi.fn(async () => {})}
+        onRegenerate={vi.fn(async () => {})}
+        onRewind={vi.fn(async () => {})}
+        onCompact={vi.fn(async () => {})}
+        onPickFiles={vi.fn(async () => [])}
+        onChangeMode={onChangeMode}
+        onChangeModel={vi.fn(async () => {})}
+        onResolveApproval={vi.fn(async () => {})}
+        onRecoveryAction={vi.fn(async () => {})}
+        onOpenExternal={vi.fn()}
+        onOpenFile={vi.fn()}
+      />
+    );
+    expect(screen.getByTestId("plan-mode-banner")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("exit-plan-mode-btn"));
+    expect(onChangeMode).toHaveBeenCalledWith("agent");
+  });
 });

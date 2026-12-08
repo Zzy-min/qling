@@ -755,7 +755,7 @@
 }
 
 .tool-deliverable-pill:hover {
-  background: rgba(217, 119, 87, 0.22);
+  background: var(--accent-soft);
 }
 
 /* ─── Narrow-viewport slide-over drawer support ─── */

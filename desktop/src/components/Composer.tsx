@@ -173,18 +173,34 @@ export const Composer: React.FC<ComposerProps> = ({
               <span>附件</span>
             </button>
 
-            <select
-              className="composer-select"
+            <div
+              className="mode-seg"
+              role="radiogroup"
               aria-label="选择执行模式"
-              data-testid="mode-select"
-              value={mode}
-              onChange={(e) => void onChangeMode(e.target.value as DesktopAgentMode)}
+              data-testid="mode-seg"
             >
-              <option value="agent">Agent（敏感操作询问）</option>
-              <option value="plan">Plan（只读规划模式）</option>
-              <option value="auto">Auto（自动批准工具）</option>
-              <option value="turbo">Turbo（全部放行）</option>
-            </select>
+              {(
+                [
+                  { id: "agent", label: "Agent", title: "Agent（敏感操作询问）" },
+                  { id: "plan", label: "Plan", title: "Plan（只读规划模式）" },
+                  { id: "auto", label: "Auto", title: "Auto（自动批准工具）" },
+                  { id: "turbo", label: "Turbo", title: "Turbo（全部放行）" },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === item.id}
+                  title={item.title}
+                  data-testid={`mode-btn-${item.id}`}
+                  className={`mode-btn ${mode === item.id ? "active" : ""}`}
+                  onClick={() => void onChangeMode(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
 
             <select
               className="composer-select"

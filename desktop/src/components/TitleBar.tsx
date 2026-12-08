@@ -69,8 +69,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </button>
 
         <span className="brand-mark">
-          <span className="brand-dot" aria-hidden="true">Q</span>
-          <span>Qling</span>
+          <span className="brand-dot" aria-hidden="true">轻</span>
+          <span>Qling Studio</span>
         </span>
 
         <button
@@ -105,12 +105,14 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       <div className="titlebar-right">
         <button
           type="button"
-          className="icon-btn"
+          className="composer-pill-btn"
           title="命令面板与快速跳转 (Ctrl+K)"
           aria-label="打开命令面板"
           onClick={onOpenPalette}
         >
           <IconSearch />
+          <span>命令面板</span>
+          <span className="kbd-chip">⌘K</span>
         </button>
 
         <button

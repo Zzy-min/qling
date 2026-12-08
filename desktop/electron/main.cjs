@@ -55,8 +55,8 @@ const INITIAL_STATE_DIR = path.resolve(
 );
 
 const THEME_OVERLAYS = {
-  dark: { color: "#141413", symbolColor: "#eceae4", bg: "#141413" },
-  light: { color: "#faf9f5", symbolColor: "#1a1917", bg: "#faf9f5" },
+  dark: { color: "#0c0f12", symbolColor: "#edf2f7", bg: "#0c0f12" },
+  light: { color: "#f6f8f7", symbolColor: "#0f172a", bg: "#f6f8f7" },
 };
 
 let currentTheme = "dark";
@@ -112,19 +112,19 @@ function createQlingIcon() {
         buf[idx] = 0; buf[idx + 1] = 0; buf[idx + 2] = 0; buf[idx + 3] = 0;
         continue;
       }
-      // Warm terracotta Q ring + tail
+      // Celadon Q ring + tail on Inkstone tile
       const inRing = dist >= 5.2 && dist <= 9.2;
       const inTail = dx >= 2 && dx <= 10 && dy >= 2 && dy <= 10 && Math.abs(dx - dy) <= 2.2;
       if (inRing || inTail) {
         // BGRA on Windows? Electron createFromBitmap expects BGRA on win32/linux/mac!
-        buf[idx] = 0x57;     // B
-        buf[idx + 1] = 0x77; // G
-        buf[idx + 2] = 0xd9; // R (#d97757 warm terracotta)
+        buf[idx] = 0xbf;     // B
+        buf[idx + 1] = 0xd4; // G
+        buf[idx + 2] = 0x2d; // R (#2dd4bf celadon)
         buf[idx + 3] = 0xff; // A
       } else {
-        buf[idx] = 0x1a;     // B
-        buf[idx + 1] = 0x1c; // G
-        buf[idx + 2] = 0x1e; // R (#1e1c1a warm obsidian)
+        buf[idx] = 0x19;     // B
+        buf[idx + 1] = 0x14; // G
+        buf[idx + 2] = 0x10; // R (#101419 inkstone)
         buf[idx + 3] = 0xff; // A
       }
     }
@@ -409,7 +409,7 @@ function createMainWindow() {
           titleBarOverlay: {
             color: overlay.color,
             symbolColor: overlay.symbolColor,
-            height: 38,
+            height: 42,
           },
         }
       : {}),
@@ -764,7 +764,7 @@ function setupIpcHandlers() {
           win.setTitleBarOverlay({
             color: overlay.color,
             symbolColor: overlay.symbolColor,
-            height: 38,
+            height: 42,
           });
         } catch {
           // ignore on unsupported window states

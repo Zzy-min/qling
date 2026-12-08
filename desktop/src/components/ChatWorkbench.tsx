@@ -384,6 +384,21 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
 
   return (
     <div className="center-pane" data-testid="chat-workbench">
+      {session.mode === "plan" ? (
+        <div className="plan-mode-banner" data-testid="plan-mode-banner">
+          <span>
+            🛡 <strong>Plan 只读规划模式已激活</strong> — 工具 Schema 保持静态冻结以保护 KV-Cache，所有写入/危险 Shell 命令将在执行前硬拦截。
+          </span>
+          <button
+            type="button"
+            className="composer-pill-btn active"
+            data-testid="exit-plan-mode-btn"
+            onClick={() => void onChangeMode("agent")}
+          >
+            切回 Agent 执行
+          </button>
+        </div>
+      ) : null}
       <div className="chat-scroll-wrap">
       <div className="chat-scroll" ref={scrollRef} onScroll={handleScroll}>
         {session.messages.length === 0 ? (

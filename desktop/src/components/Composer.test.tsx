@@ -1,8 +1,10 @@
 import React, { useState } from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
 import type { DesktopAttachment } from "@protocol";
 import { Composer } from "./Composer";
+
+afterEach(cleanup);
 
 it("keeps the draft and attachment when the host refuses the send, then clears both on retry", async () => {
   const attachment: DesktopAttachment = { path: "notes.txt", name: "notes.txt", kind: "file", size: 12 };
@@ -46,4 +48,31 @@ it("keeps the draft and attachment when the host refuses the send, then clears b
   await waitFor(() => expect(input).toHaveValue(""));
   expect(send).toHaveBeenNthCalledWith(2, "测试任务", [attachment]);
   expect(screen.queryByText(attachment.name)).toBeNull();
+});
+
+it("switches execution modes via the 4-mode segmented control", () => {
+  const onChangeMode = vi.fn(async () => {});
+  render(
+    <Composer
+      draft=""
+      onDraftChange={() => {}}
+      isRunning={false}
+      model="deepseek-chat"
+      provider="deepseek"
+      mode="agent"
+      presets={[]}
+      sessionTokens={0}
+      contextWindow={null}
+      onSend={async () => true}
+      onCancel={async () => {}}
+      onPickFiles={async () => []}
+      onChangeMode={onChangeMode}
+      onChangeModel={async () => {}}
+      onCompact={async () => {}}
+    />
+  );
+
+  expect(screen.getByTestId("mode-btn-agent")).toHaveAttribute("aria-checked", "true");
+  fireEvent.click(screen.getByTestId("mode-btn-plan"));
+  expect(onChangeMode).toHaveBeenCalledWith("plan");
 });

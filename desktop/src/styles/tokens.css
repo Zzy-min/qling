@@ -1,67 +1,70 @@
 /* ============================================================
- * Qling Desktop — Design Tokens (Codex / Claude Desktop Craft)
- * Warm Obsidian (Dark default) & Warm Alabaster (Light)
+ * Qling Studio — Design Tokens 「青瓷 · 墨玉」(Celadon & Inkstone)
+ * Inkstone Dark (default) & Porcelain Light
  * ============================================================ */
 
 :root,
 :root[data-theme="dark"] {
   color-scheme: dark;
 
-  /* Canvas & surfaces */
-  --bg-app: #141413;
-  --bg-sidebar: #1a1917;
-  --bg-surface: #1f1e1c;
-  --bg-surface-hover: #262421;
-  --bg-elevated: #2b2926;
-  --bg-code: #111110;
-  --bg-composer: #1c1b19;
-  --bg-user-bubble: #262420;
+  /* Canvas & surfaces (Inkstone) */
+  --bg-app: #0c0f12;
+  --bg-sidebar: #101419;
+  --bg-surface: #151b21;
+  --bg-surface-hover: #212a34;
+  --bg-elevated: #1b222a;
+  --bg-code: #0a0d10;
+  --bg-composer: #141920;
+  --bg-user-bubble: #1b222a;
 
   /* Hairlines & borders */
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-default: rgba(255, 255, 255, 0.12);
-  --border-strong: rgba(255, 255, 255, 0.22);
+  --border-subtle: rgba(226, 232, 240, 0.07);
+  --border-default: rgba(226, 232, 240, 0.12);
+  --border-strong: rgba(226, 232, 240, 0.22);
 
   /* Ink hierarchy */
-  --text-primary: #eceae4;
-  --text-secondary: #a8a49c;
-  --text-tertiary: #78746c;
+  --text-primary: #edf2f7;
+  --text-secondary: #94a3b8;
+  --text-tertiary: #64748b;
 
-  /* Brand & semantic accents (restrained warm terracotta) */
-  --accent: #d97757;
-  --accent-hover: #e58667;
-  --accent-soft: rgba(217, 119, 87, 0.14);
-  --accent-border: rgba(217, 119, 87, 0.36);
+  /* Signature Qling Celadon Jade */
+  --accent: #2dd4bf;
+  --accent-hover: #5eead4;
+  --accent-ink: #5eead4;
+  --accent-on: #061311;
+  --accent-soft: rgba(45, 212, 191, 0.11);
+  --accent-border: rgba(45, 212, 191, 0.34);
 
-  --status-ok: #4ade80;
-  --status-ok-soft: rgba(74, 222, 128, 0.12);
+  --status-ok: #34d399;
+  --status-ok-soft: rgba(52, 211, 153, 0.12);
   --status-warn: #f59e0b;
   --status-warn-soft: rgba(245, 158, 11, 0.13);
-  --status-err: #f87171;
-  --status-err-soft: rgba(248, 113, 113, 0.13);
+  --status-warn-border: rgba(245, 158, 11, 0.36);
+  --status-err: #fb7185;
+  --status-err-soft: rgba(251, 113, 133, 0.12);
   --status-info: #60a5fa;
-  --status-info-soft: rgba(96, 165, 250, 0.13);
+  --status-info-soft: rgba(96, 165, 250, 0.12);
 
   /* Diff colors */
-  --diff-add-bg: rgba(74, 222, 128, 0.11);
-  --diff-add-ink: #86efac;
-  --diff-del-bg: rgba(248, 113, 113, 0.12);
-  --diff-del-ink: #fca5a5;
+  --diff-add-bg: rgba(52, 211, 153, 0.11);
+  --diff-add-ink: #6ee7b7;
+  --diff-del-bg: rgba(251, 113, 133, 0.11);
+  --diff-del-ink: #fda4af;
   --diff-hunk-bg: rgba(96, 165, 250, 0.09);
   --diff-hunk-ink: #93c5fd;
 
   /* Elevation & shadows */
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.42);
-  --shadow-lg: 0 20px 48px rgba(0, 0, 0, 0.58);
+  --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.65);
 
   /* Typography */
-  --font-sans: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Courier New", monospace;
+  --font-sans: "Inter", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, "Courier New", monospace;
   --font-scale: 1;
 
   /* Geometry, spacing, z-index, density & motion */
-  --titlebar-h: 38px;
+  --titlebar-h: 42px;
   --statusbar-h: 24px;
   --space-1: 4px;
   --space-2: 8px;
@@ -92,50 +95,53 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  --bg-app: #faf9f5;
-  --bg-sidebar: #f2f0e8;
+  --bg-app: #f6f8f7;
+  --bg-sidebar: #eef2f0;
   --bg-surface: #ffffff;
-  --bg-surface-hover: #f5f3ec;
-  --bg-elevated: #ece9df;
-  --bg-code: #f5f4ee;
+  --bg-surface-hover: #e6ece9;
+  --bg-elevated: #f1f5f3;
+  --bg-code: #f4f6f5;
   --bg-composer: #ffffff;
-  --bg-user-bubble: #efeae0;
+  --bg-user-bubble: #eaf0ed;
 
-  --border-subtle: rgba(20, 20, 19, 0.08);
-  --border-default: rgba(20, 20, 19, 0.13);
-  --border-strong: rgba(20, 20, 19, 0.24);
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-default: rgba(15, 23, 42, 0.13);
+  --border-strong: rgba(15, 23, 42, 0.24);
 
-  --text-primary: #1a1917;
-  --text-secondary: #57534e;
-  --text-tertiary: #847f77;
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-tertiary: #64748b;
 
-  --accent: #c45d3b;
-  --accent-hover: #ad4d2d;
-  --accent-soft: rgba(196, 93, 59, 0.11);
-  --accent-border: rgba(196, 93, 59, 0.34);
+  --accent: #0d9488;
+  --accent-hover: #0f766e;
+  --accent-ink: #0f766e;
+  --accent-on: #ffffff;
+  --accent-soft: rgba(13, 148, 136, 0.1);
+  --accent-border: rgba(13, 148, 136, 0.34);
 
-  --status-ok: #15803d;
-  --status-ok-soft: rgba(21, 128, 61, 0.1);
-  --status-warn: #b45309;
-  --status-warn-soft: rgba(180, 83, 9, 0.1);
-  --status-err: #dc2626;
-  --status-err-soft: rgba(220, 38, 38, 0.1);
+  --status-ok: #059669;
+  --status-ok-soft: rgba(5, 150, 105, 0.1);
+  --status-warn: #d97706;
+  --status-warn-soft: rgba(217, 119, 6, 0.1);
+  --status-warn-border: rgba(217, 119, 6, 0.34);
+  --status-err: #e11d48;
+  --status-err-soft: rgba(225, 29, 72, 0.1);
   --status-info: #2563eb;
   --status-info-soft: rgba(37, 99, 235, 0.1);
 
-  --diff-add-bg: rgba(22, 163, 74, 0.1);
-  --diff-add-ink: #166534;
-  --diff-del-bg: rgba(220, 38, 38, 0.1);
-  --diff-del-ink: #991b1b;
+  --diff-add-bg: rgba(5, 150, 105, 0.1);
+  --diff-add-ink: #065f46;
+  --diff-del-bg: rgba(225, 29, 72, 0.09);
+  --diff-del-ink: #9f1239;
   --diff-hunk-bg: rgba(37, 99, 235, 0.08);
   --diff-hunk-ink: #1d4ed8;
 
-  --shadow-sm: 0 1px 2px rgba(20, 20, 19, 0.06);
-  --shadow-md: 0 8px 24px rgba(20, 20, 19, 0.1);
-  --shadow-lg: 0 20px 48px rgba(20, 20, 19, 0.16);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 8px 24px rgba(15, 23, 42, 0.09);
+  --shadow-lg: 0 20px 56px rgba(15, 23, 42, 0.18);
 
-  --scroll-thumb: rgba(20, 20, 19, 0.16);
-  --scroll-thumb-hover: rgba(20, 20, 19, 0.28);
+  --scroll-thumb: rgba(15, 23, 42, 0.16);
+  --scroll-thumb-hover: rgba(15, 23, 42, 0.28);
 }
 
 :root[data-font-size="sm"] { --font-scale: 0.92; }
