@@ -12,7 +12,7 @@ import {
   type SandboxCapabilities,
   type SandboxDriver,
   type SandboxPathCheck,
-} from "./sandbox-driver.js";
+} from "./sandbox-types.js";
 
 export type MxcBackendMode = "mxc-process" | "mxc-session" | "docker-microvm";
 export type ContainerCliBackend = "wxc-exec" | "mxc" | "docker" | "bwrap" | "seatbelt";
@@ -97,8 +97,9 @@ export function clearDockerDaemonProbeCache(): void {
 
 function isDockerDaemonReachable(binaryPath: string, env: NodeJS.ProcessEnv): boolean {
   if (env.QLING_DOCKER_DAEMON_PROBE === "skip") return true;
+  const cacheKey = `${binaryPath}\0${env.DOCKER_HOST ?? ""}\0${env.DOCKER_CONTEXT ?? ""}`;
   const now = Date.now();
-  const cached = dockerDaemonProbeCache.get(binaryPath);
+  const cached = dockerDaemonProbeCache.get(cacheKey);
   if (cached && now - cached.checkedAt < DOCKER_DAEMON_PROBE_TTL_MS) {
     return cached.ok;
   }
@@ -109,10 +110,10 @@ function isDockerDaemonReachable(binaryPath: string, env: NodeJS.ProcessEnv): bo
       stdio: "ignore",
       windowsHide: true,
     });
-    dockerDaemonProbeCache.set(binaryPath, { ok: true, checkedAt: now });
+    dockerDaemonProbeCache.set(cacheKey, { ok: true, checkedAt: now });
     return true;
   } catch {
-    dockerDaemonProbeCache.set(binaryPath, { ok: false, checkedAt: now });
+    dockerDaemonProbeCache.set(cacheKey, { ok: false, checkedAt: now });
     return false;
   }
 }

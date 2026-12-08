@@ -7,7 +7,11 @@ import path from "node:path";
 import { applyPromptCacheToPayload, isGeminiModel } from "../../dist/providers/llm-client.js";
 import { checkPlanModeToolGate, isBashCommandReadOnly } from "../../dist/agent/tool-masking.js";
 import { hasUntrustedProxyHeaders, isAllowedLoopbackHostHeader } from "../../dist/daemon-security.js";
-import { sanitizeWorktreeName, removeManagedWorktree } from "../../dist/desktop/worktree-service.js";
+import {
+  resolveManagedWorktreesRoot,
+  sanitizeWorktreeName,
+  removeManagedWorktree,
+} from "../../dist/desktop/worktree-service.js";
 import { createVimState, stepVimState } from "../../dist/tui/vim-mode.js";
 import { TeamBudgetEnforcer } from "../../ee/dist/budget/team-budget-proxy.js";
 import { EnterpriseAuditArchive } from "../../ee/dist/audit/audit-archive.js";
@@ -91,6 +95,15 @@ describe("Property-Based Bug & Invariant Suite (I2-I8)", () => {
     }
     assert.equal(isBashCommandReadOnly("git status --short"), true);
     assert.equal(isBashCommandReadOnly("ls -la src"), true);
+    assert.equal(isBashCommandReadOnly("git branch -a"), true);
+    assert.equal(isBashCommandReadOnly("git tag -l v1.*"), true);
+    assert.equal(isBashCommandReadOnly("env rm -rf /"), false);
+    assert.equal(isBashCommandReadOnly("git branch new-branch"), false);
+    assert.equal(isBashCommandReadOnly("git tag v1.0"), false);
+    assert.equal(isBashCommandReadOnly("git diff --output=/tmp/evil"), false);
+    assert.equal(checkPlanModeToolGate("browser_act", { action: "click" }, "plan").allowed, false);
+    assert.equal(checkPlanModeToolGate("url_fetch", { url: "https://example.com", method: "POST" }, "plan").allowed, false);
+    assert.equal(checkPlanModeToolGate("url_fetch", { url: "https://example.com", method: "GET" }, "plan").allowed, true);
   });
 
   it("Property 3 (300 samples): Daemon Loopback Host RFC 9110 & Proxy Header defense", () => {
@@ -180,6 +193,8 @@ describe("Property-Based Bug & Invariant Suite (I2-I8)", () => {
     assert.equal(sanitizeWorktreeName("feat-123"), "feat-123");
 
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-wt-pbt-"));
+    const managedRoot = resolveManagedWorktreesRoot(tmpDir);
+    assert.equal(managedRoot.startsWith(tmpDir + path.sep), false);
     try {
       const { execFileSync } = await import("node:child_process");
       execFileSync("git", ["init"], { cwd: tmpDir, stdio: "ignore" });
@@ -189,7 +204,6 @@ describe("Property-Based Bug & Invariant Suite (I2-I8)", () => {
       execFileSync("git", ["add", "README.md"], { cwd: tmpDir, stdio: "ignore" });
       execFileSync("git", ["commit", "-m", "init"], { cwd: tmpDir, stdio: "ignore" });
 
-      const managedRoot = path.join(tmpDir, ".qling-worktrees");
       await fs.mkdir(managedRoot, { recursive: true });
       const activeTarget = path.join(managedRoot, "wt-active");
       await fs.mkdir(activeTarget, { recursive: true });
@@ -201,6 +215,7 @@ describe("Property-Based Bug & Invariant Suite (I2-I8)", () => {
         /active session/,
       );
     } finally {
+      await fs.rm(managedRoot, { recursive: true, force: true });
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });

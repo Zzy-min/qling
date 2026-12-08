@@ -27,6 +27,7 @@ function parseArgs(argv) {
     pruneImagesEvery: 10,
     retries: 2,
     timeoutMs: 8 * 60_000,
+    officialReport: "",
   };
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "--tasks") args.tasks = argv[++i] ?? "";
@@ -40,6 +41,7 @@ function parseArgs(argv) {
     else if (argv[i] === "--prune-images-every") args.pruneImagesEvery = Math.max(0, Number(argv[++i] ?? args.pruneImagesEvery) || 0);
     else if (argv[i] === "--retries") args.retries = Number(argv[++i] ?? args.retries);
     else if (argv[i] === "--timeout-ms") args.timeoutMs = Number(argv[++i] ?? args.timeoutMs) || args.timeoutMs;
+    else if (argv[i] === "--official-report") args.officialReport = argv[++i] ?? "";
   }
   return args;
 }
@@ -48,6 +50,14 @@ const opts = parseArgs(process.argv.slice(2));
 if (!opts.tasks) {
   console.error("Usage: node benchmarks/swebench/run_qling_swebench.mjs --tasks <tasks.json> --out <predictions.jsonl>");
   process.exit(1);
+}
+
+let officialResolvedIds = null;
+if (opts.officialReport) {
+  const report = JSON.parse(await fs.readFile(path.resolve(opts.officialReport), "utf8"));
+  if (Array.isArray(report?.resolved_ids)) {
+    officialResolvedIds = new Set(report.resolved_ids.map(String));
+  }
 }
 
 const outPath = path.resolve(opts.out);
@@ -90,16 +100,26 @@ for (let idx = 0; idx < tasks.length; idx++) {
   const prevBytes = prevPred ? Buffer.byteLength(prevPred.model_patch || "", "utf8") : 0;
   if (opts.resume && prevPred && (!opts.retryEmpty || prevBytes > 0)) {
     predictions.push(prevPred);
-    const prevMetric = existingMetrics.get(task.instance_id) ?? {
-      suite: opts.suite,
-      taskId: task.instance_id,
-      resolved: prevBytes > 0,
-      durationMs: 0,
-      cacheHitRate: 0,
-      costUsd: 0,
-      costCny: 0,
-    };
-    metrics.push(prevMetric);
+    const prevMetric = existingMetrics.get(task.instance_id);
+    const resumedMetric = prevMetric
+      ? {
+          ...prevMetric,
+          patchGenerated: prevMetric.patchGenerated ?? prevBytes > 0,
+          resolved: officialResolvedIds ? officialResolvedIds.has(task.instance_id) : false,
+          evaluationStatus: officialResolvedIds ? "verified" : "pending_official_eval",
+        }
+      : {
+          suite: opts.suite,
+          taskId: task.instance_id,
+          patchGenerated: prevBytes > 0,
+          resolved: officialResolvedIds ? officialResolvedIds.has(task.instance_id) : false,
+          evaluationStatus: officialResolvedIds ? "verified" : "pending_official_eval",
+          durationMs: 0,
+          cacheHitRate: 0,
+          costUsd: 0,
+          costCny: 0,
+        };
+    metrics.push(resumedMetric);
     console.log(`[${idx + 1}/${tasks.length}] ${task.instance_id} (resumed, patchBytes=${prevBytes})`);
     continue;
   }
@@ -116,12 +136,15 @@ for (let idx = 0; idx < tasks.length; idx++) {
   const metric = {
     suite: opts.suite,
     taskId: task.instance_id,
-    resolved: res.telemetry.ok && res.telemetry.patchBytes > 0,
+    patchGenerated: res.telemetry.patchBytes > 0,
+    resolved: officialResolvedIds ? officialResolvedIds.has(task.instance_id) : false,
+    evaluationStatus: officialResolvedIds ? "verified" : "pending_official_eval",
     durationMs: res.telemetry.durationMs,
     cacheHitRate: res.telemetry.cacheHitRate,
     costUsd: res.telemetry.costUsd,
     costCny: res.telemetry.costCny,
     attempts: res.telemetry.attempts,
+    ...(res.telemetry.authError ? { authError: true } : {}),
     ...(res.telemetry.errorSummary ? { errorSummary: res.telemetry.errorSummary } : {}),
   };
   metrics.push(metric);
@@ -136,7 +159,7 @@ for (let idx = 0; idx < tasks.length; idx++) {
     `[${idx + 1}/${tasks.length}] ${task.instance_id} ok=${res.telemetry.ok} patchBytes=${res.telemetry.patchBytes} durationMs=${res.telemetry.durationMs} costUsd=${res.telemetry.costUsd.toFixed(5)}`,
   );
 
-  if (res.telemetry.errorSummary && AUTH_ERROR_RE.test(res.telemetry.errorSummary)) {
+  if (res.telemetry.authError || (res.telemetry.errorSummary && AUTH_ERROR_RE.test(res.telemetry.errorSummary))) {
     console.error(`[swebench] Auth expired or missing (${res.telemetry.errorSummary}); stopping batch cleanly for --resume.`);
     process.exit(3);
   }

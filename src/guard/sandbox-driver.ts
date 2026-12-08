@@ -5,95 +5,25 @@
 
 import path from "node:path";
 import {
+  SoftPathSandboxDriver,
+  type SandboxCapabilities,
+  type SandboxDriver,
+  type SandboxDriverKind,
+  type SandboxPathCheck,
+} from "./sandbox-types.js";
+import {
   detectMxcRuntime,
   detectOsContainerRuntime,
   MxcSandboxDriver,
 } from "./mxc-sandbox-adapter.js";
 
-export type SandboxDriverKind =
-  | "soft-path"
-  | "mxc-process"
-  | "mxc-session"
-  | "docker-microvm";
-
-export interface SandboxCapabilities {
-  kind: SandboxDriverKind;
-  osIsolated: boolean;
-  networkProxySupported: boolean;
-  sessionIsolated: boolean;
-  available: boolean;
-  note?: string;
-}
-
-export interface SandboxPathCheck {
-  allowed: boolean;
-  resolvedPath: string;
-  reason?: string;
-}
-
-export interface SandboxDriver {
-  readonly kind: SandboxDriverKind;
-  capabilities(): SandboxCapabilities;
-  checkWritePath(
-    targetPath: string,
-    workspaceDir: string,
-    options?: { allowSensitive?: boolean }
-  ): SandboxPathCheck;
-}
-
-function normalizeForPlatform(p: string): string {
-  const resolved = path.resolve(p);
-  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
-}
-
-const SENSITIVE_BASENAMES = new Set([".env", ".env.local", ".env.production", ".env.development"]);
-
-export class SoftPathSandboxDriver implements SandboxDriver {
-  readonly kind: SandboxDriverKind = "soft-path";
-
-  capabilities(): SandboxCapabilities {
-    return {
-      kind: "soft-path",
-      osIsolated: false,
-      networkProxySupported: false,
-      sessionIsolated: false,
-      available: true,
-      note: "Workspace path containment & sensitive file check (v1.6 baseline)",
-    };
-  }
-
-  checkWritePath(
-    targetPath: string,
-    workspaceDir: string,
-    options?: { allowSensitive?: boolean }
-  ): SandboxPathCheck {
-    const resolvedTarget = path.resolve(workspaceDir, targetPath);
-    const normTarget = normalizeForPlatform(resolvedTarget);
-    const normWorkspace = normalizeForPlatform(workspaceDir);
-    const rel = path.relative(normWorkspace, normTarget);
-
-    if (rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))) {
-      const base = path.basename(resolvedTarget).toLowerCase();
-      if (!options?.allowSensitive && (SENSITIVE_BASENAMES.has(base) || base.startsWith(".env."))) {
-        return {
-          allowed: false,
-          resolvedPath: resolvedTarget,
-          reason: `sensitive_file_blocked:${base}`,
-        };
-      }
-      return {
-        allowed: true,
-        resolvedPath: resolvedTarget,
-      };
-    }
-
-    return {
-      allowed: false,
-      resolvedPath: resolvedTarget,
-      reason: "outside_workspace_boundary",
-    };
-  }
-}
+export {
+  SoftPathSandboxDriver,
+  type SandboxCapabilities,
+  type SandboxDriver,
+  type SandboxDriverKind,
+  type SandboxPathCheck,
+};
 
 export function resolveSandboxDriver(
   requestedKind?: SandboxDriverKind | "auto",

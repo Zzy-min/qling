@@ -3,7 +3,7 @@
 // 启用：QLING_SUBTASK_PARALLEL=1
 // ============================================================
 
-import type { SubtaskResult } from "./subtask.js";
+import type { SubtaskResult } from "./subtask-types.js";
 import type { ToolDefinition } from "../types.js";
 import { filterToolsForRole, normalizeSubAgentRole, type SubAgentRole } from "../agents/roles.js";
 

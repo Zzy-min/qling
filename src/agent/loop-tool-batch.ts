@@ -14,7 +14,7 @@ import type { loadWorkspaceTaskPlan } from "../plan/task-plan.js";
 type WorkspaceTaskPlan = NonNullable<Awaited<ReturnType<typeof loadWorkspaceTaskPlan>>>;
 import { distillSuccessfulBashPractices, logTurnTelemetry } from "./loop-telemetry.js";
 import { saveCheckpointSafely } from "./loop-checkpoint.js";
-import type { InnerLoopHost, InnerLoopOutcome } from "./main-loop.js";
+import type { InnerLoopHost, InnerLoopOutcome } from "./main-loop-types.js";
 
 function resolveGuardCategory(signal: EfficiencySignal): FailureCategory | undefined {
   if (signal.code === "PROGRESS_PHASE" || signal.disposition === "advise") return undefined;

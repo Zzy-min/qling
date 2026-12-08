@@ -61,6 +61,7 @@ import {
 } from "./loop-checkpoint.js";
 import { handleAssistantStopGates } from "./loop-stop-gates.js";
 import { executeToolBatchStep } from "./loop-tool-batch.js";
+import type { InnerLoopHost, InnerLoopOutcome } from "./main-loop-types.js";
 
 export {
   applyProviderUsage,
@@ -76,112 +77,7 @@ export {
   resolveCheckpointMinIntervalMs,
 } from "./loop-checkpoint.js";
 
-export interface InnerLoopHost {
-  messages: Message[];
-  turnCount: number;
-  sessionId: string;
-  sessionLeaseToken?: string;
-  maxIterations: number;
-  iterationPolicy?: "fixed" | "continuous";
-  maxModelTurns?: number;
-  /** Shared across automatic provider/recovery reentry, renewed only for a user execution/resume. */
-  iterationBudget?: { modelTurns: number; checkpointedTurns?: number; initialToolCalls?: number };
-  /** Explicit user cancellation, not an operator pause's AbortSignal. */
-  isCanceled?: () => boolean;
-  /** Optional AbortSignal forwarded to tool execution for immediate cancellation. */
-  signal?: AbortSignal;
-  toolRepeatLimit: number;
-  parseRetries: number;
-  verificationCommand: string | null;
-  counters: TokenCounters;
-  compactionCount: number;
-  toolCallTotal: number;
-  toolFailureTotal: number;
-  retryCountTotal: number;
-  loggingFormat: "text" | "json";
-  activeRunId?: string;
-
-  compactor: ContextCompactor;
-  pipeline: ToolPipeline;
-  tools: ToolDefinition[];
-  guardConfig: GuardConfig;
-  channel: Channel | null;
-  approvalGate: ApprovalGate;
-  knowledgeAdapter: KnowledgeAgentAdapter;
-  memoryStore: MemoryStore;
-  workspaceDir: string;
-  fileStateDir: string;
-  ownedPaths?: string[];
-  workflowRuntime: WorkflowRuntime;
-  executionEventBus: ExecutionEventBus;
-  recoveryController: RecoveryController;
-  verifier: VerificationAgent;
-  usageLedger?: UsageLedger;
-  dispatchTool?: ToolDispatcher;
-  recordRuntimeTool?: import("../agent/tool-orchestrator.js").ToolOrchestratorDeps["recordRuntimeTool"];
-  checkpointStore?: RunCheckpointStore;
-  initialProgressState?: ProgressState;
-  /** Optional guard tuning for hosts that own their own iteration bounds (SDK/tests). */
-  efficiencyOptions?: Partial<RunEfficiencyOptions>;
-  deterministicVerificationAvailable?: boolean;
-  requireWorkspaceMutation?: boolean;
-  /** Hosts that own their own completion policy can turn the result evaluator off. */
-  enforceResultEvaluation?: boolean;
-  allowReasoningFallback?: boolean;
-  projectProfile?: ProjectProfile;
-
-  buildSystemPrompt: () => Promise<string>;
-  chat: (systemPrompt: string, overrides?: Record<string, unknown>) => Promise<LlmChatResponse>;
-  emit: (event: string, ...args: unknown[]) => void;
-  runVerificationCommand: (cmd: string, runtime?: "native" | "wsl") => Promise<{ code: number; stdout: string; stderr: string }>;
-  getRecoveryState: () => RecoveryState | null;
-  reflectiveThink: (tc: ToolCall) => Promise<{ decision: ReflectionDecision; reason: string }>;
-  checkAutoDream: () => Promise<void>;
-  /** Stop hooks are fail-open. Absent runner means the turn ends normally. */
-  runStopHook?: (input: {
-    lastAssistantText: string;
-    stopHookActive: boolean;
-  }) => Promise<{ blocked?: boolean; reason?: string }>;
-  /** Persist messages after a tool batch. Must not be awaited by the loop. */
-  checkpointSession?: () => Promise<unknown>;
-  /**
-   * Directory for the mid-turn snapshot. Empty or relative values must not be
-   * resolved against cwd. Falls back to fileStateDir when omitted.
-   */
-  checkpointStateDir?: string | null;
-}
-
-/**
- * Inner maxIterations loop: compact → prompt → chat → tools → verify.
- * Mutates host.messages / counters / turnCount in place.
- */
-export type InnerLoopOutcome =
-  | {
-      status: "succeeded";
-      text: string;
-      completionStatus?: TaskCompletionStatus;
-      strategyTier?: ExecutionStrategyTier;
-      decisionLedger?: DecisionRecord[];
-      verificationEvidence?: string[];
-    }
-  | {
-      status: "paused";
-      text: string;
-      completionStatus?: TaskCompletionStatus;
-      strategyTier?: ExecutionStrategyTier;
-      decisionLedger?: DecisionRecord[];
-      /** 本次暂停是模型诚实报告的阻塞，而不是被判定器驳回。 */
-      honestBlocked?: boolean;
-      evidenceTier?: string;
-    }
-  | {
-      status: "exhausted";
-      text: string;
-      iterations: number;
-      completionStatus?: TaskCompletionStatus;
-      strategyTier?: ExecutionStrategyTier;
-      decisionLedger?: DecisionRecord[];
-    };
+export type { InnerLoopHost, InnerLoopOutcome };
 
 export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerLoopOutcome> {
   const toolSignatureCounts = new Map<string, number>();

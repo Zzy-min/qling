@@ -12,7 +12,7 @@ import axios from "axios";
 
 import { AgentLoop, type LlmSessionPatch } from "../agent-loop.js";
 import { applyConfigToProcessEnv, loadQlingConfig, type QlingConfig } from "../config.js";
-import { loadHostEnvFiles } from "./host.js";
+import { loadHostEnvFiles } from "./host-env.js";
 import { buildDoctorReport } from "../doctor.js";
 import type { ExecutionEvent, RecoveryState, RunOutcome } from "../execution/types.js";
 import { listMcpPresets } from "../mcp/presets.js";

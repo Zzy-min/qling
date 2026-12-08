@@ -2,7 +2,7 @@ import type { AxiosInstance } from 'axios';
 import type { Message, PromptCacheEnvelope, ToolDefinition, RawToolCall } from '../types.js';
 import { toResponsesUserContent } from '../providers/multimodal.js';
 import { extractProviderUsage } from '../token-usage.js';
-import type { LlmChatResponse, LlmStreamCallbacks } from './llm-client.js';
+import type { LlmChatResponse, LlmStreamCallbacks } from './llm-types.js';
 import { resolveStreamIdleMs } from './model-retry.js';
 
 export function responsesPayload(input: { model: string; systemPrompt: string; messages: Message[]; tools: ToolDefinition[]; promptCache?: PromptCacheEnvelope }): Record<string, unknown> {

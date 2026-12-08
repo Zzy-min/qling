@@ -4,7 +4,7 @@
 // ============================================================
 
 import type { AgentConfig } from "../types.js";
-import { AgentLoop } from "../agent-loop.js";
+import { createSubtaskAgentLoop } from "./subtask-agent-factory.js";
 import type { TaskCompletionStatus } from "../execution/types.js";
 import {
   type SubAgentRole,
@@ -23,48 +23,13 @@ import { getSubagentParentScope } from "../runtime/subagent-scope.js";
 import type { SubagentHookRunner } from "../runtime/subagent-scope.js";
 import { sealSubagentTools } from "./subtask-parallel.js";
 
-export interface SubtaskConfig {
-  task: string;
-  parentContext?: string;
-  maxIterations?: number;
-  depth?: number;
-  tools?: AgentConfig["tools"];
-  timeoutMs?: number;
-  /** explore | implement | review */
-  role?: SubAgentRole | string;
-}
+import {
+  type SubtaskConfig,
+  type SubtaskFailureReason,
+  type SubtaskResult,
+} from "./subtask-types.js";
 
-export interface SubtaskResult {
-  success: boolean;
-  output: string;
-  iterations: number;
-  durationMs: number;
-  role: SubAgentRole;
-  filesTouched: string[];
-  /** 已格式化的回传契约（父代理应优先使用） */
-  contractText: string;
-  usage: UsageLedgerSnapshot;
-  usageIsIncomplete: boolean;
-  backgroundTaskId?: string;
-  /**
-   * 子代理自报的完成判定（来自 AgentLoop 的结果判定器）。
-   * success 只有在判定为 completed 且确有产出时才为 true；
-   * 这里保留原始判定，方便父代理区分"跑完了"和"跑完了但没做成"。
-   */
-  completionStatus?: TaskCompletionStatus;
-  /** success=false 时的机器可读原因 */
-  failureReason?: SubtaskFailureReason;
-}
-
-export type SubtaskFailureReason =
-  | "empty_output"
-  | "incomplete"
-  | "partially_completed"
-  | "failed"
-  | "canceled"
-  | "exhausted"
-  | "paused"
-  | "run_error";
+export type { SubtaskConfig, SubtaskFailureReason, SubtaskResult };
 
 interface TimeoutController {
   setTimeout(callback: () => void, timeoutMs: number): unknown;
@@ -140,7 +105,7 @@ export class SubtaskRunner {
       },
     };
 
-    const subAgent = new AgentLoop(subtaskConfig);
+    const subAgent = createSubtaskAgentLoop(subtaskConfig);
     await subAgent.waitForInit();
     subAgent.setTools(sealSubagentTools(subAgent.getTools(), role));
     if (hookRunner) {

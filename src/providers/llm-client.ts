@@ -25,26 +25,9 @@ import {
 } from "./model-retry.js";
 import { endpointHost } from "./resolve-llm.js";
 
-export interface LlmChatOverrides {
-  max_tokens?: number;
-  temperature?: number;
-  [key: string]: unknown;
-}
+import type { LlmChatOverrides, LlmChatResponse, LlmStreamCallbacks } from "./llm-types.js";
 
-export interface LlmChatResponse {
-  content: string;
-  reasoning_content?: string;
-  tool_calls?: RawToolCall[];
-  usage?: ChatUsage;
-  streamed?: boolean;
-  finishReason?: string;
-}
-
-export interface LlmStreamCallbacks {
-  stream?: boolean;
-  onTextDelta?: (delta: string) => void;
-  onStreamFallback?: (reason: string) => void;
-}
+export type { LlmChatOverrides, LlmChatResponse, LlmStreamCallbacks };
 
 export interface LlmClientOptions {
   endpoint: string;

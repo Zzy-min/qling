@@ -44,6 +44,7 @@ export interface SweBenchInstanceTelemetry {
   costCny: number;
   patchBytes: number;
   attempts: number;
+  authError?: boolean;
   errorSummary?: string;
 }
 
@@ -91,6 +92,7 @@ export interface SweBenchExecOutcome {
   costUsd?: number;
   costCny?: number;
   patch?: string;
+  authError?: boolean;
   errorSummary?: string;
 }
 
@@ -111,6 +113,7 @@ export function buildSweBenchChildEnv(
     QLING_GUARD_PERMISSIONS_DEFAULT: "allow",
     QLING_PERMISSIONS_MODE: "allow",
     QLING_TURBO_MODE: "true",
+    QLING_HEADLESS_RUN: "true",
     QLING_TRUST_ALL_WORKSPACES: "true",
     QLING_FEATURES_SEMANTIC_MEMORY: "false",
     QLING_RUN_DEADLINE_MS: String(deadlineMs),
@@ -147,7 +150,7 @@ export function parseHeadlessRunOutput(
   let completionTokens = 0;
   let cacheReadTokens = 0;
   let resultOk = exitedOk;
-  let errorSummary = "";
+  let fullErrorText = "";
 
   for (const line of stdoutText.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -171,13 +174,13 @@ export function parseHeadlessRunOutput(
 
       if (parsed.type === "result" && typeof parsed.ok === "boolean") {
         resultOk = parsed.ok;
-        if (!parsed.ok && !errorSummary && typeof parsed.result === "string" && parsed.result.trim()) {
-          errorSummary = parsed.result.trim().slice(0, 240);
+        if (!parsed.ok && !fullErrorText && typeof parsed.result === "string" && parsed.result.trim()) {
+          fullErrorText = parsed.result.trim();
         }
       }
       if (parsed.type === "error" && parsed.error && typeof parsed.error === "object") {
         const errObj = parsed.error as Record<string, unknown>;
-        errorSummary = String(errObj.message ?? errObj.code ?? "").slice(0, 240);
+        fullErrorText = String(errObj.message ?? errObj.code ?? "").trim();
       }
     } catch {
       // ignore non-json stdout line
@@ -198,8 +201,22 @@ export function parseHeadlessRunOutput(
     }
   }
 
-  if (!resultOk && !errorSummary && stderrText.trim()) {
-    errorSummary = stderrText.trim().split(/\r?\n/).slice(-3).join(" | ").slice(0, 240);
+  const stderrTail = stderrText.trim();
+  const candidateFullText = fullErrorText || (!resultOk ? stderrTail : "");
+  const authMatch = candidateFullText ? AUTH_ERROR_RE.exec(candidateFullText) : null;
+  const authError = Boolean(authMatch);
+
+  let errorSummary = "";
+  if (fullErrorText) {
+    errorSummary =
+      authMatch && authMatch.index > 200
+        ? fullErrorText.slice(Math.max(0, authMatch.index - 60), authMatch.index + 180)
+        : fullErrorText.slice(0, 240);
+  } else if (!resultOk && stderrTail) {
+    errorSummary =
+      authMatch && authMatch.index > 200
+        ? stderrTail.slice(Math.max(0, authMatch.index - 60), authMatch.index + 180)
+        : stderrTail.split(/\r?\n/).slice(-3).join(" | ").slice(0, 240);
   }
 
   return {
@@ -207,6 +224,7 @@ export function parseHeadlessRunOutput(
     cacheHitRate,
     costUsd,
     costCny: Number((costUsd * 7.25).toFixed(4)),
+    ...(authError ? { authError: true } : {}),
     ...(errorSummary ? { errorSummary } : {}),
   };
 }
@@ -315,7 +333,7 @@ export async function runSweBenchInstance(
       modelPatch = execOutcome.patch ?? (await extractGitDiff(effectiveTask.repo_dir));
       const attemptDurationMs = Date.now() - attemptStart;
 
-      if (execOutcome.errorSummary && AUTH_ERROR_RE.test(execOutcome.errorSummary)) {
+      if (execOutcome.authError || (execOutcome.errorSummary && AUTH_ERROR_RE.test(execOutcome.errorSummary))) {
         break;
       }
 
@@ -353,6 +371,9 @@ export async function runSweBenchInstance(
       costCny,
       patchBytes: Buffer.byteLength(modelPatch, "utf8"),
       attempts,
+      ...(execOutcome.authError || (execOutcome.errorSummary && AUTH_ERROR_RE.test(execOutcome.errorSummary))
+        ? { authError: true }
+        : {}),
       ...(execOutcome.errorSummary ? { errorSummary: execOutcome.errorSummary } : {}),
     },
   };

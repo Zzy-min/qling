@@ -7,7 +7,7 @@ import type { AxiosInstance } from "axios";
 import { extractProviderUsage, type ChatUsage } from "../token-usage.js";
 import type { Message, PromptCacheEnvelope, RawToolCall, ToolDefinition } from "../types.js";
 import { toAnthropicUserBlocks } from "./multimodal.js";
-import type { LlmChatOverrides, LlmChatResponse, LlmStreamCallbacks } from "./llm-client.js";
+import type { LlmChatOverrides, LlmChatResponse, LlmStreamCallbacks } from "./llm-types.js";
 import { resolveStreamIdleMs } from "./model-retry.js";
 
 export function shouldUseAnthropicMessagesWire(provider?: string, endpoint?: string): boolean {

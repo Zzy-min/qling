@@ -26,7 +26,6 @@ const READONLY_HEAD_COMMANDS = new Set([
   "date",
   "echo",
   "printenv",
-  "env",
   "tree",
   "du",
   "df",
@@ -60,7 +59,39 @@ const PLAN_MUTATING_TOOLS = new Set([
   "move",
   "rename",
   "mkdir",
+  "browser_act",
+  "bg_kill",
+  "bg_reconcile",
+  "subtask",
+  "use_tool",
 ]);
+
+const READONLY_GIT_BRANCH_FLAGS = new Set([
+  "-a",
+  "--all",
+  "-r",
+  "--remotes",
+  "-v",
+  "-vv",
+  "--verbose",
+  "-l",
+  "--list",
+  "--show-current",
+  "--merged",
+  "--no-merged",
+  "--contains",
+  "--points-at",
+  "--sort",
+  "--format",
+  "--color",
+  "--no-color",
+  "--abbrev",
+  "--column",
+  "--no-column",
+]);
+
+const GIT_BRANCH_QUERY_FLAGS = new Set(["-l", "--list", "--contains", "--points-at", "--merged", "--no-merged"]);
+const GIT_TAG_QUERY_FLAGS = new Set(["-l", "--list", "--contains", "--points-at", "--merged", "--no-merged"]);
 
 const PLAN_READONLY_COMPUTER_ACTIONS = new Set(["list_windows", "capture", "wait"]);
 
@@ -80,11 +111,42 @@ export function isBashCommandReadOnly(cmd: string): boolean {
   if (head === "git") {
     const sub = (tokens[1] ?? "").toLowerCase();
     if (!READONLY_GIT_SUBCOMMANDS.has(sub)) return false;
-    if (sub === "branch" && /\s(-[dDmMcC]|--delete|--move|--copy)\b/.test(trimmed)) {
+    const rest = tokens.slice(2);
+    if (rest.some((tok) => tok === "--output" || tok.startsWith("--output=") || tok === "-o" || tok.startsWith("-o="))) {
       return false;
     }
-    if (sub === "tag" && /\s(-d|--delete|-f|--force|-a|-s)\b/.test(trimmed)) {
-      return false;
+    if (sub === "branch") {
+      if (/\s(-[dDmMcCfu]|--delete|--move|--copy|--force|--set-upstream-to|--unset-upstream|--edit-description|--track|--no-track)\b/.test(trimmed)) {
+        return false;
+      }
+      let hasQueryFlag = false;
+      let hasPositional = false;
+      for (const tok of rest) {
+        if (tok.startsWith("-")) {
+          const flagName = tok.split("=")[0] ?? tok;
+          if (!READONLY_GIT_BRANCH_FLAGS.has(flagName)) return false;
+          if (GIT_BRANCH_QUERY_FLAGS.has(flagName)) hasQueryFlag = true;
+        } else {
+          hasPositional = true;
+        }
+      }
+      if (hasPositional && !hasQueryFlag) return false;
+    }
+    if (sub === "tag") {
+      if (/\s(-[dfasumF]|--delete|--force|--annotate|--sign)\b/.test(trimmed)) {
+        return false;
+      }
+      let hasQueryFlag = false;
+      let hasPositional = false;
+      for (const tok of rest) {
+        if (tok.startsWith("-")) {
+          const flagName = tok.split("=")[0] ?? tok;
+          if (GIT_TAG_QUERY_FLAGS.has(flagName)) hasQueryFlag = true;
+        } else {
+          hasPositional = true;
+        }
+      }
+      if (hasPositional && !hasQueryFlag) return false;
     }
   }
   return true;
@@ -110,6 +172,16 @@ export function checkPlanModeToolGate(
       return {
         allowed: false,
         reason: `PLAN_MODE_READONLY_BLOCKED: computer_use action '${action || "unknown"}' is blocked in plan mode`,
+      };
+    }
+  }
+
+  if (toolName === "url_fetch") {
+    const method = String(args.method ?? "GET").trim().toUpperCase();
+    if (method !== "GET" && method !== "HEAD") {
+      return {
+        allowed: false,
+        reason: `PLAN_MODE_READONLY_BLOCKED: url_fetch method '${method}' is blocked in plan mode`,
       };
     }
   }

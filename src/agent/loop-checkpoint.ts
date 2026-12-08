@@ -5,7 +5,7 @@
 import path from "node:path";
 import type { RunCheckpoint } from "../runtime/run-checkpoint.js";
 import { stopHookMaxContinuations } from "../hooks/json-hooks.js";
-import type { InnerLoopHost } from "./main-loop.js";
+import type { InnerLoopHost } from "./main-loop-types.js";
 
 const checkpointSkipNoted = { done: false };
 const checkpointWarningState = { warned: false };

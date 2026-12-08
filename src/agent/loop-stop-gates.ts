@@ -19,7 +19,7 @@ import type { RunEfficiencyGuard } from "./run-efficiency.js";
 import { upsertSyntheticMessage } from "./synthetic-messages.js";
 import { logTurnTelemetry } from "./loop-telemetry.js";
 import { resolveStopHookGate } from "./loop-checkpoint.js";
-import type { InnerLoopHost, InnerLoopOutcome } from "./main-loop.js";
+import type { InnerLoopHost, InnerLoopOutcome } from "./main-loop-types.js";
 
 export interface StopGateContext {
   host: InnerLoopHost;

@@ -17,6 +17,11 @@ const execFileAsync = promisify(execFile);
 
 export const MANAGED_WORKTREES_DIR = ".qling-worktrees";
 
+export function resolveManagedWorktreesRoot(repoRoot: string): string {
+  const normalized = path.resolve(repoRoot);
+  return path.resolve(path.dirname(normalized), `.${path.basename(normalized)}-worktrees`);
+}
+
 function normalizePlatformPath(target: string): string {
   const resolved = path.resolve(target);
   return process.platform === "win32" ? resolved.toLowerCase() : resolved;
@@ -65,7 +70,7 @@ export async function listManagedWorktrees(workspaceDir: string): Promise<Deskto
   } catch {
     return [];
   }
-  const managedRoot = path.join(repoRoot, MANAGED_WORKTREES_DIR);
+  const managedRoot = resolveManagedWorktreesRoot(repoRoot);
   const { stdout } = await execFileAsync("git", ["worktree", "list", "--porcelain"], {
     cwd: repoRoot,
     timeout: 15_000,
@@ -108,7 +113,7 @@ export async function createManagedWorktree(
 ): Promise<DesktopWorktreeItem> {
   const repoRoot = await resolveGitRepoRoot(workspaceDir);
   const safeName = sanitizeWorktreeName(input.name);
-  const managedRoot = path.resolve(repoRoot, MANAGED_WORKTREES_DIR);
+  const managedRoot = resolveManagedWorktreesRoot(repoRoot);
   await mkdir(managedRoot, { recursive: true });
 
   const targetPath = path.resolve(managedRoot, safeName);
@@ -140,11 +145,11 @@ export async function removeManagedWorktree(
   options: { activeSessionWorkspaces?: string[]; force?: boolean } = {},
 ): Promise<{ removed: boolean; path: string }> {
   const repoRoot = await resolveGitRepoRoot(workspaceDir);
-  const managedRoot = path.resolve(repoRoot, MANAGED_WORKTREES_DIR);
+  const managedRoot = resolveManagedWorktreesRoot(repoRoot);
   const resolvedTarget = path.resolve(repoRoot, worktreePath);
 
   if (!isInsideDirectory(managedRoot, resolvedTarget)) {
-    throw new Error("Refusing to remove worktree outside .qling-worktrees");
+    throw new Error("Refusing to remove worktree outside managed worktrees directory");
   }
 
   // Unconditionally inspect lstat (without existsSync pre-check) so dangling symlinks are blocked.

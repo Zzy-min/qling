@@ -17,6 +17,7 @@ import {
   parseHeadlessRunOutput,
   runSweBenchInstance,
 } from "../../dist/eval/swebench-runner.js";
+import { aggregateBenchmarkScoreboard } from "../../dist/eval/benchmark-scoreboard.js";
 import {
   clearDockerDaemonProbeCache,
   detectOsContainerRuntime,
@@ -168,13 +169,14 @@ print("STRATIFIED_OK")
     }
   });
 
-  it("6. buildSweBenchChildEnv sets soft-path, turbo mode, allow permissions, and disables semantic memory", () => {
+  it("6. buildSweBenchChildEnv sets soft-path, turbo+headless mode, allow permissions, and disables semantic memory", () => {
     const env = buildSweBenchChildEnv({ FOO: "bar" }, 123456);
     assert.equal(env.FOO, "bar");
     assert.equal(env.QLING_SANDBOX_DRIVER, "soft-path");
     assert.equal(env.QLING_GUARD_PERMISSIONS_DEFAULT, "allow");
     assert.equal(env.QLING_PERMISSIONS_MODE, "allow");
     assert.equal(env.QLING_TURBO_MODE, "true");
+    assert.equal(env.QLING_HEADLESS_RUN, "true");
     assert.equal(env.QLING_TRUST_ALL_WORKSPACES, "true");
     assert.equal(env.QLING_FEATURES_SEMANTIC_MEMORY, "false");
     assert.equal(env.QLING_RUN_DEADLINE_MS, "123456");
@@ -199,10 +201,28 @@ print("STRATIFIED_OK")
     }
   });
 
-  it("8. HookManager honors QLING_TURBO_MODE='true' for complex bash while still blocking dangerous/planMode", async () => {
+  it("8. HookManager requires both QLING_TURBO_MODE and QLING_HEADLESS_RUN while blocking dangerous/planMode", async () => {
     const prevTurbo = process.env.QLING_TURBO_MODE;
+    const prevHeadless = process.env.QLING_HEADLESS_RUN;
     process.env.QLING_TURBO_MODE = "true";
+    delete process.env.QLING_HEADLESS_RUN;
     try {
+      const interactiveHooks = new HookManager([
+        {
+          name: "bash",
+          description: "run bash",
+          parameters: { type: "object", properties: {} },
+        },
+      ]);
+      assert.equal(interactiveHooks.isTurboMode(), false);
+      const interactiveDestructive = await interactiveHooks.runPreHook({
+        toolName: "bash",
+        toolCallId: "tc-0",
+        arguments: { command: "truncate -s 0 foo.log" },
+      });
+      assert.equal(interactiveDestructive.decision, "ask");
+
+      process.env.QLING_HEADLESS_RUN = "true";
       const hooks = new HookManager([
         {
           name: "bash",
@@ -210,13 +230,14 @@ print("STRATIFIED_OK")
           parameters: { type: "object", properties: {} },
         },
       ]);
+      assert.equal(hooks.isTurboMode(), true);
 
-      const complexOk = await hooks.runPreHook({
+      const destructiveAllowed = await hooks.runPreHook({
         toolName: "bash",
         toolCallId: "tc-1",
-        arguments: { command: "echo a | cat" },
+        arguments: { command: "truncate -s 0 foo.log" },
       });
-      assert.equal(complexOk.decision, "allow");
+      assert.equal(destructiveAllowed.decision, "allow");
 
       const dangerous = await hooks.runPreHook({
         toolName: "bash",
@@ -229,12 +250,14 @@ print("STRATIFIED_OK")
       const inPlan = await hooks.runPreHook({
         toolName: "bash",
         toolCallId: "tc-3",
-        arguments: { command: "echo a | cat" },
+        arguments: { command: "truncate -s 0 foo.log" },
       });
       assert.equal(inPlan.decision, "deny");
     } finally {
       if (prevTurbo === undefined) delete process.env.QLING_TURBO_MODE;
       else process.env.QLING_TURBO_MODE = prevTurbo;
+      if (prevHeadless === undefined) delete process.env.QLING_HEADLESS_RUN;
+      else process.env.QLING_HEADLESS_RUN = prevHeadless;
     }
   });
 
@@ -247,7 +270,61 @@ print("STRATIFIED_OK")
     const stderr = "[Metrics] enabled\n🚀 Dashboard 运行在: http://127.0.0.1:9999\n[MCP] Connected 1 servers, 3 tools";
     const parsed = parseHeadlessRunOutput(stdout, stderr, false);
     assert.equal(parsed.ok, false);
+    assert.equal(parsed.authError, true);
     assert.equal(parsed.errorSummary, "HTTP 401 Unauthorized: session expired");
     assert.equal(AUTH_ERROR_RE.test(parsed.errorSummary ?? ""), true);
+  });
+
+  it("10. detectOsContainerRuntime caches separately per DOCKER_HOST and DOCKER_CONTEXT", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-docker-ctx-"));
+    const dockerStubName = process.platform === "win32" ? "docker.exe" : "docker";
+    await fs.writeFile(path.join(tmpDir, dockerStubName), "stub", "utf8");
+    clearDockerDaemonProbeCache();
+    try {
+      const badCtx = detectOsContainerRuntime({ PATH: tmpDir, DOCKER_HOST: "tcp://127.0.0.1:99999" });
+      assert.equal(badCtx.available, false);
+
+      const skippedOtherCtx = detectOsContainerRuntime({
+        PATH: tmpDir,
+        DOCKER_HOST: "tcp://127.0.0.1:2375",
+        QLING_DOCKER_DAEMON_PROBE: "skip",
+      });
+      assert.equal(skippedOtherCtx.available, true);
+    } finally {
+      clearDockerDaemonProbeCache();
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("11. parseHeadlessRunOutput detects auth errors past char 300 before truncation", () => {
+    const longPrefix = "x".repeat(320);
+    const stdout = JSON.stringify({
+      type: "result",
+      ok: false,
+      result: `${longPrefix} HTTP 401 Unauthorized: 当前提供商缺少可用连接`,
+    });
+    const parsed = parseHeadlessRunOutput(stdout, "", false);
+    assert.equal(parsed.ok, false);
+    assert.equal(parsed.authError, true);
+    assert.ok(AUTH_ERROR_RE.test(parsed.errorSummary ?? ""));
+  });
+
+  it("12. aggregateBenchmarkScoreboard separates patchGeneratedTasks from official resolvedTasks", () => {
+    const board = aggregateBenchmarkScoreboard([
+      {
+        suite: "swe-bench-verified",
+        taskId: "t1",
+        resolved: true,
+        patchGenerated: true,
+        evaluationStatus: "pending_official_eval",
+        durationMs: 1000,
+        cacheHitRate: 0.8,
+        costUsd: 0.01,
+      },
+    ]);
+    assert.equal(board.suites[0].resolvedTasks, 0);
+    assert.equal(board.suites[0].verifiedTasks, 0);
+    assert.equal(board.suites[0].patchGeneratedTasks, 1);
+    assert.equal(board.suites[0].patchGeneratedRate, 1);
   });
 });

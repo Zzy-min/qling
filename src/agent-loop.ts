@@ -6,6 +6,7 @@
 import * as os from "os";
 import * as path from "path";
 import { buildToolRegistry } from "./tools/index.js";
+import { registerSubtaskAgentFactory } from "./agent/subtask-agent-factory.js";
 import { HookManager, ToolPipeline } from "./pipeline/hooks.js";
 import { buildDefaultRegistry } from "./pipeline/sections.js";
 import { MemoryStore } from "./memory.js";
@@ -791,3 +792,5 @@ export class AgentLoop extends AgentEventEmitter {
     emitModelRetryExecutionForHost(this.asProviderHost(), type, modelRetry);
   }
 }
+
+registerSubtaskAgentFactory((config) => new AgentLoop(config));
