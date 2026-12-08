@@ -209,8 +209,8 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
   }, []);
 
   const updateInspectorWidth = useCallback((w: number) => {
-    const viewportMax = typeof window !== "undefined" ? Math.floor(window.innerWidth * 0.75) : 960;
-    const maxW = Math.max(840, viewportMax);
+    const viewportW = typeof window !== "undefined" ? window.innerWidth : 1280;
+    const maxW = Math.max(360, viewportW - 300);
     const clamped = Math.max(300, Math.min(maxW, Math.round(w)));
     setInspectorWidth(clamped);
     writeStored("qling.inspectorWidth", clamped);

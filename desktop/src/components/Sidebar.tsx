@@ -123,7 +123,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCreateWorktree,
   onRemoveWorktree,
   locale = "zh",
-  onChangeLocale,
+  onChangeLocale: _onChangeLocale,
 }) => {
   const [searchOpen, setSearchOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -695,17 +695,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
             <span className="codex-row-kbd">Ctrl+,</span>
           </button>
-          {onChangeLocale ? (
-            <button
-              type="button"
-              className="mini-action-btn"
-              data-testid="locale-toggle-btn"
-              onClick={() => onChangeLocale(locale === "zh" ? "en" : "zh")}
-              title={t(locale, "languageLabel")}
-            >
-              {locale.toUpperCase()}
-            </button>
-          ) : null}
+
         </div>
       </div>
     </aside>

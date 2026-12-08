@@ -928,6 +928,13 @@ async function runSmokeCheck(win) {
       })()
     `);
     await new Promise((r) => setTimeout(r, 250));
+  } else if (SMOKE_VIEW === "settings-models") {
+    await win.webContents.executeJavaScript(`
+      (() => {
+        document.querySelector('[data-testid="nav-settings"]')?.click();
+      })()
+    `);
+    await new Promise((r) => setTimeout(r, 250));
   }
 
   if (SCREENSHOT_PATH) {

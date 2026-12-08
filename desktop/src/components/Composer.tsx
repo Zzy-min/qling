@@ -16,6 +16,7 @@ interface ComposerProps {
   provider: string;
   mode: DesktopAgentMode;
   presets: DesktopProviderPresetSummary[];
+  visibleModels?: string[] | null;
   sessionTokens: number;
   contextWindow: number | null;
   costUsd?: number;
@@ -39,6 +40,7 @@ export const Composer: React.FC<ComposerProps> = ({
   provider,
   mode,
   presets,
+  visibleModels,
   sessionTokens,
   contextWindow,
   costUsd,
@@ -95,7 +97,7 @@ export const Composer: React.FC<ComposerProps> = ({
 
   const sortedPresets = [...presets].sort((a, b) => Number(Boolean(b.available)) - Number(Boolean(a.available)));
   const modelOptions = sortedPresets.flatMap((p) =>
-    p.models.slice(0, 4).map((m) => ({
+    p.models.slice(0, 5).map((m) => ({
       key: `${p.id}::${m}`,
       label: `${p.available ? "● " : ""}${p.displayName} · ${m}`,
       provider: p.provider,
@@ -104,8 +106,12 @@ export const Composer: React.FC<ComposerProps> = ({
       available: Boolean(p.available),
     }))
   );
-  const availableModelOptions = modelOptions.filter((o) => o.available);
-  const unconfiguredModelOptions = modelOptions.filter((o) => !o.available);
+  const visibleSet = visibleModels && visibleModels.length > 0 ? new Set(visibleModels) : null;
+  const filteredModelOptions = visibleSet
+    ? modelOptions.filter((o) => visibleSet.has(`${o.provider}::${o.model}`) || (o.provider === provider && o.model === model))
+    : modelOptions;
+  const availableModelOptions = filteredModelOptions.filter((o) => o.available);
+  const unconfiguredModelOptions = filteredModelOptions.filter((o) => !o.available);
   const currentOptionValue =
     modelOptions.find((o) => o.provider === provider && o.model === model)?.key ?? "__current__";
 

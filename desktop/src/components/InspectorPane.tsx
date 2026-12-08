@@ -306,10 +306,10 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
               <button
                 type="button"
                 className={`codex-chrome-btn ${isWide ? "active" : ""}`}
-                title={isWide ? "还原侧边栏宽度" : "加宽侧边栏"}
+                title={isWide ? (locale === "en" ? "Restore inspector width" : "还原侧边栏宽度") : (locale === "en" ? "Expand inspector width" : "加宽侧边栏")}
                 aria-label={isWide ? "还原右侧栏宽度" : "加宽右侧栏"}
                 data-testid="inspector-expand-width"
-                onClick={() => onResizeWidth(isWide ? 380 : Math.max(760, Math.floor((typeof window !== "undefined" ? window.innerWidth : 1280) * 0.65)))}
+                onClick={() => onResizeWidth(isWide ? 380 : Math.max(640, Math.floor((typeof window !== "undefined" ? window.innerWidth : 1280) * 0.66)))}
               >
                 <IconMaximize size={13} />
               </button>

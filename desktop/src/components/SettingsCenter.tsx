@@ -7,6 +7,7 @@ import type {
 } from "@protocol";
 import type { DesktopBridgeClient } from "../lib/desktop-client";
 import type { DensityMode, FontScale, ThemeMode } from "../state/useDesktopWorkbench";
+import type { DesktopLocale } from "../lib/i18n";
 
 export type SettingsSection =
   | "models"
@@ -32,6 +33,10 @@ interface SettingsCenterProps {
   onChangePermissionMode: (mode: DesktopPermissionMode) => Promise<void>;
   onCompactContext: () => Promise<void>;
   onToast: (text: string, level?: "info" | "warn" | "error") => void;
+  locale?: DesktopLocale;
+  onChangeLocale?: (locale: DesktopLocale) => void;
+  visibleModels?: string[] | null;
+  onChangeVisibleModels?: (next: string[] | null) => void;
   initialSection?: SettingsSection;
   approvalsSlot?: React.ReactNode;
   computerUseSlot?: React.ReactNode;
@@ -50,6 +55,10 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
   onChangePermissionMode,
   onCompactContext,
   onToast,
+  locale = "zh",
+  onChangeLocale,
+  visibleModels = null,
+  onChangeVisibleModels,
   initialSection,
   approvalsSlot,
   computerUseSlot,
@@ -179,25 +188,26 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
     }
   };
 
+  const tr = (zh: string, en: string) => (locale === "en" ? en : zh);
   const navItems: Array<{ id: SettingsSection; label: string }> = [
-    { id: "models", label: "模型与 API 连接" },
-    { id: "mcp", label: "MCP 外部工具" },
-    { id: "skills", label: "Skills 技能库" },
-    { id: "permissions", label: "权限与安全策略" },
-    ...(approvalsSlot ? [{ id: "approvals" as const, label: "授权与急停治理" }] : []),
-    ...(computerUseSlot ? [{ id: "computerUse" as const, label: "桌面控制 (CUA)" }] : []),
-    { id: "memory", label: "记忆与上下文" },
-    { id: "appearance", label: "外观、字体与快捷键" },
-    { id: "diagnostics", label: "日志、存储与诊断" },
+    { id: "models", label: tr("模型与 API 连接", "Models & API") },
+    { id: "mcp", label: tr("MCP 外部工具", "MCP Servers") },
+    { id: "skills", label: tr("Skills 技能库", "Skills Library") },
+    { id: "permissions", label: tr("权限与安全策略", "Permissions & Guard") },
+    ...(approvalsSlot ? [{ id: "approvals" as const, label: tr("授权与急停治理", "Approvals & Kill Switch") }] : []),
+    ...(computerUseSlot ? [{ id: "computerUse" as const, label: tr("桌面控制 (CUA)", "Computer Use (CUA)") }] : []),
+    { id: "memory", label: tr("记忆与上下文", "Memory & Context") },
+    { id: "appearance", label: tr("外观、语言与快捷键", "Appearance, Language & Keys") },
+    { id: "diagnostics", label: tr("日志、存储与诊断", "Logs, Storage & Doctor") },
   ];
 
   return (
     <div className="full-view" data-testid="settings-center">
       <div className="view-header">
         <div>
-          <h1 className="view-title">设置与系统管理</h1>
+          <h1 className="view-title">{tr("设置与系统管理", "Settings & System")}</h1>
           <p className="view-subtitle">
-            统一管理模型提供商、MCP、Skills、安全权限、本地记忆与运行诊断。敏感凭据永不回传至渲染进程。
+            {tr("统一管理模型提供商、MCP、Skills、安全权限、本地记忆与运行诊断。敏感凭据永不回传至渲染进程。", "Manage model providers, MCP servers, Skills, permissions, memory, and diagnostics. API keys are write-only and never sent back to the renderer.")}
           </p>
         </div>
       </div>
@@ -231,7 +241,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
           {section === "models" ? (
             <>
               <div className="section-card">
-                <div className="field-label">快捷切换模型预设</div>
+                <div className="field-label">{tr("快捷切换模型预设", "Quick Model Presets")}</div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                   {(settings?.presets ?? []).map((p) => (
                     <button
@@ -253,28 +263,28 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
 
               <form className="section-card" onSubmit={(e) => void handleSaveProvider(e)}>
                 <div className="field-group">
-                  <label className="field-label" htmlFor="set-provider">Provider 标识</label>
+                  <label className="field-label" htmlFor="set-provider">{tr("Provider 标识", "Provider ID")}</label>
                   <input id="set-provider" className="field-input" value={provider} onChange={(e) => setProvider(e.target.value)} />
                 </div>
                 <div className="field-group">
-                  <label className="field-label" htmlFor="set-model">模型名称</label>
+                  <label className="field-label" htmlFor="set-model">{tr("模型名称", "Model ID")}</label>
                   <input id="set-model" className="field-input" value={model} onChange={(e) => setModel(e.target.value)} />
                 </div>
                 <div className="field-group">
-                  <label className="field-label" htmlFor="set-endpoint">API 端点 URL</label>
+                  <label className="field-label" htmlFor="set-endpoint">{tr("API 端点 URL", "API Endpoint URL")}</label>
                   <input id="set-endpoint" className="field-input" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} />
                 </div>
                 <div className="field-group">
                   <label className="field-label" htmlFor="set-apikey">
-                    API Key（只写不读 · 当前状态：
-                    {settings?.hasApiKey ? `已配置 ${settings.apiKeyMasked ?? "本地免密钥"}` : "未配置"}）
+                    {tr("API Key（只写不读 · 当前状态：", "API Key (Write-only · Status: ")}
+                    {settings?.hasApiKey ? `${tr("已配置", "Configured")} ${settings.apiKeyMasked ?? tr("本地免密钥", "Local / Keyless")}` : tr("未配置", "Not configured")}{tr("）", ")")}
                   </label>
                   <input
                     id="set-apikey"
                     type="password"
                     autoComplete="off"
                     className="field-input"
-                    placeholder="留空则保持当前已保存密钥不变；输入新密钥将安全写入本地 .env"
+                    placeholder={tr("留空则保持当前已保存密钥不变；输入新密钥将安全写入本地 .env", "Leave blank to keep existing key; enter a new key to save securely to .env")}
                     value={newApiKey}
                     onChange={(e) => setNewApiKey(e.target.value)}
                   />
@@ -286,13 +296,96 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                 ) : null}
                 <div style={{ display: "flex", gap: 8 }}>
                   <button type="submit" className="btn btn-primary" disabled={savingProvider}>
-                    {savingProvider ? "保存中…" : "保存配置"}
+                    {savingProvider ? tr("保存中…", "Saving…") : tr("保存配置", "Save Config")}
                   </button>
                   <button type="button" className="btn" onClick={() => void handleTestConnection()}>
-                    测试端点连通性
+                    {tr("测试端点连通性", "Test Connection")}
                   </button>
                 </div>
               </form>
+
+              {onChangeVisibleModels ? (
+                <div className="section-card" data-testid="model-visibility-card">
+                  <div className="row-between" style={{ gap: 8, flexWrap: "wrap" }}>
+                    <div>
+                      <div className="field-label">{tr("聊天界面模型选择器显示控制", "Chat Model Selector Visibility")}</div>
+                      <div style={{ fontSize: 12, color: "var(--text-tertiary)" }}>
+                        {tr("由你自主决定哪些模型出现在对话输入框下拉列表中（当前使用中的模型始终保留）。", "Choose which models appear in the chat composer dropdown (the active model is always kept).")}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ height: 26, fontSize: 11.5 }}
+                        onClick={() => {
+                          const readyKeys = (settings?.presets ?? [])
+                            .filter((p) => p.available)
+                            .flatMap((p) => p.models.slice(0, 5).map((m) => `${p.provider}::${m}`));
+                          onChangeVisibleModels(readyKeys);
+                        }}
+                      >
+                        {tr("全选可用", "Select Ready")}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ height: 26, fontSize: 11.5 }}
+                        onClick={() => onChangeVisibleModels([`${provider}::${model}`])}
+                      >
+                        {tr("仅保留当前", "Current Only")}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn"
+                        style={{ height: 26, fontSize: 11.5 }}
+                        onClick={() => onChangeVisibleModels(null)}
+                      >
+                        {tr("恢复默认", "Reset Default")}
+                      </button>
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: 8 }}>
+                    {(settings?.presets ?? []).map((p) => (
+                      <div key={p.id} style={{ display: "flex", flexDirection: "column", gap: 5 }}>
+                        <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-secondary)", display: "flex", alignItems: "center", gap: 6 }}>
+                          <span>{p.displayName}</span>
+                          <span className={`status-pill ${p.available ? "tone-ok" : "tone-muted"}`} style={{ fontSize: 10.5, padding: "0 6px", height: 18 }}>
+                            {p.available ? tr("API 就绪", "Ready") : tr("未配置", "No Key")}
+                          </span>
+                        </div>
+                        <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                          {p.models.slice(0, 5).map((m) => {
+                            const key = `${p.provider}::${m}`;
+                            const isChecked = visibleModels === null ? true : visibleModels.includes(key);
+                            return (
+                              <button
+                                key={key}
+                                type="button"
+                                data-testid={`toggle-visible-model-${key}`}
+                                className={`btn ${isChecked ? "btn-primary" : ""}`}
+                                style={{ height: 26, fontSize: 11.5, padding: "0 9px" }}
+                                onClick={() => {
+                                  const allDefault = (settings?.presets ?? []).flatMap((pr) =>
+                                    pr.models.slice(0, 5).map((mm) => `${pr.provider}::${mm}`)
+                                  );
+                                  const base = visibleModels ?? allDefault;
+                                  const next = base.includes(key)
+                                    ? base.filter((x) => x !== key)
+                                    : [...base, key];
+                                  onChangeVisibleModels(next);
+                                }}
+                              >
+                                {isChecked ? "✓ " : ""}{m}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </>
           ) : null}
 
@@ -518,32 +611,56 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
           {section === "appearance" ? (
             <>
               <div className="section-card">
-                <div className="field-label">主题模式（实时同步 Windows 11 原生标题栏）</div>
+                {onChangeLocale ? (
+                  <>
+                    <div className="field-label">{tr("界面语言 (Language)", "Interface Language")}</div>
+                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+                      <button
+                        type="button"
+                        data-testid="settings-locale-zh"
+                        className={`btn ${locale === "zh" ? "btn-primary" : ""}`}
+                        onClick={() => onChangeLocale("zh")}
+                      >
+                        简体中文 (ZH)
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="settings-locale-en"
+                        className={`btn ${locale === "en" ? "btn-primary" : ""}`}
+                        onClick={() => onChangeLocale("en")}
+                      >
+                        English (EN)
+                      </button>
+                    </div>
+                  </>
+                ) : null}
+
+                <div className="field-label">{tr("主题模式（实时同步原生标题栏）", "Theme Mode (Syncs Native Titlebar)")}</div>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <button
                     type="button"
                     className={`btn ${theme === "system" ? "btn-primary" : ""}`}
                     onClick={() => onChangeTheme("system")}
                   >
-                    跟随系统 (System)
+                    {tr("跟随系统 (System)", "Follow System")}
                   </button>
                   <button
                     type="button"
                     className={`btn ${theme === "dark" ? "btn-primary" : ""}`}
                     onClick={() => onChangeTheme("dark")}
                   >
-                    深色墨玉 (Inkstone)
+                    {tr("深色墨玉 (Inkstone)", "Inkstone Dark")}
                   </button>
                   <button
                     type="button"
                     className={`btn ${theme === "light" ? "btn-primary" : ""}`}
                     onClick={() => onChangeTheme("light")}
                   >
-                    浅色白瓷 (Porcelain)
+                    {tr("浅色白瓷 (Porcelain)", "Porcelain Light")}
                   </button>
                 </div>
 
-                <div className="field-label" style={{ marginTop: 8 }}>界面密度（适配不同信息密度偏好）</div>
+                <div className="field-label" style={{ marginTop: 8 }}>{tr("界面密度（适配不同信息密度偏好）", "Layout Density")}</div>
                 <div style={{ display: "flex", gap: 8 }}>
                   {(["comfortable", "compact"] as const).map((d) => (
                     <button
@@ -552,12 +669,12 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                       className={`btn ${density === d ? "btn-primary" : ""}`}
                       onClick={() => onChangeDensity(d)}
                     >
-                      {d === "comfortable" ? "舒适 (默认)" : "紧凑 (高密度)"}
+                      {d === "comfortable" ? tr("舒适 (默认)", "Comfortable") : tr("紧凑 (高密度)", "Compact")}
                     </button>
                   ))}
                 </div>
 
-                <div className="field-label" style={{ marginTop: 8 }}>界面字号缩放（适配高 DPI 显示器）</div>
+                <div className="field-label" style={{ marginTop: 8 }}>{tr("界面字号缩放（适配高 DPI 显示器）", "Font Scale")}</div>
                 <div style={{ display: "flex", gap: 8 }}>
                   {(["sm", "md", "lg"] as const).map((sz) => (
                     <button
@@ -566,22 +683,22 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                       className={`btn ${fontScale === sz ? "btn-primary" : ""}`}
                       onClick={() => onChangeFontScale(sz)}
                     >
-                      {sz === "sm" ? "紧凑 (92%)" : sz === "md" ? "标准 (100%)" : "舒适 (108%)"}
+                      {sz === "sm" ? tr("紧凑 (92%)", "Small (92%)") : sz === "md" ? tr("标准 (100%)", "Default (100%)") : tr("舒适 (108%)", "Large (108%)")}
                     </button>
                   ))}
                 </div>
               </div>
 
               <div className="section-card">
-                <div className="field-label">全局与工作台快捷键</div>
+                <div className="field-label">{tr("全局与工作台快捷键", "Keyboard Shortcuts")}</div>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: "6px 16px", fontSize: 13 }}>
-                  <span>新建对话</span><span className="kbd-hint">Ctrl + N</span>
-                  <span>新建独立工作台窗口</span><span className="kbd-hint">Ctrl + Shift + N</span>
-                  <span>命令面板与会话跳转</span><span className="kbd-hint">Ctrl + K</span>
-                  <span>折叠/展开左侧边栏</span><span className="kbd-hint">Ctrl + B</span>
-                  <span>折叠/展开右侧检查器</span><span className="kbd-hint">Ctrl + I</span>
-                  <span>打开设置与系统管理</span><span className="kbd-hint">Ctrl + ,</span>
-                  <span>全局快捷提问浮窗（Quick Ask）</span><span className="kbd-hint">Ctrl + Alt + Q</span>
+                  <span>{tr("新建对话", "New Thread")}</span><span className="kbd-hint">Ctrl + N</span>
+                  <span>{tr("新建独立工作台窗口", "New Window")}</span><span className="kbd-hint">Ctrl + Shift + N</span>
+                  <span>{tr("命令面板与会话跳转", "Command Palette")}</span><span className="kbd-hint">Ctrl + K</span>
+                  <span>{tr("折叠/展开左侧边栏", "Toggle Left Sidebar")}</span><span className="kbd-hint">Ctrl + B</span>
+                  <span>{tr("折叠/展开右侧检查器", "Toggle Right Inspector")}</span><span className="kbd-hint">Ctrl + I</span>
+                  <span>{tr("打开设置与系统管理", "Open Settings")}</span><span className="kbd-hint">Ctrl + ,</span>
+                  <span>{tr("全局快捷提问浮窗（Quick Ask）", "Quick Ask Popup")}</span><span className="kbd-hint">Ctrl + Alt + Q</span>
                 </div>
               </div>
             </>

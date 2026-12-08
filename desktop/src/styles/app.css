@@ -296,20 +296,39 @@ select:focus-visible,
   position: relative;
 }
 
-/* ─── Resize Handle ─── */
+/* ─── Resize Handle (VS Code / Zed style 10px invisible hit target) ─── */
 .pane-resizer {
   width: 4px;
   cursor: col-resize;
   background: transparent;
   flex-shrink: 0;
   position: relative;
-  z-index: 4;
+  z-index: 6;
   transition: background var(--dur-fast);
+}
+
+.pane-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -3px;
+  right: -3px;
 }
 
 .pane-resizer:hover,
 .pane-resizer.dragging {
-  background: var(--accent-border);
+  background: var(--accent);
+}
+
+.desktop-shell.is-resizing {
+  user-select: none;
+  cursor: col-resize;
+}
+
+.desktop-shell.is-resizing webview,
+.desktop-shell.is-resizing iframe {
+  pointer-events: none;
 }
 
 /* ─── Left Sidebar ─── */
@@ -529,7 +548,7 @@ select:focus-visible,
 /* ─── Center Stage ─── */
 .center-pane {
   flex: 1;
-  min-width: 340px;
+  min-width: 280px;
   min-height: 0;
   display: flex;
   flex-direction: column;
@@ -1202,6 +1221,12 @@ select:focus-visible,
   outline: none;
   color: var(--text-primary);
   line-height: 1.5;
+}
+
+.composer-textarea:focus,
+.composer-textarea:focus-visible {
+  outline: none;
+  box-shadow: none;
 }
 
 .composer-textarea::placeholder {

@@ -18,6 +18,7 @@ import { ToolCallCard } from "./ToolCallCard";
 interface ChatWorkbenchProps {
   session: DesktopSessionDetail;
   presets: DesktopProviderPresetSummary[];
+  visibleModels?: string[] | null;
   draft: string;
   onDraftChange: React.Dispatch<React.SetStateAction<string>>;
   onSend: (text: string, attachments?: DesktopAttachment[]) => Promise<boolean>;
@@ -315,6 +316,7 @@ const ChatMessageRow: React.FC<{
 export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   session,
   presets,
+  visibleModels,
   draft,
   onDraftChange,
   onSend,
@@ -554,6 +556,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         provider={session.provider}
         mode={session.mode}
         presets={presets}
+        visibleModels={visibleModels}
         sessionTokens={session.sessionTokens}
         contextWindow={session.contextWindow}
         costUsd={session.costUsd}

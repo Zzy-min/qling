@@ -410,4 +410,67 @@ describe("Qling Frontend 11.0 verification", () => {
     expect(settingsContainer.querySelector(".mcp-server-info")).toBeTruthy();
     expect(settingsContainer.querySelector(".mcp-server-actions")).toBeTruthy();
   });
+
+  it("Qling Studio v3: SettingsCenter renders model-visibility-card and Appearance locale switches", () => {
+    const mockClient = { rpc: vi.fn(async () => ({})) } as unknown as DesktopBridgeClient;
+    const onChangeVisibleModels = vi.fn();
+    const onChangeLocale = vi.fn();
+
+    render(
+      <SettingsCenter
+        client={mockClient}
+        settings={{
+          provider: "deepseek",
+          model: "deepseek-chat",
+          endpoint: "https://api.deepseek.com",
+          hasApiKey: true,
+          apiKeyMasked: "sk-1••••99",
+          requiresApiKey: true,
+          contextWindow: 128000,
+          permissionMode: "ask",
+          presets: [
+            {
+              id: "deepseek",
+              displayName: "DeepSeek",
+              provider: "deepseek",
+              endpoint: "https://api.deepseek.com",
+              model: "deepseek-chat",
+              requiresApiKey: true,
+              models: ["deepseek-chat", "deepseek-reasoner"],
+              available: true,
+            },
+          ],
+          storagePaths: {
+            workspaceDir: "D:\\repo",
+            stateDir: "D:\\state",
+            envFile: "D:\\.env",
+            sessionsDir: "D:\\sessions",
+            missionsDir: "D:\\missions",
+          },
+        }}
+        theme="dark"
+        fontScale="md"
+        density="comfortable"
+        locale="zh"
+        visibleModels={null}
+        onChangeLocale={onChangeLocale}
+        onChangeVisibleModels={onChangeVisibleModels}
+        onSettingsUpdated={vi.fn()}
+        onChangeTheme={vi.fn()}
+        onChangeFontScale={vi.fn()}
+        onChangeDensity={vi.fn()}
+        onChangePermissionMode={vi.fn(async () => {})}
+        onCompactContext={vi.fn(async () => {})}
+        onToast={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId("model-visibility-card")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("toggle-visible-model-deepseek::deepseek-reasoner"));
+    expect(onChangeVisibleModels).toHaveBeenCalledWith(["deepseek::deepseek-chat"]);
+
+    fireEvent.click(screen.getByText("外观、语言与快捷键"));
+    fireEvent.click(screen.getByTestId("settings-locale-en"));
+    expect(onChangeLocale).toHaveBeenCalledWith("en");
+  });
 });

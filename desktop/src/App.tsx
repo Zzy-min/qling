@@ -104,10 +104,16 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
   const dragStartRef = useRef<{ x: number; initial: number } | null>(null);
 
   useEffect(() => {
-    const onResize = () => setIsNarrowViewport(window.innerWidth < 1100);
+    const onResize = () => {
+      setIsNarrowViewport(window.innerWidth < 1100);
+      const maxInsp = Math.max(300, window.innerWidth - (wb.sidebarOpen ? wb.sidebarWidth : 0) - 296);
+      if (wb.inspectorOpen && wb.inspectorWidth > maxInsp) {
+        wb.updateInspectorWidth(maxInsp);
+      }
+    };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, []);
+  }, [wb.inspectorOpen, wb.inspectorWidth, wb.sidebarOpen, wb.sidebarWidth, wb.updateInspectorWidth]);
 
   const showNarrowInspectorDrawer =
     isNarrowViewport &&
@@ -133,14 +139,27 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
     const onMove = (ev: MouseEvent) => {
       if (!dragStartRef.current) return;
       const dx = ev.clientX - dragStartRef.current.x;
+      const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
       if (side === "left") {
-        wb.updateSidebarWidth(dragStartRef.current.initial + dx);
+        const raw = dragStartRef.current.initial + dx;
+        const maxLeft = Math.max(216, vw - (wb.inspectorOpen ? wb.inspectorWidth : 0) - 296);
+        wb.updateSidebarWidth(Math.min(raw, maxLeft));
       } else {
-        wb.updateInspectorWidth(dragStartRef.current.initial - dx);
+        const raw = dragStartRef.current.initial - dx;
+        const maxRight = Math.max(300, vw - (wb.sidebarOpen ? wb.sidebarWidth : 0) - 296);
+        wb.updateInspectorWidth(Math.min(raw, maxRight));
       }
     };
 
-    const onUp = () => {
+    const onUp = (ev: MouseEvent) => {
+      if (dragStartRef.current) {
+        const dx = ev.clientX - dragStartRef.current.x;
+        if (side === "left" && dragStartRef.current.initial + dx < 145 && wb.sidebarOpen) {
+          wb.toggleSidebar();
+        } else if (side === "right" && dragStartRef.current.initial - dx < 210 && wb.inspectorOpen) {
+          wb.toggleInspector();
+        }
+      }
       setDraggingPane(null);
       dragStartRef.current = null;
       window.removeEventListener("mousemove", onMove);
@@ -185,8 +204,15 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
       ? "新对话"
       : activeSession.title;
 
+  const effectiveInspectorWidth = isNarrowViewport
+    ? wb.inspectorWidth
+    : Math.min(
+        wb.inspectorWidth,
+        Math.max(300, (typeof window !== "undefined" ? window.innerWidth : 1280) - (wb.sidebarOpen ? wb.sidebarWidth : 0) - 296),
+      );
+
   return (
-    <div className="desktop-shell">
+    <div className={`desktop-shell ${draggingPane ? "is-resizing" : ""}`}>
       <TitleBar
         workspaceDir={wb.workspaceDir}
         gitBranch={wb.gitBranch}
@@ -264,8 +290,9 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               className={`pane-resizer ${draggingPane === "left" ? "dragging" : ""}`}
               role="separator"
               aria-orientation="vertical"
-              aria-label="调整左侧边栏宽度"
+              aria-label="调整左侧边栏宽度（双击恢复默认）"
               onMouseDown={(e) => beginDrag("left", e.clientX)}
+              onDoubleClick={() => wb.updateSidebarWidth(256)}
             />
           </>
         ) : null}
@@ -274,6 +301,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
           <ChatWorkbench
             session={activeSession}
             presets={wb.settings?.presets ?? []}
+            visibleModels={prefs.visibleModels}
             draft={wb.composerDraft}
             onDraftChange={wb.setComposerDraft}
             onSend={wb.sendMessage}
@@ -370,6 +398,10 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
             onChangePermissionMode={wb.setPermissionMode}
             onCompactContext={wb.compactSession}
             onToast={wb.pushToast}
+            locale={prefs.locale}
+            onChangeLocale={prefs.setLocale}
+            visibleModels={prefs.visibleModels}
+            onChangeVisibleModels={prefs.setVisibleModels}
           />
         ) : null}
 
@@ -379,11 +411,12 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               className={`pane-resizer ${draggingPane === "right" ? "dragging" : ""}`}
               role="separator"
               aria-orientation="vertical"
-              aria-label="调整右侧检查器宽度"
+              aria-label="调整右侧检查器宽度（双击恢复默认）"
               onMouseDown={(e) => beginDrag("right", e.clientX)}
+              onDoubleClick={() => wb.updateInspectorWidth(380)}
             />
             <InspectorPane
-              width={wb.inspectorWidth}
+              width={effectiveInspectorWidth}
               activeTab={wb.inspectorTab}
               onSelectTab={wb.setInspectorTab}
               session={activeSession}
@@ -395,7 +428,13 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               onOpenFile={wb.openFileInWorkspace}
               onCompact={wb.compactSession}
               onClose={wb.toggleInspector}
-              onResizeWidth={wb.updateInspectorWidth}
+              onResizeWidth={(nextW) => {
+                const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+                if (nextW > 540 && wb.sidebarOpen && vw - wb.sidebarWidth - nextW < 300) {
+                  wb.toggleSidebar();
+                }
+                wb.updateInspectorWidth(nextW);
+              }}
               onExportDiagnostics={async (defaultName, content) => {
                 const res = await client.saveFile(defaultName, content);
                 if (res.saved) wb.pushToast(`已导出脱敏诊断：${res.filePath ?? defaultName}`);
@@ -460,7 +499,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
           className="cua-pip-anchor"
           style={
             {
-              "--cua-pip-right": `${wb.inspectorOpen && !isNarrowViewport ? wb.inspectorWidth + 20 : 20}px`,
+              "--cua-pip-right": `${wb.inspectorOpen && !isNarrowViewport ? effectiveInspectorWidth + 20 : 20}px`,
             } as React.CSSProperties
           }
         >

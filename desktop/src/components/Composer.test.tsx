@@ -177,3 +177,55 @@ it("groups ready vs unconfigured models and invokes onPause when running", () =>
   fireEvent.click(screen.getByTestId("chat-pause-btn"));
   expect(onPause).toHaveBeenCalledTimes(1);
 });
+
+it("filters model dropdown by visibleModels while always retaining active model", () => {
+  const { container } = render(
+    <Composer
+      draft=""
+      onDraftChange={() => {}}
+      isRunning={false}
+      model="deepseek-chat"
+      provider="deepseek"
+      mode="agent"
+      presets={[
+        {
+          id: "deepseek",
+          displayName: "DeepSeek",
+          provider: "deepseek",
+          endpoint: "https://api.deepseek.com",
+          model: "deepseek-chat",
+          requiresApiKey: true,
+          models: ["deepseek-chat", "deepseek-reasoner"],
+          available: true,
+        },
+        {
+          id: "openai",
+          displayName: "OpenAI",
+          provider: "openai",
+          endpoint: "https://api.openai.com/v1",
+          model: "gpt-4.1",
+          requiresApiKey: true,
+          models: ["gpt-4.1", "o3"],
+          available: false,
+        },
+      ]}
+      visibleModels={["openai::o3"]}
+      sessionTokens={0}
+      contextWindow={null}
+      onSend={async () => true}
+      onCancel={async () => {}}
+      onPickFiles={async () => []}
+      onChangeMode={async () => {}}
+      onChangeModel={async () => {}}
+      onCompact={async () => {}}
+    />
+  );
+
+  const opts = Array.from(container.querySelectorAll("[data-testid='model-select'] option")).map(
+    (o) => o.textContent
+  );
+  expect(opts.some((t) => t?.includes("deepseek-chat"))).toBe(true);
+  expect(opts.some((t) => t?.includes("o3"))).toBe(true);
+  expect(opts.some((t) => t?.includes("gpt-4.1"))).toBe(false);
+  expect(opts.some((t) => t?.includes("deepseek-reasoner"))).toBe(false);
+});
