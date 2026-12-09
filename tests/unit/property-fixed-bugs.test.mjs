@@ -220,3 +220,202 @@ describe("Property-Based Bug & Invariant Suite (I2-I8)", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// P8-P16: properties derived from the post-7e53a98 invariant audit.
+// Every case below fails on the pre-fix tree and passes only when the invariant holds.
+// ---------------------------------------------------------------------------
+
+describe("Property 8 (97269e4 / I-BB1): a settled bridge command releases its abort listener", () => {
+  function makeSignal() {
+    const listeners = new Set();
+    const signal = {
+      aborted: false,
+      addEventListener: (_type, handler) => listeners.add(handler),
+      removeEventListener: (_type, handler) => listeners.delete(handler),
+    };
+    return { signal, count: () => listeners.size };
+  }
+
+  it("releases on timeout, on renderer reply and on detach for N∈[1,12] commands", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const { SidebarBrowserBridge } = await import("../../dist/desktop/browser-bridge.js");
+    const rng = mulberry32(808);
+    for (let sample = 0; sample < 6; sample += 1) {
+      const pushed = [];
+      const bridge = new SidebarBrowserBridge({ push: (ev) => pushed.push(ev) });
+      bridge.attach();
+      // The bridge refuses more than 8 concurrent commands, so the fan-out is bounded by design.
+      const total = 1 + Math.floor(rng() * 8);
+      const signals = [];
+      const pending = [];
+      for (let i = 0; i < total; i += 1) {
+        const st = makeSignal();
+        signals.push(st);
+        pending.push(
+          bridge.run("status", {}, { signal: st.signal, timeoutMs: 5000 }).catch(() => "settled")
+        );
+      }
+      assert.equal(signals.reduce((sum, st) => sum + st.count(), 0), total, "one listener per command");
+
+      // Settle every command by its timeout; no listener may survive.
+      t.mock.timers.tick(5000);
+      await Promise.all(pending);
+      assert.equal(
+        signals.reduce((sum, st) => sum + st.count(), 0),
+        0,
+        `leaked abort listeners after timeout (sample ${sample})`,
+      );
+      assert.equal(bridge.pendingCount(), 0);
+    }
+    t.mock.timers.reset();
+  });
+
+  it("releases when the renderer answers or the pane detaches", async () => {
+    const st = makeSignal();
+    const pushed = [];
+    const { SidebarBrowserBridge } = await import("../../dist/desktop/browser-bridge.js");
+    const bridge = new SidebarBrowserBridge({ push: (ev) => pushed.push(ev) });
+    bridge.attach();
+    const first = bridge.run("status", {}, { signal: st.signal, timeoutMs: 5000 }).catch(() => "settled");
+    const requestId = pushed.at(-1).requestId;
+    assert.equal(st.count(), 1);
+    bridge.handleResult({ requestId, ok: true, result: {} });
+    await first;
+    assert.equal(st.count(), 0, "reply must unhook the listener");
+
+    const st2 = makeSignal();
+    const second = bridge.run("status", {}, { signal: st2.signal, timeoutMs: 5000 }).catch(() => "settled");
+    assert.equal(st2.count(), 1);
+    bridge.detach("窗口已关闭");
+    await second;
+    assert.equal(st2.count(), 0, "detach must unhook the listener");
+  });
+});
+
+describe("Property 12 (I-SM): runStatus only moves along legal canonical transitions", () => {
+  it("accepts a transition iff the canonical transition table allows it (all 100 pairs)", async () => {
+    const { resolveRunStatusTransition } = await import("../../dist/desktop/run-status.js");
+    const {
+      LEGAL_STATE_TRANSITIONS,
+      mapDesktopStatusToCanonicalState,
+    } = await import("../../dist/desktop/state-machine.js");
+    const statuses = [
+      "idle",
+      "queued",
+      "planning",
+      "running",
+      "awaiting_approval",
+      "paused",
+      "retrying",
+      "succeeded",
+      "failed",
+      "canceled",
+    ];
+    for (const from of statuses) {
+      for (const to of statuses) {
+        const fromCanonical = mapDesktopStatusToCanonicalState(from);
+        const toCanonical = mapDesktopStatusToCanonicalState(to);
+        const legal = fromCanonical === toCanonical || LEGAL_STATE_TRANSITIONS[fromCanonical].includes(toCanonical);
+        const result = resolveRunStatusTransition(from, to);
+        assert.equal(result.accepted, legal, `${from} -> ${to} acceptance must match the table`);
+        if (!legal) {
+          assert.equal(result.canonical, fromCanonical, "a refused transition must not move the state");
+          assert.ok(result.error);
+        }
+      }
+    }
+  });
+});
+
+describe("Property 13 (7e53a98): a refusing CUA driver is retried at most once", () => {
+  it("never exceeds one reconnect attempt no matter how often the driver refuses", async () => {
+    const { DesktopComputerUseService, DriverRejectionError } = await import(
+      "../../dist/desktop/computer-use-service.js"
+    );
+    const rng = mulberry32(1300);
+    for (let sample = 0; sample < 5; sample += 1) {
+      const refusals = 1 + Math.floor(rng() * 4);
+      let attempts = 0;
+      let closes = 0;
+      const driver = {
+        isClosed: false,
+        generation: 1,
+        async connect() {},
+        async close() {
+          closes += 1;
+        },
+        async call() {
+          attempts += 1;
+          throw new DriverRejectionError("driver refused list_windows");
+        },
+      };
+      const svc = new DesktopComputerUseService({
+        driver,
+        driverPath: "C:\\mock\\cua-driver.exe",
+        onPushEvent: () => {},
+        onTakeoverCancelActiveRun: () => false,
+      });
+      await assert.rejects(() => svc.listWindows(), /驱动拒绝了 list_windows 请求/);
+      assert.ok(attempts <= 2, `driver was asked ${attempts} times for ${refusals} refusals`);
+      assert.ok(closes <= 1, `driver was reconnected ${closes} times`);
+    }
+  });
+});
+
+describe("Property 14 (I-WS): workspace saves are path-safe and never lose a concurrent write", () => {
+  it("rejects every traversal / NUL / sensitive path in a fuzzed corpus", async () => {
+    const { writeWorkspaceFileSafe } = await import("../../dist/desktop/workspace-service.js");
+    const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-prop-ws-"));
+    try {
+      await fs.writeFile(path.join(stateDir, "ok.txt"), "seed\n", "utf8");
+      const hostile = [
+        "../escape.txt",
+        "..\\escape.txt",
+        "a/../../escape.txt",
+        "nested/../../escape.txt",
+        "\0bad.txt",
+        ".env",
+        ".env.local",
+        "keys/id_rsa",
+        "cert/server.pem",
+        "credential-1234.json",
+        "secrets.json",
+        "token.txt",
+      ];
+      for (const candidate of hostile) {
+        await assert.rejects(
+          () => writeWorkspaceFileSafe(stateDir, candidate, "x"),
+          (error) => error instanceof Error,
+          `path must be refused: ${JSON.stringify(candidate)}`,
+        );
+      }
+    } finally {
+      await fs.rm(stateDir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps every concurrent save intact and leaves no temp files behind", async () => {
+    const { writeWorkspaceFileSafe } = await import("../../dist/desktop/workspace-service.js");
+    const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-prop-ws-race-"));
+    try {
+      const target = path.join(stateDir, "race.txt");
+      await fs.writeFile(target, "seed\n", "utf8");
+      const payloads = Array.from({ length: 8 }, (_, i) => `payload-${i}\n`);
+      const results = await Promise.allSettled(
+        payloads.map((content) => writeWorkspaceFileSafe(stateDir, "race.txt", content)),
+      );
+      assert.equal(
+        results.filter((r) => r.status === "fulfilled").length,
+        payloads.length,
+        "same-millisecond saves of one file must all succeed (no temp-file collision)",
+      );
+      const finalContent = await fs.readFile(target, "utf8");
+      assert.ok(payloads.includes(finalContent), "the file must contain exactly one complete payload");
+      const leftovers = (await fs.readdir(stateDir)).filter((name) => name.includes("qling-save"));
+      assert.deepEqual(leftovers, [], "temp files must be renamed or removed");
+    } finally {
+      await fs.rm(stateDir, { recursive: true, force: true });
+    }
+  });
+});

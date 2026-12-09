@@ -18,6 +18,9 @@ import type {
   DesktopSettingsSnapshot,
   DesktopTimelineNode,
 } from "@protocol";
+
+/** Snapshot attempts before the workbench surfaces a hard boot error (with backoff). */
+const BOOTSTRAP_ATTEMPTS = 5;
 import type { DesktopBridgeClient } from "../lib/desktop-client";
 import { DesktopEventSync } from "../lib/desktop-event-sync";
 import { basenameOf } from "../lib/format";
@@ -774,7 +777,12 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
     setBootError(null);
     const sync = eventSync.current;
     const work = (async () => {
-      for (let attempt = 0; attempt < 2; attempt++) {
+      // The host can restart while the very first snapshot is in flight; two attempts ran out and left
+      // the window on a stale view (I-SYNC). Retry with bounded backoff, then fail loudly.
+      for (let attempt = 0; attempt < BOOTSTRAP_ATTEMPTS; attempt++) {
+        if (attempt > 0) {
+          await new Promise((resolve) => setTimeout(resolve, Math.min(1000, 60 * 2 ** (attempt - 1))));
+        }
         const token = sync.beginSnapshot();
         const boot = await client.rpc<DesktopBootstrapPayload>("app.bootstrap", {
           sessionId: activeSessionRef.current || undefined,
@@ -802,7 +810,9 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
         void refreshGitDiff();
         return;
       }
-      throw new Error("本地事件暂未同步。请重新连接以更新会话状态。");
+      throw new Error(
+        `本地事件在 ${BOOTSTRAP_ATTEMPTS} 次重连后仍未同步，请手动重新连接以更新会话状态。`
+      );
     })();
     const request = work.then(
       () => {

@@ -54,7 +54,7 @@ function parseDriverPayload(result: DriverResult): Record<string, unknown> {
 }
 
 /** 驱动对一次请求返回了错误结果：与传输层异常不同，可以换一条新连接重试。 */
-class DriverRejectionError extends Error {
+export class DriverRejectionError extends Error {
   constructor(reason: string) {
     super(reason);
     this.name = "DriverRejectionError";

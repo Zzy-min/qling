@@ -96,6 +96,8 @@ import {
   readWorkspaceFileSafe,
   writeWorkspaceFileSafe,
 } from "./workspace-service.js";
+import { resolveRunStatusTransition } from "./run-status.js";
+import type { DesktopRunStatus } from "./run-status.js";
 import {
   createManagedWorktree,
   listManagedWorktrees,
@@ -265,7 +267,7 @@ export class DesktopSessionSupervisor {
           startedAt: item.timestamp,
         };
         if (managed) {
-          managed.runStatus = "awaiting_approval";
+          this.setRunStatus(managed, "awaiting_approval", "tool approval requested");
           this.pushTimelineNode(managed, node);
           const activeAssistant = this.findMessage(managed, managed.activeAssistantMessageId);
           const matchingTool = activeAssistant?.toolCalls?.find(
@@ -299,7 +301,7 @@ export class DesktopSessionSupervisor {
         };
         if (managed) {
           if (managed.runStatus === "awaiting_approval") {
-            managed.runStatus = "running";
+            this.setRunStatus(managed, "running", "tool approval resolved");
           }
           this.pushTimelineNode(managed, node);
         }
@@ -323,7 +325,7 @@ export class DesktopSessionSupervisor {
         const managed = this.managedSessions.get(targetId);
         if (!managed) return false;
         const canceled = managed.agent.cancelActiveRun();
-        if (canceled) managed.runStatus = "canceled";
+        if (canceled) this.setRunStatus(managed, "canceled", "computer-use takeover");
         return canceled;
       },
     });
@@ -521,7 +523,7 @@ export class DesktopSessionSupervisor {
       const text = String(delta ?? "");
       if (!text) return;
       if (managed.runStatus === "queued" || managed.runStatus === "planning") {
-        managed.runStatus = "running";
+        this.setRunStatus(managed, "running", "first stream delta");
       }
       managed.streamBuffer += text;
       if (managed.streamBuffer.length >= 256) {
@@ -596,7 +598,7 @@ export class DesktopSessionSupervisor {
         inputSummary: summary,
         startedAt: now,
       };
-      managed.runStatus = "running";
+      this.setRunStatus(managed, "running", "tool execution started");
       managed.openToolStack.push({ toolCallId, toolName, startedAt: now, nodeId: node.id });
       this.pushTimelineNode(managed, node);
 
@@ -710,7 +712,7 @@ export class DesktopSessionSupervisor {
       const status = mapExecutionEventToTimelineStatus(ev);
       const desktopRunId = managed.activeRunId ?? ev.runId;
       if (managed.activeRunId && managed.runStatus !== "awaiting_approval") {
-        managed.runStatus = status;
+        this.setRunStatus(managed, status, "agent execution event");
       }
       const node: DesktopTimelineNode = {
         id: ev.eventId || `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -753,7 +755,7 @@ export class DesktopSessionSupervisor {
     });
 
     const unsubRetry = agent.on("model_retry", (info: any) => {
-      managed.runStatus = "retrying";
+      this.setRunStatus(managed, "retrying", "model retry");
       const detail = `模型重试第 ${info?.attempt ?? "?"}/${info?.max ?? "?"} 次${info?.kind ? ` (${info.kind})` : ""}`;
       const node: DesktopTimelineNode = {
         id: `retry-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -806,7 +808,7 @@ export class DesktopSessionSupervisor {
 
     const unsubRecoveryPaused = agent.on("recovery_paused", (state: RecoveryState) => {
       flushStream();
-      managed.runStatus = "paused";
+      this.setRunStatus(managed, "paused", "recovery paused");
       const node: DesktopTimelineNode = {
         id: `rec-pause-${Date.now()}`,
         sessionId: managed.sessionId,
@@ -907,7 +909,7 @@ export class DesktopSessionSupervisor {
         ? `检测到未完成的任务「${saved.activeRun.originalTask.slice(0, 80)}」，可查看已有记录后继续执行。`
         : null;
     if (agent.getRecoveryState()?.status === "paused") {
-      managed.runStatus = "paused";
+      this.setRunStatus(managed, "paused", "restored paused run");
     }
 
     this.activeSessionId = managed.sessionId;
@@ -1157,7 +1159,7 @@ export class DesktopSessionSupervisor {
 
     managed.activeRunId = runId;
     managed.activeAssistantMessageId = assistantMessageId;
-    managed.runStatus = "queued";
+    this.setRunStatus(managed, "queued", "run accepted");
     managed.openToolStack = [];
     managed.streamBuffer = "";
     managed.interruptedRunNotice = null;
@@ -1190,7 +1192,7 @@ export class DesktopSessionSupervisor {
     let errorMessage: string | undefined;
 
     try {
-      managed.runStatus = "running";
+      this.setRunStatus(managed, "running", "run started");
       managed.agent.addUserMessage(promptText, promptText === displayText ? undefined : displayText);
       const outcome = await managed.agent.runDetailed();
       status = outcome.status;
@@ -1268,6 +1270,20 @@ export class DesktopSessionSupervisor {
     }
   }
 
+  /**
+   * Single write funnel for `runStatus`. Illegal canonical jumps are refused and logged rather than
+   * silently applied, so the UI can never render a state the transition table forbids.
+   */
+  private setRunStatus(managed: ManagedSession, next: DesktopRunStatus, reason: string): void {
+    const transition = resolveRunStatusTransition(managed.runStatus, next);
+    if (!transition.accepted) {
+      console.warn(
+        `[desktop] 拒绝非法运行状态跃迁 ${managed.runStatus} -> ${next}（${reason}）：${transition.error}`
+      );
+      return;
+    }
+    managed.runStatus = next;
+  }
   async dispatch(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
     switch (method) {
       case "app.bootstrap": {
@@ -1417,7 +1433,7 @@ export class DesktopSessionSupervisor {
           for (const [sid, managed] of this.managedSessions.entries()) {
             this.approvalBroker.denyAllForSession(sid);
             if (managed.activeRunId && managed.agent.cancelActiveRun()) {
-              managed.runStatus = "canceled";
+              this.setRunStatus(managed, "canceled", "kill switch engaged");
               canceledRuns += 1;
             }
           }
@@ -1582,7 +1598,7 @@ export class DesktopSessionSupervisor {
         this.approvalBroker.denyAllForSession(managed.sessionId);
         const canceled = managed.agent.cancelActiveRun();
         if (canceled) {
-          managed.runStatus = "canceled";
+          this.setRunStatus(managed, "canceled", "chat.cancel");
         }
         return { canceled };
       }
@@ -1592,7 +1608,7 @@ export class DesktopSessionSupervisor {
           typeof params.sessionId === "string" ? params.sessionId : undefined
         );
         const paused = managed.agent.pauseActiveRun();
-        if (paused) managed.runStatus = "paused";
+        if (paused) this.setRunStatus(managed, "paused", "chat.pause");
         return { paused };
       }
 
@@ -1606,7 +1622,7 @@ export class DesktopSessionSupervisor {
         }
         const res = managed.agent.applyRecoveryAction(action);
         if (action === "cancel") {
-          managed.runStatus = "canceled";
+          this.setRunStatus(managed, "canceled", "recovery action cancel");
         }
         await this.broadcastSessionList();
         return res;

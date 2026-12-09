@@ -4,6 +4,7 @@
 // ============================================================
 
 import { execFile, spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { lstat, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { promisify } from "node:util";
@@ -337,6 +338,42 @@ export async function readWorkspaceFileSafe(
 }
 
 /**
+ * Saves of one path are serialised: two editors (or a double-click) saving the same file in the same
+ * millisecond would otherwise race on the temp file and on the rename.
+ */
+const pathWriteQueue = new Map<string, Promise<unknown>>();
+
+async function withPathWriteLock<T>(key: string, task: () => Promise<T>): Promise<T> {
+  const previous = pathWriteQueue.get(key) ?? Promise.resolve();
+  const run = previous.then(task, task);
+  const tail = run.then(
+    () => undefined,
+    () => undefined
+  );
+  pathWriteQueue.set(key, tail);
+  void tail.finally(() => {
+    if (pathWriteQueue.get(key) === tail) pathWriteQueue.delete(key);
+  });
+  return run;
+}
+
+/** Windows refuses a rename onto a file another handle holds open; that is transient, so retry. */
+const RENAME_RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
+
+async function renameWithRetry(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(from, to);
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? "";
+      if (attempt >= 4 || !RENAME_RETRY_CODES.has(code)) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 15 * (attempt + 1)));
+    }
+  }
+}
+
+/**
  * Save an existing workspace file from the desktop editor.
  *
  * The write is refused unless the *resolved parent directory* is inside the real workspace root, so a
@@ -361,25 +398,28 @@ export async function writeWorkspaceFileSafe(
   }
 
   const realRoot = await realpath(path.resolve(workspaceDir));
-  const parentDir = path.dirname(fullPath);
   let realParent: string;
   try {
-    realParent = await realpath(parentDir);
+    realParent = await realpath(path.dirname(fullPath));
   } catch {
     throw new Error("目标目录不存在或无法访问");
   }
-  if (!isRealPathInsideRoot(realRoot, realParent).inside) {
+  const parentCheck = isRealPathInsideRoot(realRoot, realParent);
+  if (!parentCheck.inside) {
     throw new Error("禁止访问工作区目录之外的路径");
   }
   const baseName = path.basename(fullPath);
-  const realRel = [isRealPathInsideRoot(realRoot, realParent).relPosix, baseName].filter(Boolean).join("/");
+  const realRel = [parentCheck.relPosix, baseName].filter(Boolean).join("/");
   if (isSensitiveWorkspaceFile(realRel)) {
     throw new Error(`出于安全策略，已阻断在桌面界面改写敏感凭据文件：${normalizedRel}`);
   }
+  // Every filesystem call below targets the *resolved* parent, so a symlink swapped in between the
+  // validation above and the write cannot redirect the save (I-WS).
+  const targetPath = path.join(realParent, baseName);
 
   let existing: Awaited<ReturnType<typeof lstat>>;
   try {
-    existing = await lstat(fullPath);
+    existing = await lstat(targetPath);
   } catch {
     throw new Error("目标文件不存在，桌面编辑器只支持改写已有文件");
   }
@@ -387,18 +427,22 @@ export async function writeWorkspaceFileSafe(
     throw new Error("目标不是常规文件");
   }
 
+  // Random nonce, not just pid+clock: two saves of the same file in the same millisecond would
+  // otherwise fight over one temp file and fail with ENOENT.
   const tmpPath = path.join(
-    parentDir,
-    `.${baseName}.qling-save-${process.pid}-${Date.now().toString(36)}.tmp`
+    realParent,
+    `.${baseName}.qling-save-${process.pid}-${Date.now().toString(36)}-${randomBytes(6).toString("hex")}.tmp`
   );
-  try {
-    await writeFile(tmpPath, content, "utf8");
-    await rename(tmpPath, fullPath);
-  } catch (err) {
-    await rm(tmpPath, { force: true }).catch(() => undefined);
-    throw new Error(`保存失败：${err instanceof Error ? err.message : String(err)}`);
-  }
-  return { relativePath: normalizedRel, fullPath, size: bytes };
+  await withPathWriteLock(targetPath, async () => {
+    try {
+      await writeFile(tmpPath, content, "utf8");
+      await renameWithRetry(tmpPath, targetPath);
+    } catch (err) {
+      await rm(tmpPath, { force: true }).catch(() => undefined);
+      throw new Error(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  });
+  return { relativePath: normalizedRel, fullPath: targetPath, size: bytes };
 }
 
 async function runGit(cwd: string, args: string[]): Promise<string | null> {

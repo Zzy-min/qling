@@ -95,7 +95,11 @@ export class SidebarBrowserBridge implements SidebarBrowserDriver {
     const timeoutMs = clampTimeout(options.timeoutMs ?? this.options.timeoutMs);
     const promise = new Promise<Record<string, unknown>>((resolve, reject) => {
       const timer = setTimeout(() => {
+        const entry = this.pending.get(requestId);
         this.pending.delete(requestId);
+        // Settling by timeout must also unhook the caller's abort listener, otherwise every timed-out
+        // command leaves one closure attached to a long-lived signal (I-BB1).
+        if (entry?.onAbort && entry.signal) entry.signal.removeEventListener("abort", entry.onAbort);
         reject(new SidebarBridgeUnavailableError(`侧边栏网页响应超时（${timeoutMs}ms）`));
       }, timeoutMs);
       const unrefable = timer as unknown as { unref?: () => void };

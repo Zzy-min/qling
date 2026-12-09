@@ -3,7 +3,8 @@
 // 独立于 LLM 循环，支持内存锁定、环境变量与持久化 kill-switch.json 控制。
 // ============================================================
 
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export type AuthorizationTier =
@@ -136,18 +137,30 @@ export class KillSwitchController {
     };
     this.latchedState = next;
     if (this.stateFilePath) {
-      mkdirSync(path.dirname(this.stateFilePath), { recursive: true });
-      writeFileSync(this.stateFilePath, JSON.stringify(next, null, 2) + "\n", "utf8");
+      // Temp file + rename: a crash mid-write must never leave a half-written latch that later
+      // reads back as "kill switch off" (I-KS).
+      const dir = path.dirname(this.stateFilePath);
+      await mkdir(dir, { recursive: true });
+      const tmpPath = path.join(dir, `.kill-switch-${process.pid}-${Date.now().toString(36)}.tmp`);
+      try {
+        await writeFile(tmpPath, JSON.stringify(next, null, 2) + "\n", "utf8");
+        await rename(tmpPath, this.stateFilePath);
+      } catch (error) {
+        await rm(tmpPath, { force: true }).catch(() => undefined);
+        throw error;
+      }
     }
     return next;
   }
 
   async reset(): Promise<KillSwitchState> {
-    this.latchedState = { active: false };
+    this.latchedState = null;
     if (this.stateFilePath && existsSync(this.stateFilePath)) {
-      rmSync(this.stateFilePath, { force: true });
+      await rm(this.stateFilePath, { force: true });
     }
-    return { active: false };
+    // Report what the gate will actually do: with QLING_KILL_SWITCH=1 the switch stays engaged
+    // even after a reset, so returning a bare { active: false } lied to callers (I-KS).
+    return this.getState();
   }
 }
 

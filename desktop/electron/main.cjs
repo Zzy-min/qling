@@ -198,6 +198,10 @@ class QlingHostBridge {
           return;
         }
         if (msg.method === "desktop.event" && msg.params) {
+          if (msg.params.type === "browser.command") {
+            sendBrowserCommand(msg.params);
+            return;
+          }
           broadcastToWindows("qling:event", msg.params);
           return;
         }
@@ -288,6 +292,33 @@ function broadcastToWindows(channel, payload) {
       win.webContents.send(channel, payload);
     }
   }
+}
+
+/**
+ * webContents id of the renderer that currently owns the sidebar browser bridge.
+ * Agent-driven `browser.command` frames must reach exactly one renderer: broadcasting them made two
+ * open windows both perform the click/tab side effect (I-BB2).
+ */
+let browserCommandOwnerId = null;
+
+function setBrowserCommandOwner(id) {
+  browserCommandOwnerId = id;
+}
+
+function sendBrowserCommand(payload) {
+  const owner = browserCommandOwnerId === null ? null : webContents.fromId(browserCommandOwnerId);
+  if (owner && !owner.isDestroyed()) {
+    owner.send("qling:event", payload);
+    return true;
+  }
+  const focused = BrowserWindow.getFocusedWindow();
+  if (focused && !focused.isDestroyed() && !focused.webContents.isDestroyed()) {
+    focused.webContents.send("qling:event", payload);
+    return true;
+  }
+  // No owner yet and no focused window: let every window answer, the host keeps only the first reply.
+  broadcastToWindows("qling:event", payload);
+  return false;
 }
 
 function windowStatePath() {
@@ -618,6 +649,21 @@ function setupIpcHandlers() {
     }
     if (requiresReconnect.has(event.sender)) {
       throw new Error("请先重新连接本地 Agent。");
+    }
+    if (method === "browser.attach") {
+      setBrowserCommandOwner(event.sender.id);
+      event.sender.once("destroyed", () => {
+        if (browserCommandOwnerId === event.sender.id) setBrowserCommandOwner(null);
+      });
+    } else if (method === "browser.detach" && browserCommandOwnerId === event.sender.id) {
+      setBrowserCommandOwner(null);
+    } else if (
+      method === "browser.commandResult" &&
+      browserCommandOwnerId !== null &&
+      browserCommandOwnerId !== event.sender.id
+    ) {
+      // A non-owner window has no business answering a command routed elsewhere (I-BB2).
+      return { delivered: false };
     }
     if (method === "chat.send" && params.attachments !== undefined) {
       const selected = pickedAttachments.get(event.sender);

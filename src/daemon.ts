@@ -935,6 +935,8 @@ async function executeMissionInBackground(
           cancelRetryTimer.unref?.();
         }
       }, mission.timeoutMs);
+      // The mission watchdog must never be the reason the daemon cannot exit.
+      missionTimer.unref?.();
     }
 
     let outcome;

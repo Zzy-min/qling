@@ -54,6 +54,8 @@ export class SlackChannel implements Channel {
         console.error("[Slack] Poll error: " + (err as Error).message);
       });
     }, this.pollIntervalMs);
+    // A background poller must not keep the process (or a CLI run) alive on exit.
+    (this.pollTimer as unknown as { unref?: () => void }).unref?.();
   }
 
   async stop(): Promise<void> {

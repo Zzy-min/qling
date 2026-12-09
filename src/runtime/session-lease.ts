@@ -2,9 +2,11 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   openSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   writeFileSync,
@@ -58,6 +60,50 @@ function writeOwnerRecord(lockDir: string, record: SessionLeaseRecord): void {
   }
 }
 
+/**
+ * A lock dir is only safe to steal once it is clearly dead. A peer that has called mkdir but not yet
+ * written owner.json looks identical to a crashed one, so both cases wait out the grace window.
+ */
+const DEAD_LEASE_GRACE_MS = 5_000;
+
+function quarantineDeadLease(lockDir: string): boolean {
+  let stats: ReturnType<typeof lstatSync>;
+  try {
+    stats = lstatSync(lockDir);
+  } catch {
+    return false;
+  }
+  if (!stats.isDirectory()) return false;
+  if (Date.now() - stats.mtimeMs < DEAD_LEASE_GRACE_MS) return false;
+  const stale = `${lockDir}.stale.${Date.now()}.${randomUUID()}`;
+  try {
+    renameSync(lockDir, stale);
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+/** Quarantined leases used to accumulate forever; drop them once the fresh lease is in place. */
+function sweepStaleLeases(lockDir: string): void {
+  const parent = path.dirname(lockDir);
+  const prefix = `${path.basename(lockDir)}.stale.`;
+  let names: string[];
+  try {
+    names = readdirSync(parent);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith(prefix)) continue;
+    try {
+      rmSync(path.join(parent, name), { recursive: true, force: true });
+    } catch {
+      // A peer may still be listing it; the next acquire sweeps again.
+    }
+  }
+}
+
 export class SessionLeaseConflictError extends Error {
   readonly code = "SESSION_LEASE_CONFLICT";
   constructor(message: string) {
@@ -99,12 +145,16 @@ export class SessionLease {
           rmSync(lockDir, { recursive: true, force: true });
           throw error;
         }
+        sweepStaleLeases(lockDir);
         return new SessionLease(lockDir, record);
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code !== "EEXIST") throw error;
         const existing = readLeaseRecord(lockDir);
         if (!existing) {
+          // Crash between mkdir and owner.json (or a truncated record) used to lock the session
+          // forever; a stale, ownerless lease is now quarantined and the acquire retried (I-LEASE).
+          if (quarantineDeadLease(lockDir)) continue;
           throw new SessionLeaseConflictError(`会话 ${options.sessionId} 的租约记录损坏；为避免双写已拒绝启动`);
         }
         if (isProcessAlive(existing.pid)) {
