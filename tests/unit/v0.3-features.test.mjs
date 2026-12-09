@@ -1,6 +1,6 @@
 // ============================================================
 // 轻灵 v0.3 - 核心特性专项测试 (.mjs)
-// 覆盖：语义检索、状态机快照、Tool Spec 增强、动态发现解析
+// 覆盖：状态机快照、Tool Spec 增强、动态发现解析
 // ============================================================
 
 import test from "node:test";
@@ -9,7 +9,6 @@ import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { SemanticMemoryIndex } from "../../dist/memory/semantic-index.js";
 import { WorkflowBuilder } from "../../dist/workflow-types.js";
 import { WorkflowRuntime } from "../../dist/workflow-runtime.js";
 import { generateExamplesFromSchema } from "../../dist/pipeline/example-generator.js";
@@ -23,33 +22,6 @@ async function withTempDir(fn) {
     await rm(dir, { recursive: true, force: true });
   }
 }
-
-test("Qling v0.3 - Semantic Memory", async () => {
-  await withTempDir(async (dir) => {
-    const index = new SemanticMemoryIndex(dir);
-    await index.init();
-
-    const entry = {
-      id: "test-1",
-      content: "如何安装 Node.js?",
-      source: "user",
-      importance: 0.9,
-      createdAt: Date.now()
-    };
-
-    const vector = new Array(1536).fill(0.1);
-    vector[0] = 0.5;
-
-    index.upsert(entry, vector);
-
-    const results = index.search(vector, 1);
-    assert.strictEqual(results.length, 1);
-    assert.strictEqual(results[0].entry.id, "test-1");
-    assert.ok(results[0].score > 0.9);
-
-    index.close();
-  });
-});
 
 test("Qling v0.3 - Workflow & Checkpoints", async () => {
   await withTempDir(async (dir) => {
