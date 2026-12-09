@@ -15,6 +15,7 @@ const {
 } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
+const fsp = require("node:fs/promises");
 const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
@@ -319,6 +320,15 @@ function sendBrowserCommand(payload) {
   // No owner yet and no focused window: let every window answer, the host keeps only the first reply.
   broadcastToWindows("qling:event", payload);
   return false;
+}
+
+async function pathExists(target) {
+  try {
+    await fsp.access(target);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function windowStatePath() {
@@ -691,7 +701,9 @@ function setupIpcHandlers() {
     return res.filePaths[0];
   });
 
-  function registerAttachmentsForSender(sender, filePaths) {
+  // Async on purpose: a picked file can be hundreds of megabytes, and every sync read here ran on the
+  // Electron main (UI) thread, freezing window dragging and IPC while the preview loaded.
+  async function registerAttachmentsForSender(sender, filePaths) {
     const results = [];
     const selected = pickedAttachments.get(sender) ?? new Map();
     pickedAttachments.set(sender, selected);
@@ -699,15 +711,15 @@ function setupIpcHandlers() {
       const filePath = String(rawPath ?? "").trim();
       if (!filePath || !isSafeLocalRevealPath(filePath)) continue;
       try {
-        const realPath = fs.realpathSync(filePath);
-        const info = fs.statSync(realPath);
+        const realPath = await fsp.realpath(filePath);
+        const info = await fsp.lstat(realPath);
         if (!info.isFile()) continue;
         const ext = path.extname(realPath).toLowerCase();
         const isImg = [".png", ".jpg", ".jpeg", ".webp", ".gif"].includes(ext);
         let previewDataUrl;
         if (isImg && info.size <= 2 * 1024 * 1024) {
           const mime = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : ext === ".gif" ? "image/gif" : "image/jpeg";
-          previewDataUrl = `data:${mime};base64,${fs.readFileSync(realPath).toString("base64")}`;
+          previewDataUrl = `data:${mime};base64,${(await fsp.readFile(realPath)).toString("base64")}`;
         }
         const attachment = {
           path: realPath,
@@ -735,14 +747,14 @@ function setupIpcHandlers() {
       properties: ["openFile", "multiSelections"],
     });
     if (res.canceled || res.filePaths.length === 0) return [];
-    return registerAttachmentsForSender(event.sender, res.filePaths);
+    return await registerAttachmentsForSender(event.sender, res.filePaths);
   });
 
   ipcMain.handle("qling:dialog:resolve-dropped-files", async (event, payload) => {
     requireWorkbenchFrame(event);
     const paths = Array.isArray(payload?.filePaths) ? payload.filePaths : [];
     if (paths.length === 0) return [];
-    return registerAttachmentsForSender(event.sender, paths);
+    return await registerAttachmentsForSender(event.sender, paths);
   });
 
   // 剪贴板贴图：把 renderer 传来的 data URL 落盘临时 PNG，再按选文件同一条授权链登记附件
@@ -756,10 +768,10 @@ function setupIpcHandlers() {
     if (base64.length > 12 * 1024 * 1024) throw new Error("剪贴板图片过大（上限约 9MB）。");
     const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : mime === "image/gif" ? "gif" : "jpg";
     const dir = path.join(os.tmpdir(), "qling-clipboard");
-    fs.mkdirSync(dir, { recursive: true });
+    await fsp.mkdir(dir, { recursive: true });
     const target = path.join(dir, `clipboard-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`);
-    fs.writeFileSync(target, Buffer.from(base64, "base64"));
-    const registered = registerAttachmentsForSender(event.sender, [target]);
+    await fsp.writeFile(target, Buffer.from(base64, "base64"));
+    const registered = await registerAttachmentsForSender(event.sender, [target]);
     if (registered.length === 0) throw new Error("剪贴板图片保存失败。");
     return registered[0];
   });
@@ -774,14 +786,14 @@ function setupIpcHandlers() {
       defaultPath: defaultName,
     });
     if (res.canceled || !res.filePath) return { saved: false };
-    fs.writeFileSync(res.filePath, content, "utf8");
+    await fsp.writeFile(res.filePath, content, "utf8");
     return { saved: true, filePath: res.filePath };
   });
 
   ipcMain.handle("qling:shell:reveal-in-folder", async (event, payload) => {
     requireWorkbenchFrame(event);
     const target = String(payload?.filePath ?? "").trim();
-    if (!isSafeLocalRevealPath(target) || !fs.existsSync(target)) return { ok: false };
+    if (!isSafeLocalRevealPath(target) || !(await pathExists(target))) return { ok: false };
     shell.showItemInFolder(target);
     return { ok: true };
   });
@@ -789,12 +801,12 @@ function setupIpcHandlers() {
   ipcMain.handle("qling:shell:open-path", async (event, payload) => {
     requireWorkbenchFrame(event);
     const target = String(payload?.filePath ?? "").trim();
-    if (!isSafeLocalRevealPath(target) || !fs.existsSync(target)) {
+    if (!isSafeLocalRevealPath(target) || !(await pathExists(target))) {
       return { ok: false, error: "文件路径无效或不存在。" };
     }
     try {
-      const realPath = fs.realpathSync(target);
-      const info = fs.statSync(realPath);
+      const realPath = await fsp.realpath(target);
+      const info = await fsp.lstat(realPath);
       if (!info.isFile()) {
         return { ok: false, error: "仅支持打开本地文件。" };
       }

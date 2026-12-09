@@ -4,7 +4,7 @@
 // ============================================================
 
 import { ToolDefinition, ToolResult } from "../types.js";
-import { chromium } from "playwright";
+import type * as PlaywrightModule from "playwright";
 import { appendGuardAudit, checkUrlFetchPolicy } from "../guard.js";
 import { guardConfigFromEnv } from "../config.js";
 import { toolError } from "./error-utils.js";
@@ -95,6 +95,9 @@ export async function runBrowserFetch(args: {
     );
   }
 
+  // `playwright` costs ~300ms to load and is only needed when a page is really rendered, so it is
+  // imported on first use instead of on every CLI/host startup.
+  const { chromium } = (await import("playwright")) as typeof PlaywrightModule;
   const browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({
     serviceWorkers: "block",

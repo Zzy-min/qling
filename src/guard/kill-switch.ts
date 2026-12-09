@@ -3,7 +3,7 @@
 // 独立于 LLM 循环，支持内存锁定、环境变量与持久化 kill-switch.json 控制。
 // ============================================================
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -87,10 +87,25 @@ function isTruthyEnv(value: string | undefined): boolean {
   return raw === "1" || raw === "true" || raw === "on" || raw === "yes";
 }
 
+interface CachedDiskState {
+  state: KillSwitchState | null;
+  mtimeMs: number;
+  size: number;
+}
+
 export class KillSwitchController {
   private readonly stateFilePath?: string;
   private readonly env: NodeJS.ProcessEnv;
   private latchedState: KillSwitchState | null = null;
+  /**
+   * Parsed state file, validated against `stat` on every read.
+   *
+   * `evaluateGovernanceGate` runs on every tool call, and the old implementation did
+   * existsSync + readFileSync + JSON.parse each time. A stat (a few microseconds) is enough to know
+   * whether the parsed value is still current, and unlike an fs.watch based cache it stays coherent
+   * with writers in this or any other process without depending on event delivery.
+   */
+  private diskCache: CachedDiskState | null = null;
 
   constructor(options: { stateDir?: string; env?: NodeJS.ProcessEnv } = {}) {
     this.env = options.env ?? process.env;
@@ -110,18 +125,34 @@ export class KillSwitchController {
     if (this.latchedState?.active) {
       return this.latchedState;
     }
-    if (this.stateFilePath && existsSync(this.stateFilePath)) {
-      try {
-        const parsed = JSON.parse(readFileSync(this.stateFilePath, "utf8")) as KillSwitchState;
-        if (parsed && parsed.active) {
-          return parsed;
-        }
-      } catch {
-        // fail closed if kill-switch file is corrupt
-        return { active: true, reason: "corrupt_kill_switch_file", triggeredBy: "disk" };
-      }
+    const fromDisk = this.readStateFile();
+    return fromDisk ?? { active: false };
+  }
+
+  /** Reads (and caches) the persisted latch; a corrupt file fails closed and is cached as such. */
+  private readStateFile(): KillSwitchState | null {
+    if (!this.stateFilePath) return null;
+    let stats: ReturnType<typeof statSync>;
+    try {
+      stats = statSync(this.stateFilePath);
+    } catch {
+      // Missing file (or an unreadable path) means "not engaged"; drop any stale cache.
+      this.diskCache = null;
+      return null;
     }
-    return { active: false };
+    const cached = this.diskCache;
+    if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+      return cached.state;
+    }
+    let state: KillSwitchState | null;
+    try {
+      const parsed = JSON.parse(readFileSync(this.stateFilePath, "utf8")) as KillSwitchState;
+      state = parsed && parsed.active ? parsed : null;
+    } catch {
+      state = { active: true, reason: "corrupt_kill_switch_file", triggeredBy: "disk" };
+    }
+    this.diskCache = { state, mtimeMs: stats.mtimeMs, size: stats.size };
+    return state;
   }
 
   isActive(): boolean {
@@ -136,6 +167,7 @@ export class KillSwitchController {
       triggeredBy,
     };
     this.latchedState = next;
+    this.diskCache = null;
     if (this.stateFilePath) {
       // Temp file + rename: a crash mid-write must never leave a half-written latch that later
       // reads back as "kill switch off" (I-KS).
@@ -155,6 +187,7 @@ export class KillSwitchController {
 
   async reset(): Promise<KillSwitchState> {
     this.latchedState = null;
+    this.diskCache = null;
     if (this.stateFilePath && existsSync(this.stateFilePath)) {
       await rm(this.stateFilePath, { force: true });
     }
@@ -179,6 +212,30 @@ export function resolveMaxAuthTierFromEnv(
   return undefined;
 }
 
+/**
+ * One controller per env object and state dir, so the parsed latch cache actually survives across
+ * tool calls; constructing a fresh controller per gate evaluation threw the cache away each time.
+ */
+const sharedControllers = new WeakMap<NodeJS.ProcessEnv, Map<string, KillSwitchController>>();
+
+function sharedKillSwitchController(
+  env: NodeJS.ProcessEnv,
+  stateDir: string | undefined
+): KillSwitchController {
+  let byStateDir = sharedControllers.get(env);
+  if (!byStateDir) {
+    byStateDir = new Map<string, KillSwitchController>();
+    sharedControllers.set(env, byStateDir);
+  }
+  const key = stateDir ?? "";
+  let controller = byStateDir.get(key);
+  if (!controller) {
+    controller = new KillSwitchController({ stateDir, env });
+    byStateDir.set(key, controller);
+  }
+  return controller;
+}
+
 export function evaluateGovernanceGate(
   toolName: string,
   args?: Record<string, unknown>,
@@ -197,10 +254,7 @@ export function evaluateGovernanceGate(
   const tier = classifyToolAuthorizationTier(toolName, args);
   const killSwitch =
     options.killSwitch ??
-    new KillSwitchController({
-      stateDir: env.QLING_STATE_DIR?.trim() || undefined,
-      env,
-    });
+    sharedKillSwitchController(env, env.QLING_STATE_DIR?.trim() || undefined);
 
   const killState = killSwitch.getState();
   if (killState.active && tier !== "L0_READ_ONLY") {

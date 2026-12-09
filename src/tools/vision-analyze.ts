@@ -4,7 +4,7 @@
 // ============================================================
 
 import { ToolDefinition, ToolResult } from "../types.js";
-import axios from "axios";
+import type { AxiosStatic } from "axios";
 import { createHash } from "node:crypto";
 import { getProviderPreset, lookupRetiredModel } from "../providers/presets.js";
 import { resolveActiveLlm, resolveProviderApiKey } from "../providers/resolve-llm.js";
@@ -105,7 +105,7 @@ export function shouldBypassProxyForUrl(
 
 export interface VisionAnalyzeDeps {
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
-  postImpl?: typeof axios.post;
+  postImpl?: AxiosStatic["post"];
   disableCache?: boolean;
   enableCache?: boolean;
 }
@@ -290,7 +290,7 @@ export async function runVisionAnalyze(
   deps: VisionAnalyzeDeps = {}
 ): Promise<ToolResult> {
   const env = deps.env ?? process.env;
-  const post = deps.postImpl ?? axios.post;
+  const post = deps.postImpl ?? (await import("axios")).default.post;
   const mode = args.mode === "locate" ? "locate" : "general";
 
   // 1. 解析统一后的视觉模型配置（默认统一为 DeepSeek / deepseek-flash）

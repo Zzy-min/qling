@@ -92,6 +92,27 @@ const MAX_TREE_ENTRIES = 600;
 /** Bytes needed to decide whether a file is binary before committing to a full preview read. */
 const SNIFF_BYTES = 4096;
 
+/** Bounded parallelism for directory metadata reads; enough to hide latency without fd storms. */
+const TREE_IO_CONCURRENCY = 16;
+
+async function mapWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  task: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (;;) {
+      const index = cursor++;
+      if (index >= items.length) return;
+      results[index] = await task(items[index], index);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 export function isSensitiveWorkspaceFile(relativePath: string): boolean {
   const segments = relativePath.replace(/\\/g, "/").split("/").filter(Boolean);
   for (const seg of segments) {
@@ -184,55 +205,69 @@ export async function listWorkspaceTree(
       return a.name.localeCompare(b.name);
     });
 
-    const out: DesktopWorkspaceEntry[] = [];
-    for (const entry of sorted) {
-      if (count >= MAX_TREE_ENTRIES) break;
-      if (entry.isSymbolicLink()) continue;
-      if (entry.isDirectory() && IGNORED_DIRS.has(entry.name)) continue;
+    // Metadata lookups (realpath + stat) ran strictly serially before: a 600-entry workspace paid
+    // 1,800 sequential syscalls before the tree could render. Resolve them with a small pool, then
+    // walk the directories in sorted order so the entry limit and the ordering stay deterministic.
+    const candidates = sorted.filter(
+      (entry) => !entry.isSymbolicLink() && !(entry.isDirectory() && IGNORED_DIRS.has(entry.name))
+    );
+    const resolved = await mapWithConcurrency(candidates, TREE_IO_CONCURRENCY, async (entry) => {
       const fullPath = path.join(dir, entry.name);
-      let linfo;
-      let resolvedPath: string;
+      let real: string;
       try {
-        linfo = await lstat(fullPath);
-        if (linfo.isSymbolicLink()) continue;
-        resolvedPath = await realpath(fullPath);
+        real = await realpath(fullPath);
       } catch {
-        continue;
+        return null;
       }
-      if (!isRealPathInsideRoot(realRoot, resolvedPath).inside) continue;
-
-      const rel = path.relative(root, fullPath).replace(/\\/g, "/");
-      const sensitive = isSensitiveWorkspaceFile(rel);
-
-      if (entry.isDirectory()) {
-        const children = await walk(fullPath, depth + 1);
-        if (query && !entry.name.toLowerCase().includes(query) && children.length === 0) {
-          continue;
+      if (!isRealPathInsideRoot(realRoot, real).inside) return null;
+      const rel = path.relative(root, fullPath).split(path.sep).join("/");
+      let size: number | undefined;
+      let modifiedAt: string | undefined;
+      if (entry.isFile()) {
+        try {
+          const info = await stat(fullPath);
+          size = info.size;
+          modifiedAt = info.mtime.toISOString();
+        } catch {
+          return null;
         }
+      }
+      return {
+        name: entry.name,
+        fullPath,
+        rel,
+        isDir: entry.isDirectory(),
+        sensitive: isSensitiveWorkspaceFile(rel),
+        size,
+        modifiedAt,
+      };
+    });
+
+    const out: DesktopWorkspaceEntry[] = [];
+    for (const item of resolved) {
+      if (!item) continue;
+      if (count >= MAX_TREE_ENTRIES) break;
+      if (query && !item.isDir && !item.rel.toLowerCase().includes(query)) continue;
+      if (item.isDir) {
+        const children = await walk(item.fullPath, depth + 1);
+        if (query && !item.name.toLowerCase().includes(query) && children.length === 0) continue;
         count++;
         out.push({
-          name: entry.name,
-          relativePath: rel,
+          name: item.name,
+          relativePath: item.rel,
           kind: "dir",
-          sensitive,
+          sensitive: item.sensitive,
           children,
         });
-      } else if (entry.isFile()) {
-        if (query && !rel.toLowerCase().includes(query)) continue;
-        let info;
-        try {
-          info = await stat(fullPath);
-        } catch {
-          continue;
-        }
+      } else {
         count++;
         out.push({
-          name: entry.name,
-          relativePath: rel,
+          name: item.name,
+          relativePath: item.rel,
           kind: "file",
-          size: info.size,
-          modifiedAt: info.mtime.toISOString(),
-          sensitive,
+          size: item.size ?? 0,
+          modifiedAt: item.modifiedAt ?? new Date(0).toISOString(),
+          sensitive: item.sensitive,
         });
       }
     }
