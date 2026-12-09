@@ -15,6 +15,9 @@ import {
 } from "./DocumentPreviewCanvas";
 import { IconChevronDown, IconChevronRight, IconExternal, IconFile, IconFolder, IconRefresh } from "./Icons";
 
+/** Formats the inline editor may rewrite: never binary/PDF/Office, and never a truncated preview. */
+const EDITABLE_FORMATS = new Set(["code", "text", "markdown", "json", "csv"]);
+
 interface FilesWorkspaceProps {
   client: DesktopBridgeClient;
   workspaceDir: string;
@@ -75,6 +78,8 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   const [selectedPath, setSelectedPath] = useState<string | null>(initialFilePath);
   const [docData, setDocData] = useState<DesktopDocumentPreview | null>(null);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [editor, setEditor] = useState<{ relativePath: string; draft: string; saved: string } | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const loadTree = useCallback(async () => {
     try {
@@ -100,6 +105,7 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
     async (relativePath: string) => {
       setSelectedPath(relativePath);
       setFileError(null);
+      setEditor(null);
       try {
         const res = await client.rpc<DesktopDocumentPreview>("document.preview", { path: relativePath });
         setDocData(res);
@@ -143,6 +149,45 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
     const res = await client.saveFile(baseName, docData.content);
     if (res.saved) {
       onToast(`成果已导出至：${res.filePath}`);
+    }
+  };
+
+  const canEditDoc = Boolean(
+    docData && !docData.truncated && docData.format && EDITABLE_FORMATS.has(docData.format)
+  );
+
+  const handleStartEdit = () => {
+    if (!docData || typeof docData.content !== "string") return;
+    setEditor({ relativePath: docData.relativePath, draft: docData.content, saved: docData.content });
+  };
+
+  const handleCancelEdit = () => {
+    if (!editor) return;
+    setEditor(null);
+    if (editor.draft !== editor.saved) onToast("已放弃未保存的编辑", "warn");
+  };
+
+  const handleSave = async () => {
+    if (!editor || saving) return;
+    if (editor.draft === editor.saved) {
+      setEditor(null);
+      return;
+    }
+    setSaving(true);
+    try {
+      await client.rpc("workspace.writeFile", {
+        relativePath: editor.relativePath,
+        content: editor.draft,
+      });
+      setEditor(null);
+      await openFile(editor.relativePath);
+      await loadTree();
+      await onRefreshGitDiff();
+      onToast(`已保存：${editor.relativePath}`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -343,10 +388,64 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
                       导出副本
                     </button>
                   ) : null}
+                  {editor ? (
+                    <>
+                      <button
+                        type="button"
+                        className="btn"
+                        data-testid="files-editor-cancel"
+                        onClick={handleCancelEdit}
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        data-testid="files-editor-save"
+                        disabled={saving || editor.draft === editor.saved}
+                        onClick={() => void handleSave()}
+                      >
+                        {saving ? "保存中…" : "保存"}
+                      </button>
+                    </>
+                  ) : canEditDoc ? (
+                    <button type="button" className="btn" data-testid="files-editor-open" onClick={handleStartEdit}>
+                      编辑
+                    </button>
+                  ) : null}
                 </div>
               </div>
 
-              {subTab === "diff" && activeDiffText ? (
+              {editor ? (
+                <div className="files-editor-wrap" data-testid="files-editor-wrap">
+                  <div className="files-editor-hint">
+                    受控编辑 · 仅改写已有文件 · Ctrl+S 保存 · Esc 取消
+                    {editor.draft !== editor.saved ? " · 未保存" : ""}
+                  </div>
+                  <textarea
+                    className="files-editor"
+                    data-testid="files-editor"
+                    aria-label={`编辑 ${editor.relativePath}`}
+                    value={editor.draft}
+                    spellCheck={false}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      setEditor((prev) => (prev ? { ...prev, draft: next } : prev));
+                    }}
+                    onKeyDown={(e) => {
+                      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+                        e.preventDefault();
+                        void handleSave();
+                        return;
+                      }
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        handleCancelEdit();
+                      }
+                    }}
+                  />
+                </div>
+              ) : subTab === "diff" && activeDiffText ? (
                 (() => {
                   const parsed = parseUnifiedDiff(activeDiffText);
                   const addCount = parsed.filter((l) => l.kind === "add").length;

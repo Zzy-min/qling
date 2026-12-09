@@ -952,6 +952,11 @@ export class MemoryStore {
     return this.persisted.getAll();
   }
 
+  /** Global-scope entries, so the desktop editor can list and edit what every workspace shares. */
+  exportGlobalPersisted(): PersistedEntry[] {
+    return this.globalPersisted.getAll();
+  }
+
   // --- 全量导入（用于压缩合并后恢复）---
   importPersisted(entries: PersistedEntry[]): void {
     this.persisted.merge(entries);

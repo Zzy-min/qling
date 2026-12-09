@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import type { DesktopApprovalItem, DesktopPermissionMode } from "@protocol";
+import type { DesktopApprovalDecision, DesktopApprovalItem, DesktopPermissionMode } from "@protocol";
 import type { DesktopBridgeClient } from "../lib/desktop-client";
 import { formatRelativeTime } from "../lib/format";
 import { ApprovalCard } from "./ApprovalCard";
@@ -9,7 +9,7 @@ interface ApprovalsViewProps {
   client: DesktopBridgeClient;
   pendingApprovals: DesktopApprovalItem[];
   permissionMode: DesktopPermissionMode;
-  onResolveApproval: (requestId: string, decision: "allow" | "deny") => Promise<void>;
+  onResolveApproval: (requestId: string, decision: DesktopApprovalDecision) => Promise<void>;
   onChangePermissionMode: (mode: DesktopPermissionMode) => Promise<void>;
 }
 

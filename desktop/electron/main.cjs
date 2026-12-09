@@ -11,6 +11,7 @@ const {
   nativeImage,
   shell,
   session,
+  webContents,
 } = require("electron");
 const { spawn } = require("node:child_process");
 const fs = require("node:fs");
@@ -698,6 +699,25 @@ function setupIpcHandlers() {
     return registerAttachmentsForSender(event.sender, paths);
   });
 
+  // 剪贴板贴图：把 renderer 传来的 data URL 落盘临时 PNG，再按选文件同一条授权链登记附件
+  ipcMain.handle("qling:dialog:save-clipboard-image", async (event, payload) => {
+    requireWorkbenchFrame(event);
+    const raw = String(payload?.dataUrl ?? "");
+    const match = /^data:(image\/(png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=]+)$/.exec(raw);
+    if (!match) throw new Error("剪贴板内容不是受支持的图片格式。");
+    const mime = match[1];
+    const base64 = match[3];
+    if (base64.length > 12 * 1024 * 1024) throw new Error("剪贴板图片过大（上限约 9MB）。");
+    const ext = mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : mime === "image/gif" ? "gif" : "jpg";
+    const dir = path.join(os.tmpdir(), "qling-clipboard");
+    fs.mkdirSync(dir, { recursive: true });
+    const target = path.join(dir, `clipboard-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`);
+    fs.writeFileSync(target, Buffer.from(base64, "base64"));
+    const registered = registerAttachmentsForSender(event.sender, [target]);
+    if (registered.length === 0) throw new Error("剪贴板图片保存失败。");
+    return registered[0];
+  });
+
   ipcMain.handle("qling:dialog:save-file", async (event, payload) => {
     requireWorkbenchFrame(event);
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -814,6 +834,32 @@ function setupIpcHandlers() {
       }
     }
     return { ok: true };
+  });
+
+  // Agent 驱动侧边栏网页时的可视截图：写入临时 PNG，host 再落内容寻址产物库，
+  // 避免把 base64 塞进模型上下文或大帧。
+  ipcMain.handle("qling:browser:capture-page", async (event, payload) => {
+    requireWorkbenchFrame(event);
+    const targetId = Number(payload?.webContentsId);
+    if (!Number.isSafeInteger(targetId) || targetId <= 0) {
+      throw new Error("无效的 webview id");
+    }
+    const target = webContents.fromId(targetId);
+    if (!target || target.isDestroyed() || target.getType() !== "webview") {
+      throw new Error("目标网页不可用（可能已关闭或尚未加载）");
+    }
+    const hostWc = target.hostWebContents;
+    if (!hostWc || hostWc !== event.sender) {
+      throw new Error("目标网页不属于当前工作台窗口");
+    }
+    const image = await target.capturePage();
+    const png = image.toPNG();
+    if (!png || png.length === 0) {
+      throw new Error("截图失败：画面为空");
+    }
+    const tempPath = path.join(os.tmpdir(), `qling-browser-shot-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`);
+    await fs.promises.writeFile(tempPath, png);
+    return { path: tempPath, bytes: png.length };
   });
 
   ipcMain.handle("qling:meta", async (event) => {

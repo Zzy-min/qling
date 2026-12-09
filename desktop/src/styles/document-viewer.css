@@ -776,3 +776,17 @@
   z-index: 40;
   box-shadow: var(--shadow-lg);
 }
+
+/* Agent 写改当前文档后的静默热刷新提示 */
+.doc-synced-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}

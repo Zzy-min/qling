@@ -7,6 +7,12 @@ import {
   type SearchEngineId,
 } from "../lib/browser-utils";
 import { type BrowserTab, useBrowserPaneState } from "../state/useBrowserPaneState";
+import type { DesktopBrowserCommandAction } from "@protocol";
+import {
+  runBrowserCommand,
+  type BrowserCommandHost,
+  type CommandWebview,
+} from "../lib/browser-command-runner";
 import { IconExternal, IconPlus, IconRefresh, IconSearch, IconStop } from "./Icons";
 import "../styles/browser-pane.css";
 
@@ -16,7 +22,26 @@ export interface BrowserPendingNavigation {
   newTab?: boolean;
 }
 
+export interface BrowserAgentCommand {
+  requestId: string;
+  action: DesktopBrowserCommandAction;
+  params: Record<string, unknown>;
+}
+
+export interface BrowserCommandReply {
+  ok: boolean;
+  error?: string;
+  result?: Record<string, unknown>;
+  cancelled?: boolean;
+}
+
 export interface BrowserPaneProps {
+  /** Agent 通过 host 桥下发的浏览器动作（browser.command 推送）。 */
+  command?: BrowserAgentCommand | null;
+  /** 回执给 host：browser.commandResult RPC。 */
+  onCommandResult?: (requestId: string, reply: BrowserCommandReply) => void;
+  /** 主进程 capturePage（screenshot 动作使用，写临时 PNG 不传 base64）。 */
+  onCapturePage?: (webContentsId: number) => Promise<{ path: string; bytes: number }>;
   /** Optional external navigation trigger (e.g. from popup handler, chat link, or command palette). */
   pendingNavigation?: BrowserPendingNavigation | null;
   /** Appends formatted Markdown page/selection reference into the active Chat composer. */
@@ -219,6 +244,9 @@ const ElectronWebViewHost: React.FC<WebViewHostProps> = React.memo(
 );
 
 export const BrowserPane: React.FC<BrowserPaneProps> = ({
+  command = null,
+  onCommandResult,
+  onCapturePage,
   pendingNavigation,
   onSendToChat,
   onOpenExternal,
@@ -256,6 +284,25 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
     }
   }, [pendingNavigation, state]);
 
+  const [agentActivity, setAgentActivity] = useState<"idle" | "acting" | "takeover">("idle");
+  const [agentLabel, setAgentLabel] = useState("");
+  const takeoverRef = useRef(false);
+  const handledCommands = useRef<Set<string>>(new Set());
+  const activeTabIdRef = useRef(activeTab.id);
+  activeTabIdRef.current = activeTab.id;
+
+  const handleTakeover = useCallback(() => {
+    takeoverRef.current = true;
+    setAgentActivity("takeover");
+    setAgentLabel("已移交人工操作");
+  }, []);
+
+  const handleHandBack = useCallback(() => {
+    takeoverRef.current = false;
+    setAgentActivity("idle");
+    setAgentLabel("");
+  }, []);
+
   const registerWebviewRef = useCallback((tabId: string, el: ElectronWebViewElement | null) => {
     if (el) webviewRefs.current.set(tabId, el);
     else webviewRefs.current.delete(tabId);
@@ -264,6 +311,80 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
   const getActiveWebview = useCallback(() => {
     return webviewRefs.current.get(activeTab.id) ?? null;
   }, [activeTab.id]);
+
+  const paneStateRef = useRef(state);
+  paneStateRef.current = state;
+  const idleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (!command || !onCommandResult) return;
+    if (handledCommands.current.has(command.requestId)) return;
+    handledCommands.current.add(command.requestId);
+
+    const requestId = command.requestId;
+    const reply = onCommandResult;
+    if (idleTimerRef.current) {
+      clearTimeout(idleTimerRef.current);
+      idleTimerRef.current = null;
+    }
+
+    if (takeoverRef.current) {
+      reply(requestId, { ok: false, cancelled: true, error: "用户已接管此页面，Agent 操作已暂停" });
+      return;
+    }
+
+    const host: BrowserCommandHost = {
+      getActiveWebview: () =>
+        (webviewRefs.current.get(activeTabIdRef.current) ?? null) as CommandWebview | null,
+      navigateActive: (raw) => paneStateRef.current.navigateActiveTab(raw),
+      openTab: (url) => paneStateRef.current.openNewTab(url),
+      selectTabByIndex: (index) => {
+        const tab = paneStateRef.current.tabs[index];
+        if (!tab) return false;
+        paneStateRef.current.selectTab(tab.id);
+        return true;
+      },
+      closeTabByIndex: (index) => {
+        const tab = paneStateRef.current.tabs[index];
+        if (!tab) return false;
+        paneStateRef.current.closeTab(tab.id);
+        return true;
+      },
+      listTabs: () =>
+        paneStateRef.current.tabs.map((tab) => ({ url: tab.url, title: tab.title })),
+      activeIndex: () =>
+        paneStateRef.current.tabs.findIndex((tab) => tab.id === activeTabIdRef.current),
+      setAgentActivity: (next, label) => {
+        setAgentActivity(next);
+        setAgentLabel(label ?? "");
+      },
+    };
+
+    setAgentActivity("acting");
+    void runBrowserCommand(command.action, command.params, host, {
+      capturePage: async (webContentsId) => {
+        if (!onCapturePage) throw new Error("截图通道不可用（仅桌面端支持）");
+        return onCapturePage(webContentsId);
+      },
+    })
+      .then((outcome) => reply(requestId, outcome))
+      .catch((err) =>
+        reply(requestId, { ok: false, error: err instanceof Error ? err.message : String(err) })
+      )
+      .finally(() => {
+        idleTimerRef.current = setTimeout(() => {
+          setAgentActivity((prev) => (prev === "takeover" ? "takeover" : "idle"));
+          setAgentLabel("");
+        }, 2500);
+      });
+  }, [command, onCommandResult, onCapturePage]);
+
+  useEffect(
+    () => () => {
+      if (idleTimerRef.current) clearTimeout(idleTimerRef.current);
+    },
+    []
+  );
 
   const handleOmniSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -481,6 +602,39 @@ export const BrowserPane: React.FC<BrowserPaneProps> = ({
             />
           </form>
         </div>
+
+        {agentActivity !== "idle" ? (
+          <div
+            className={`browser-agent-bar ${agentActivity === "takeover" ? "takeover" : ""}`}
+            data-testid="browser-agent-bar"
+          >
+            <span className="browser-agent-dot" aria-hidden="true" />
+            <span className="browser-agent-text">
+              {agentActivity === "takeover"
+                ? "已移交人工操作 · Agent 暂停驱动此页面"
+                : `Agent 正在操作此页面${agentLabel ? ` · ${agentLabel}` : ""}`}
+            </span>
+            {agentActivity === "takeover" ? (
+              <button
+                type="button"
+                className="browser-agent-btn"
+                data-testid="browser-agent-handback"
+                onClick={handleHandBack}
+              >
+                交回 Agent
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="browser-agent-btn"
+                data-testid="browser-agent-takeover"
+                onClick={handleTakeover}
+              >
+                点击接管
+              </button>
+            )}
+          </div>
+        ) : null}
 
         {activeTab.url ? (
           <div className="browser-action-row">

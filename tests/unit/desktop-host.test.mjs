@@ -768,6 +768,33 @@ test("real Desktop Host starts without credentials and allows first-run configur
     assert.equal(settings.hasApiKey, true);
     assert.ok(!JSON.stringify(settings).includes(fixtureKey));
 
+    // 同连接切模型不需要新凭证
+    const sameEndpoint = await rpc("agent.setModel", {
+      provider: "deepseek",
+      endpoint: "https://api.deepseek.com",
+      model: "deepseek-v4-pro",
+    });
+    assert.equal(sameEndpoint.session.model, "deepseek-v4-pro");
+
+    // 跨连接切模型：目标连接没配凭证时必须明确拒绝，而不是只报 destination-scoped credential
+    await assert.rejects(
+      rpc("agent.setModel", {
+        provider: "dashscope",
+        endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        model: "qwen3.7-plus",
+      }),
+      /需要该连接自己的凭证/
+    );
+    // 免 Key 的本地连接可以直接切过去，并清掉上一个服务商的凭证
+    const localSwitch = await rpc("agent.setModel", {
+      provider: "ollama",
+      endpoint: "http://localhost:11434/v1",
+      model: "llama3",
+    });
+    assert.equal(localSwitch.session.provider, "ollama");
+    assert.equal(localSwitch.session.model, "llama3");
+    assert.equal(localSwitch.settings.hasApiKey, true);
+
     const authorizations = [];
     const probeServer = createServer((request, response) => {
       authorizations.push(request.headers.authorization);
@@ -782,6 +809,12 @@ test("real Desktop Host starts without credentials and allows first-run configur
     } finally {
       await new Promise((resolve) => probeServer.close(resolve));
     }
+
+    const browserAttach = await rpc("browser.attach");
+    assert.equal(browserAttach.attached, true);
+    assert.equal(browserAttach.pending, 0);
+    // 未知 requestId 的回执不会误投递
+    assert.deepEqual(await rpc("browser.commandResult", { requestId: "unknown", ok: true }), { delivered: false });
 
     const tree = await rpc("workspace.tree");
     assert.ok(tree.entries.some((e) => e.name === "hello.md"));

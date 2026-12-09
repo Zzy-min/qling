@@ -188,6 +188,55 @@ export function resolveProviderApiKey(
   };
 }
 
+export interface SwitchCredentialResolution {
+  ok: boolean;
+  /** 目标连接可直接使用的凭证；undefined 表示沿用当前会话凭证。 */
+  apiKey?: string;
+  message?: string;
+}
+
+/**
+ * 跨连接切换模型（provider/endpoint 变化）时必须带目标端点的专属凭证，
+ * 否则旧凭证会被发往新端点。返回可直接并入 LlmSessionPatch 的 apiKey。
+ */
+export function resolveSwitchCredential(
+  target: { provider?: string; endpoint?: string },
+  current: { provider: string; endpoint: string },
+  env: EnvLike = process.env
+): SwitchCredentialResolution {
+  const provider = String(target.provider ?? "").trim();
+  const endpoint = String(target.endpoint ?? "").trim();
+  if (!provider && !endpoint) return { ok: true };
+
+  const targetProvider = provider || current.provider;
+  const targetEndpoint = endpoint || current.endpoint;
+  const sameTarget =
+    normalizeProviderId(targetProvider) === normalizeProviderId(current.provider) &&
+    normalizeLlmEndpoint(targetEndpoint) === normalizeLlmEndpoint(current.endpoint);
+  if (sameTarget) return { ok: true };
+
+  if (!apiKeyRequiredForEndpoint(targetEndpoint, targetProvider)) {
+    // 免 Key 连接（本地/回环）必须清掉旧凭证，避免把上个服务商的 Key 发出去。
+    return { ok: true, apiKey: "" };
+  }
+
+  const resolved = resolveProviderApiKey(targetProvider, env, {
+    endpoint: targetEndpoint,
+    sameProvider: false,
+  });
+  if (!resolved.refused && isUsableApiKey(resolved.apiKey)) {
+    return { ok: true, apiKey: resolved.apiKey };
+  }
+
+  const preset = getProviderPreset(targetProvider);
+  const label = preset?.displayName || targetProvider;
+  const envVar = resolved.envVar || providerApiKeyEnv(targetProvider) || "该服务商的 API Key";
+  return {
+    ok: false,
+    message: `切换到 ${label} 需要该连接自己的凭证：请先在「设置 → 模型与 API 连接」中填写 ${envVar}，再切换模型。`,
+  };
+}
+
 export function hasAnyConfiguredApiKey(env: EnvLike): boolean {
   if (String(env.QLING_LLM_API_KEY ?? "").trim()) return true;
   for (const name of Object.values(PROVIDER_API_KEY_ENV)) {

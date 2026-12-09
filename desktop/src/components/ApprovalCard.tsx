@@ -1,10 +1,10 @@
 import React, { useState } from "react";
-import type { DesktopApprovalItem } from "@protocol";
+import type { DesktopApprovalDecision, DesktopApprovalItem } from "@protocol";
 import { IconShield } from "./Icons";
 
 interface ApprovalCardProps {
   approval: DesktopApprovalItem;
-  onResolve: (requestId: string, decision: "allow" | "deny") => Promise<void> | void;
+  onResolve: (requestId: string, decision: DesktopApprovalDecision) => Promise<void> | void;
 }
 
 const RISK_LABEL: Record<DesktopApprovalItem["riskLevel"], string> = {
@@ -33,7 +33,7 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ approval, onResolve 
   const isHighRisk = approval.riskLevel === "high";
   const commandPreview = extractCommandPreview(approval);
 
-  const handleDecision = async (decision: "allow" | "deny") => {
+  const handleDecision = async (decision: DesktopApprovalDecision) => {
     setSubmitting(true);
     try {
       await onResolve(approval.requestId, decision);
@@ -89,6 +89,18 @@ export const ApprovalCard: React.FC<ApprovalCardProps> = ({ approval, onResolve 
           >
             拒绝执行
           </button>
+          {isHighRisk ? null : (
+            <button
+              type="button"
+              className="btn"
+              disabled={submitting}
+              title={`本会话内不再询问 ${approval.toolName}`}
+              data-testid={`approval-allow-session-${approval.requestId}`}
+              onClick={() => void handleDecision("allow_session")}
+            >
+              本会话允许
+            </button>
+          )}
           <button
             type="button"
             className={isHighRisk ? "btn btn-high-risk-confirm" : "btn btn-primary"}

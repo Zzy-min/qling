@@ -229,3 +229,130 @@ it("filters model dropdown by visibleModels while always retaining active model"
   expect(opts.some((t) => t?.includes("gpt-4.1"))).toBe(false);
   expect(opts.some((t) => t?.includes("deepseek-reasoner"))).toBe(false);
 });
+
+it("pastes a clipboard image straight into attachments via the main-process channel", async () => {
+  const attachment: DesktopAttachment = {
+    path: "C:/tmp/clipboard-1.png",
+    name: "clipboard-1.png",
+    kind: "image",
+    size: 1024,
+    previewDataUrl: "data:image/png;base64,AAAA",
+  };
+  const onPasteImage = vi.fn().mockResolvedValue(attachment);
+  function Harness() {
+    const [draft, setDraft] = useState("");
+    return (
+      <Composer
+        draft={draft}
+        onDraftChange={setDraft}
+        isRunning={false}
+        model="deepseek-chat"
+        provider="deepseek"
+        mode="agent"
+        presets={[]}
+        sessionTokens={0}
+        contextWindow={null}
+        onSend={async () => true}
+        onCancel={async () => {}}
+        onPickFiles={async () => []}
+        onChangeMode={async () => {}}
+        onChangeModel={async () => {}}
+        onCompact={async () => {}}
+        onPasteImage={onPasteImage}
+      />
+    );
+  }
+
+  render(<Harness />);
+  const input = screen.getByTestId("chat-composer-input");
+  const file = new File([new Uint8Array([1, 2, 3])], "shot.png", { type: "image/png" });
+  fireEvent.paste(input, {
+    clipboardData: {
+      items: [{ kind: "file", type: "image/png", getAsFile: () => file }],
+    },
+  });
+
+  await waitFor(() => expect(onPasteImage).toHaveBeenCalledTimes(1));
+  expect(String(onPasteImage.mock.calls[0][0])).toMatch(/^data:image\/png;base64,/);
+  await screen.findByText("clipboard-1.png");
+});
+
+it("shows @ and / popovers and inserts the picked reference or command", async () => {
+  function Harness() {
+    const [draft, setDraft] = useState("");
+    return (
+      <Composer
+        draft={draft}
+        onDraftChange={setDraft}
+        isRunning={false}
+        model="deepseek-chat"
+        provider="deepseek"
+        mode="agent"
+        presets={[]}
+        sessionTokens={0}
+        contextWindow={null}
+        onSend={async () => true}
+        onCancel={async () => {}}
+        onPickFiles={async () => []}
+        onChangeMode={async () => {}}
+        onChangeModel={async () => {}}
+        onCompact={async () => {}}
+        mentionCandidates={[
+          { id: "doc", label: "当前文档 · report.md", insert: "@report.md" },
+          { id: "file:src/a.ts", label: "src/a.ts", insert: "@src/a.ts" },
+        ]}
+        slashCommands={[{ id: "plan", label: "/plan" }, { id: "compact", label: "/compact" }]}
+      />
+    );
+  }
+
+  render(<Harness />);
+  const input = screen.getByTestId("chat-composer-input");
+
+  fireEvent.change(input, { target: { value: "看看 @" } });
+  const mention = await screen.findByTestId("composer-popover-mention");
+  expect(mention).toBeInTheDocument();
+  fireEvent.mouseDown(screen.getByTestId("composer-popover-item-doc"));
+  await waitFor(() => expect((input as HTMLTextAreaElement).value).toBe("看看 @report.md "));
+
+  fireEvent.change(input, { target: { value: "/" } });
+  await screen.findByTestId("composer-popover-slash");
+  fireEvent.mouseDown(screen.getByTestId("composer-popover-item-compact"));
+  await waitFor(() => expect((input as HTMLTextAreaElement).value).toBe("/compact "));
+});
+
+it("recalls sent prompts with ArrowUp / ArrowDown", async () => {
+  function Harness() {
+    const [draft, setDraft] = useState("");
+    return (
+      <Composer
+        draft={draft}
+        onDraftChange={setDraft}
+        isRunning={false}
+        model="deepseek-chat"
+        provider="deepseek"
+        mode="agent"
+        presets={[]}
+        sessionTokens={0}
+        contextWindow={null}
+        onSend={async () => true}
+        onCancel={async () => {}}
+        onPickFiles={async () => []}
+        onChangeMode={async () => {}}
+        onChangeModel={async () => {}}
+        onCompact={async () => {}}
+      />
+    );
+  }
+
+  render(<Harness />);
+  const input = screen.getByTestId("chat-composer-input") as HTMLTextAreaElement;
+  fireEvent.change(input, { target: { value: "第一条任务" } });
+  fireEvent.click(screen.getByRole("button", { name: "发送任务" }));
+  await waitFor(() => expect(input.value).toBe(""));
+
+  fireEvent.keyDown(input, { key: "ArrowUp" });
+  await waitFor(() => expect(input.value).toBe("第一条任务"));
+  fireEvent.keyDown(input, { key: "ArrowDown" });
+  await waitFor(() => expect(input.value).toBe(""));
+});

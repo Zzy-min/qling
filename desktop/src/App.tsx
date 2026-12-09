@@ -98,6 +98,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
   };
   const prefs = useWorkbenchPreferences();
   const [draggingPane, setDraggingPane] = useState<"left" | "right" | null>(null);
+  const [floatingChatExpanded, setFloatingChatExpanded] = useState(false);
   const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(
     () => typeof window !== "undefined" && window.innerWidth < 1100
   );
@@ -118,16 +119,39 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
   const showNarrowInspectorDrawer =
     isNarrowViewport &&
     wb.inspectorOpen &&
+    !wb.inspectorFullscreen &&
+    wb.activeView === "chat";
+
+  const isInspectorFullscreen =
+    wb.inspectorOpen &&
+    wb.inspectorFullscreen &&
     wb.activeView === "chat";
 
   useEffect(() => {
-    if (!showNarrowInspectorDrawer) return;
+    if (!wb.inspectorFullscreen) {
+      setFloatingChatExpanded(false);
+    }
+  }, [wb.inspectorFullscreen]);
+
+  useEffect(() => {
+    if (wb.pendingApprovals.length > 0 && isInspectorFullscreen) {
+      setFloatingChatExpanded(true);
+    }
+  }, [wb.pendingApprovals.length, isInspectorFullscreen]);
+
+  useEffect(() => {
+    if (!showNarrowInspectorDrawer && !isInspectorFullscreen) return;
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") wb.toggleInspector();
+      if (ev.key !== "Escape" || wb.paletteOpen) return;
+      if (isInspectorFullscreen) {
+        wb.setInspectorFullscreen(false);
+      } else if (showNarrowInspectorDrawer) {
+        wb.toggleInspector();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [showNarrowInspectorDrawer, wb.toggleInspector]);
+  }, [showNarrowInspectorDrawer, isInspectorFullscreen, wb.paletteOpen, wb.setInspectorFullscreen, wb.toggleInspector]);
 
   const beginDrag = (side: "left" | "right", startX: number) => {
     setDraggingPane(side);
@@ -204,6 +228,42 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
       ? "新对话"
       : activeSession.title;
 
+  const mentionCandidates = [
+    ...(wb.activeDocumentPath
+      ? [
+          {
+            id: "doc",
+            label: `当前文档 · ${wb.activeDocumentPath}`,
+            insert: `@${wb.activeDocumentPath}`,
+            hint: "文档路径",
+          },
+        ]
+      : []),
+    ...(wb.pendingBrowserNavigation?.target
+      ? [
+          {
+            id: "page",
+            label: `当前网页 · ${wb.pendingBrowserNavigation.target}`,
+            insert: `@${wb.pendingBrowserNavigation.target}`,
+            hint: "网页链接",
+          },
+        ]
+      : []),
+    ...wb.mentionFiles.map((file) => ({
+      id: `file:${file}`,
+      label: file,
+      insert: `@${file}`,
+      hint: "工作区文件",
+    })),
+  ];
+
+  const slashCommands = [
+    { id: "plan", label: "/plan", hint: "只读规划模式" },
+    { id: "compact", label: "/compact", hint: "压缩上下文" },
+    { id: "review", label: "/review", hint: "审查当前改动" },
+    { id: "clear", label: "/clear", hint: "清空输入" },
+  ];
+
   const effectiveInspectorWidth = isNarrowViewport
     ? wb.inspectorWidth
     : Math.min(
@@ -243,7 +303,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
         </div>
       ) : null}
       <div className="desktop-body">
-        {wb.sidebarOpen ? (
+        {wb.sidebarOpen && !isInspectorFullscreen ? (
           <>
             <Sidebar
               width={wb.sidebarWidth}
@@ -297,7 +357,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
           </>
         ) : null}
 
-        {wb.activeView === "chat" ? (
+        {wb.activeView === "chat" && !isInspectorFullscreen ? (
           <ChatWorkbench
             session={activeSession}
             presets={wb.settings?.presets ?? []}
@@ -316,9 +376,20 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
             onDropFiles={client.resolveDroppedFiles ? (files) => client.resolveDroppedFiles!(files) : undefined}
             onChangeMode={wb.setAgentMode}
             onChangeModel={wb.setModel}
+            onPasteImage={
+              client.saveClipboardImage
+                ? (dataUrl: string) => client.saveClipboardImage!(dataUrl)
+                : undefined
+            }
+            mentionCandidates={mentionCandidates}
+            slashCommands={slashCommands}
             onResolveApproval={wb.resolveApproval}
             onRecoveryAction={wb.applyRecovery}
-            onOpenExternal={(url) => void client.openExternal(url)}
+            onOpenExternal={(url, options) => {
+              // 默认在侧边栏网页打开（可与 Agent 共享登录态）；Ctrl/Cmd 点击才交给系统浏览器
+              if (options?.external) void client.openExternal(url);
+              else wb.openBrowserInSidebar(url, true);
+            }}
             onOpenFile={(filePath) => wb.openDocumentInSidebar(filePath)}
           />
         ) : null}
@@ -405,16 +476,18 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
           />
         ) : null}
 
-        {wb.inspectorOpen && wb.activeView === "chat" && !isNarrowViewport ? (
+        {wb.inspectorOpen && wb.activeView === "chat" && (!isNarrowViewport || isInspectorFullscreen) ? (
           <>
-            <div
-              className={`pane-resizer ${draggingPane === "right" ? "dragging" : ""}`}
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="调整右侧检查器宽度（双击恢复默认）"
-              onMouseDown={(e) => beginDrag("right", e.clientX)}
-              onDoubleClick={() => wb.updateInspectorWidth(380)}
-            />
+            {!isInspectorFullscreen ? (
+              <div
+                className={`pane-resizer ${draggingPane === "right" ? "dragging" : ""}`}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="调整右侧检查器宽度（双击恢复默认）"
+                onMouseDown={(e) => beginDrag("right", e.clientX)}
+                onDoubleClick={() => wb.updateInspectorWidth(380)}
+              />
+            ) : null}
             <InspectorPane
               width={effectiveInspectorWidth}
               activeTab={wb.inspectorTab}
@@ -425,9 +498,12 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               onResolveApproval={wb.resolveApproval}
               onRefreshGitDiff={wb.refreshGitDiff}
               onApplyDiffHunk={handleApplyDiffHunk}
+              onAnnotateDiffHunk={wb.appendToComposerDraft}
               onOpenFile={wb.openFileInWorkspace}
               onCompact={wb.compactSession}
               onClose={wb.toggleInspector}
+              isFullscreen={isInspectorFullscreen}
+              onToggleFullscreen={wb.toggleInspectorFullscreen}
               onResizeWidth={(nextW) => {
                 const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
                 if (nextW > 540 && wb.sidebarOpen && vw - wb.sidebarWidth - nextW < 300) {
@@ -447,11 +523,62 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               onCloseDocument={wb.closeDocumentInSidebar}
               onToggleAutoOpenDocuments={wb.setAutoOpenDocuments}
               pendingBrowserNavigation={wb.pendingBrowserNavigation}
+              documentReloadVersion={wb.documentReloadVersion}
+              onSendDocumentToChat={wb.appendToComposerDraft}
+              browserCommand={wb.browserCommand}
+              onBrowserCommandResult={wb.replyBrowserCommand}
+              onCaptureBrowserPage={
+                client.captureBrowserPage
+                  ? (webContentsId: number) => client.captureBrowserPage!(webContentsId)
+                  : undefined
+              }
               onSendBrowserToChat={wb.appendToComposerDraft}
               onOpenExternalUrl={(url) => void client.openExternal(url)}
               onToast={wb.pushToast}
               locale={prefs.locale}
             />
+            {isInspectorFullscreen ? (
+              <div className="floating-chat-layer" data-testid="floating-chat-layer">
+                <ChatWorkbench
+                  session={activeSession}
+                  presets={wb.settings?.presets ?? []}
+                  visibleModels={prefs.visibleModels}
+                  draft={wb.composerDraft}
+                  onDraftChange={wb.setComposerDraft}
+                  onSend={wb.sendMessage}
+                  onPause={wb.pauseRun}
+                  onCancel={wb.cancelRun}
+                  locale={prefs.locale}
+                  onRegenerate={wb.regenerateLast}
+                  onRewind={wb.rewindSession}
+                  onCompact={wb.compactSession}
+                  onDismissInterrupted={wb.dismissInterruptedNotice}
+                  onPickFiles={() => client.pickFiles()}
+                  onDropFiles={client.resolveDroppedFiles ? (files) => client.resolveDroppedFiles!(files) : undefined}
+                  onChangeMode={wb.setAgentMode}
+                  onChangeModel={wb.setModel}
+            onPasteImage={
+              client.saveClipboardImage
+                ? (dataUrl: string) => client.saveClipboardImage!(dataUrl)
+                : undefined
+            }
+            mentionCandidates={mentionCandidates}
+            slashCommands={slashCommands}
+                  onResolveApproval={wb.resolveApproval}
+                  onRecoveryAction={wb.applyRecovery}
+                  onOpenExternal={(url, options) => {
+              // 默认在侧边栏网页打开（可与 Agent 共享登录态）；Ctrl/Cmd 点击才交给系统浏览器
+              if (options?.external) void client.openExternal(url);
+              else wb.openBrowserInSidebar(url, true);
+            }}
+                  onOpenFile={(filePath) => wb.openDocumentInSidebar(filePath)}
+                  floating
+                  floatingExpanded={floatingChatExpanded}
+                  onToggleFloatingExpanded={() => setFloatingChatExpanded((v) => !v)}
+                  onExitFullscreen={() => wb.setInspectorFullscreen(false)}
+                />
+              </div>
+            ) : null}
           </>
         ) : null}
       </div>
@@ -474,9 +601,11 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               onResolveApproval={wb.resolveApproval}
               onRefreshGitDiff={wb.refreshGitDiff}
               onApplyDiffHunk={handleApplyDiffHunk}
+              onAnnotateDiffHunk={wb.appendToComposerDraft}
               onOpenFile={wb.openFileInWorkspace}
               onCompact={wb.compactSession}
               onClose={wb.toggleInspector}
+              onToggleFullscreen={wb.toggleInspectorFullscreen}
               client={client}
               activeDocumentPath={wb.activeDocumentPath}
               recentDocuments={wb.recentDocuments}
@@ -485,6 +614,15 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               onCloseDocument={wb.closeDocumentInSidebar}
               onToggleAutoOpenDocuments={wb.setAutoOpenDocuments}
               pendingBrowserNavigation={wb.pendingBrowserNavigation}
+              documentReloadVersion={wb.documentReloadVersion}
+              onSendDocumentToChat={wb.appendToComposerDraft}
+              browserCommand={wb.browserCommand}
+              onBrowserCommandResult={wb.replyBrowserCommand}
+              onCaptureBrowserPage={
+                client.captureBrowserPage
+                  ? (webContentsId: number) => client.captureBrowserPage!(webContentsId)
+                  : undefined
+              }
               onSendBrowserToChat={wb.appendToComposerDraft}
               onOpenExternalUrl={(url) => void client.openExternal(url)}
               onToast={wb.pushToast}

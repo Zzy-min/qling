@@ -344,6 +344,47 @@
   color: var(--diff-hunk-ink);
 }
 
+.codex-diff-table.sbs {
+  overflow-x: hidden;
+}
+
+.codex-diff-table.sbs .codex-diff-row.pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  min-width: 0;
+}
+
+.codex-diff-sbs-cell {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 6px 0 2px;
+  border-right: 1px solid var(--border-subtle);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.codex-diff-sbs-cell[data-side="new"] {
+  border-right: none;
+}
+
+.codex-diff-sbs-cell.add { background: var(--diff-add-bg); color: var(--diff-add-ink); }
+.codex-diff-sbs-cell.del { background: var(--diff-del-bg); color: var(--diff-del-ink); }
+.codex-diff-sbs-cell.empty { background: var(--bg-subtle, var(--bg-code)); opacity: 0.5; }
+
+.codex-diff-sbs-cell .codex-diff-ln {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  user-select: none;
+}
+
+.codex-diff-sbs-cell .codex-diff-code {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .codex-diff-hunk-actions {
   display: inline-flex;
   align-items: center;
@@ -560,4 +601,20 @@
   .codex-ctx-fill {
     transition: none !important;
   }
+}
+
+/* ─── Fullscreen Inspector + Floating Chat Dock (Codex Style) ─── */
+.codex-inspector.is-fullscreen {
+  flex: 1 1 auto;
+  width: 100% !important;
+  max-width: 100%;
+  border-left: none;
+}
+
+.codex-inspector.is-fullscreen .inspector-body {
+  padding-bottom: 164px;
+}
+
+.codex-inspector.is-fullscreen .inspector-body.flush {
+  padding-bottom: 0;
 }

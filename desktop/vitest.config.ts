@@ -11,6 +11,7 @@ export default defineConfig({
   resolve: {
     alias: {
       "@protocol": resolve(desktopRoot, "../src/desktop/protocol.ts"),
+      "@browser-page": resolve(desktopRoot, "../src/tools/browser-page.ts"),
     },
   },
   test: {

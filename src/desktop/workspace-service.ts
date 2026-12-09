@@ -4,7 +4,7 @@
 // ============================================================
 
 import { execFile, spawn } from "node:child_process";
-import { lstat, open, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import type {
@@ -84,6 +84,8 @@ const EXT_LANGUAGE: Record<string, string> = {
 };
 
 const MAX_TEXT_BYTES = 512 * 1024;
+/** Hard ceiling for editor saves: a UI textarea must never be able to rewrite a huge file. */
+const MAX_WRITE_BYTES = 2 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_TREE_ENTRIES = 600;
 /** Bytes needed to decide whether a file is binary before committing to a full preview read. */
@@ -332,6 +334,71 @@ export async function readWorkspaceFileSafe(
     truncated,
     content: text,
   };
+}
+
+/**
+ * Save an existing workspace file from the desktop editor.
+ *
+ * The write is refused unless the *resolved parent directory* is inside the real workspace root, so a
+ * symlinked folder cannot redirect a save outside the sandbox; the target itself must be a regular
+ * file (lstat, not stat) so a symlink cannot be followed either. Content goes through a temp file plus
+ * rename so a crash mid-write cannot truncate the user's file.
+ */
+export async function writeWorkspaceFileSafe(
+  workspaceDir: string,
+  relativePath: string,
+  content: string
+): Promise<{ relativePath: string; fullPath: string; size: number }> {
+  const { fullPath, normalizedRel } = resolveSafeWorkspacePath(workspaceDir, relativePath);
+  if (isSensitiveWorkspaceFile(normalizedRel)) {
+    throw new Error(`出于安全策略，已阻断在桌面界面改写敏感凭据文件：${normalizedRel}`);
+  }
+  const bytes = Buffer.byteLength(content, "utf8");
+  if (bytes > MAX_WRITE_BYTES) {
+    throw new Error(
+      `内容体积 ${(bytes / 1024).toFixed(0)} KB 超过桌面编辑上限（${MAX_WRITE_BYTES / 1024 / 1024} MB）。`
+    );
+  }
+
+  const realRoot = await realpath(path.resolve(workspaceDir));
+  const parentDir = path.dirname(fullPath);
+  let realParent: string;
+  try {
+    realParent = await realpath(parentDir);
+  } catch {
+    throw new Error("目标目录不存在或无法访问");
+  }
+  if (!isRealPathInsideRoot(realRoot, realParent).inside) {
+    throw new Error("禁止访问工作区目录之外的路径");
+  }
+  const baseName = path.basename(fullPath);
+  const realRel = [isRealPathInsideRoot(realRoot, realParent).relPosix, baseName].filter(Boolean).join("/");
+  if (isSensitiveWorkspaceFile(realRel)) {
+    throw new Error(`出于安全策略，已阻断在桌面界面改写敏感凭据文件：${normalizedRel}`);
+  }
+
+  let existing: Awaited<ReturnType<typeof lstat>>;
+  try {
+    existing = await lstat(fullPath);
+  } catch {
+    throw new Error("目标文件不存在，桌面编辑器只支持改写已有文件");
+  }
+  if (!existing.isFile()) {
+    throw new Error("目标不是常规文件");
+  }
+
+  const tmpPath = path.join(
+    parentDir,
+    `.${baseName}.qling-save-${process.pid}-${Date.now().toString(36)}.tmp`
+  );
+  try {
+    await writeFile(tmpPath, content, "utf8");
+    await rename(tmpPath, fullPath);
+  } catch (err) {
+    await rm(tmpPath, { force: true }).catch(() => undefined);
+    throw new Error(`保存失败：${err instanceof Error ? err.message : String(err)}`);
+  }
+  return { relativePath: normalizedRel, fullPath, size: bytes };
 }
 
 async function runGit(cwd: string, args: string[]): Promise<string | null> {

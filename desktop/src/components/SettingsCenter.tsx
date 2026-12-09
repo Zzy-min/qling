@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
 import type {
   DesktopMcpServerItem,
+  DesktopMemoryEntrySummary,
+  DesktopMcpProbeResult,
   DesktopPermissionMode,
   DesktopSettingsSnapshot,
   DesktopSkillItem,
@@ -92,9 +94,18 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const [permTestTool, setPermTestTool] = useState("bash");
   const [permExplain, setPermExplain] = useState<{ decision: string; matchedRule: string; reason: string; effect: string } | null>(null);
 
+  // MCP connectivity probe
+  const [mcpProbes, setMcpProbes] = useState<Record<string, DesktopMcpProbeResult>>({});
+  const [mcpProbing, setMcpProbing] = useState<string | null>(null);
+  const [mcpToolPreview, setMcpToolPreview] = useState<string | null>(null);
   // Memory
   const [memoryQuery, setMemoryQuery] = useState("");
-  const [memorySummary, setMemorySummary] = useState<{ totalEntries: number; entries: Array<{ id: string; content: string; source: string }> } | null>(null);
+  const [memoryEntries, setMemoryEntries] = useState<DesktopMemoryEntrySummary[]>([]);
+  const [memoryDraft, setMemoryDraft] = useState("");
+  const [memoryScope, setMemoryScope] = useState<"workspace" | "global">("workspace");
+  const [memoryEditingId, setMemoryEditingId] = useState<string | null>(null);
+  const [memoryEditDraft, setMemoryEditDraft] = useState("");
+  const [memoryBusy, setMemoryBusy] = useState(false);
 
   // Diagnostics
   const [overview, setOverview] = useState<Record<string, unknown> | null>(null);
@@ -120,8 +131,8 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
         const res = await client.rpc<{ skills: DesktopSkillItem[] }>("skills.list");
         setSkills(res.skills);
       } else if (section === "memory") {
-        const rep = await client.rpc<{ totalEntries: number; entries: Array<{ id: string; content: string; source: string }> }>("memory.report", { limit: 20 });
-        setMemorySummary(rep);
+        const res = await client.rpc<{ entries: DesktopMemoryEntrySummary[] }>("memory.list", { limit: 200 });
+        setMemoryEntries(res.entries ?? []);
       } else if (section === "diagnostics") {
         const [ov, doc] = await Promise.all([
           client.rpc<Record<string, unknown>>("system.overview"),
@@ -151,7 +162,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
       });
       onSettingsUpdated(updated);
       setNewApiKey("");
-      onToast("模型与连接配置已安全保存至本地 .env");
+      onToast(tr("模型与连接配置已安全保存至本地 .env", "Model & connection settings saved to local .env"));
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
@@ -172,19 +183,86 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
     }
   };
 
-  const handleSearchMemory = async () => {
-    if (!memoryQuery.trim()) {
-      await loadSectionData();
-      return;
-    }
+  const handleProbeMcp = async (name?: string) => {
+    setMcpProbing(name ?? "__all__");
     try {
-      const res = await client.rpc<{ totalMatches: number; entries: Array<{ id: string; content: string; source: string }> }>(
-        "memory.search",
-        { query: memoryQuery.trim() }
+      const res = await client.rpc<{ servers: DesktopMcpProbeResult[] }>("mcp.probe", name ? { name } : {});
+      setMcpProbes((prev) => {
+        const next = { ...prev };
+        for (const item of res.servers ?? []) next[item.name] = item;
+        return next;
+      });
+      const ok = (res.servers ?? []).filter((item) => item.status === "connected").length;
+      const failed = (res.servers ?? []).filter((item) => item.status === "failed").length;
+      onToast(
+        failed
+          ? tr(`探测完成：${ok} 个可用，${failed} 个失败`, `Probe done: ${ok} reachable, ${failed} failed`)
+          : tr(`探测完成：${ok} 个可用`, `Probe done: ${ok} reachable`),
+        failed ? "warn" : "info"
       );
-      setMemorySummary({ totalEntries: res.totalMatches, entries: res.entries });
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setMcpProbing(null);
+    }
+  };
+  const handleAddMemory = async () => {
+    const content = memoryDraft.trim();
+    if (!content) {
+      onToast(tr("请先填写记忆内容", "Enter memory content first"), "warn");
+      return;
+    }
+    setMemoryBusy(true);
+    try {
+      await client.rpc("memory.add", { content, scope: memoryScope });
+      setMemoryDraft("");
+      await loadSectionData();
+      onToast(
+        memoryScope === "global"
+          ? tr("已写入全局记忆", "Saved to global memory")
+          : tr("已写入工作区记忆", "Saved to workspace memory")
+      );
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setMemoryBusy(false);
+    }
+  };
+
+  const handleSaveMemory = async (id: string) => {
+    const content = memoryEditDraft.trim();
+    if (!content) {
+      onToast(tr("记忆内容不能为空", "Memory content cannot be empty"), "warn");
+      return;
+    }
+    setMemoryBusy(true);
+    try {
+      await client.rpc("memory.update", { id, content });
+      setMemoryEditingId(null);
+      setMemoryEditDraft("");
+      await loadSectionData();
+      onToast(tr("记忆已更新", "Memory updated"));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setMemoryBusy(false);
+    }
+  };
+
+  const handleDeleteMemory = async (id: string) => {
+    setMemoryBusy(true);
+    try {
+      await client.rpc("memory.delete", { id });
+      if (memoryEditingId === id) {
+        setMemoryEditingId(null);
+        setMemoryEditDraft("");
+      }
+      await loadSectionData();
+      onToast(tr("记忆已删除", "Memory deleted"), "warn");
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setMemoryBusy(false);
     }
   };
 
@@ -321,7 +399,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                         onClick={() => {
                           const readyKeys = (settings?.presets ?? [])
                             .filter((p) => p.available)
-                            .flatMap((p) => p.models.slice(0, 5).map((m) => `${p.provider}::${m}`));
+                            .flatMap((p) => p.models.slice(0, 4).map((m) => `${p.provider}::${m}`));
                           onChangeVisibleModels(readyKeys);
                         }}
                       >
@@ -392,49 +470,140 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
           {section === "mcp" ? (
             <>
               <div className="section-card">
-                <div className="field-label">已配置的 MCP 服务器（{mcpServers.length}）</div>
+                <div className="row-between">
+                  <div className="field-label">
+                    {tr(
+                      `已配置的 MCP 服务器（${mcpServers.length}）`,
+                      `Configured MCP servers (${mcpServers.length})`
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn"
+                    data-testid="mcp-probe-all"
+                    disabled={mcpServers.length === 0 || mcpProbing === "__all__"}
+                    onClick={() => void handleProbeMcp()}
+                  >
+                    {mcpProbing === "__all__" ? tr("探测中…", "Probing…") : tr("全部连通探测", "Probe all")}
+                  </button>
+                </div>
                 {mcpServers.length === 0 ? (
-                  <div className="empty-state" style={{ padding: 12 }}>尚未配置外部 MCP 服务器</div>
+                  <div className="empty-state" style={{ padding: 12 }}>
+                    {tr("尚未配置外部 MCP 服务器", "No external MCP servers configured yet")}
+                  </div>
                 ) : (
-                  mcpServers.map((s) => (
-                    <div key={s.name} className="timeline-item">
-                      <div className="mcp-server-row">
-                        <div className="mcp-server-info">
-                          <strong>{s.name}</strong>
-                          <span className="mcp-server-cmd">
-                            {s.transport === "http" ? s.url : `${s.command} ${s.args.join(" ")}`}
-                          </span>
+                  mcpServers.map((s) => {
+                    const probe = mcpProbes[s.name];
+                    return (
+                      <div key={s.name} className="timeline-item" data-testid={`mcp-server-${s.name}`}>
+                        <div className="mcp-server-row">
+                          <div className="mcp-server-info">
+                            <strong>{s.name}</strong>
+                            <span className="mcp-server-cmd">
+                              {s.transport === "http" ? s.url : `${s.command} ${s.args.join(" ")}`}
+                            </span>
+                          </div>
+                          <div className="mcp-server-actions">
+                            <button
+                              type="button"
+                              className="btn"
+                              data-testid={`mcp-probe-${s.name}`}
+                              disabled={mcpProbing === s.name}
+                              onClick={() => void handleProbeMcp(s.name)}
+                            >
+                              {mcpProbing === s.name ? tr("探测中…", "Probing…") : tr("连通探测", "Probe")}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={async () => {
+                                await client.rpc("mcp.toggle", { name: s.name });
+                                await loadSectionData();
+                              }}
+                            >
+                              {s.enabled ? tr("已启用", "Enabled") : tr("已停用", "Disabled")}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger"
+                              onClick={async () => {
+                                await client.rpc("mcp.remove", { name: s.name });
+                                await loadSectionData();
+                              }}
+                            >
+                              {tr("移除", "Remove")}
+                            </button>
+                          </div>
                         </div>
-                        <div className="mcp-server-actions">
-                          <button
-                            type="button"
-                            className="btn"
-                            onClick={async () => {
-                              await client.rpc("mcp.toggle", { name: s.name });
-                              await loadSectionData();
-                            }}
-                          >
-                            {s.enabled ? "已启用" : "已停用"}
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-danger"
-                            onClick={async () => {
-                              await client.rpc("mcp.remove", { name: s.name });
-                              await loadSectionData();
-                            }}
-                          >
-                            移除
-                          </button>
-                        </div>
+
+                        {probe ? (
+                          <div className="mcp-probe-result" data-testid={`mcp-probe-result-${s.name}`}>
+                            <div
+                              style={{
+                                display: "flex",
+                                gap: 8,
+                                alignItems: "center",
+                                flexWrap: "wrap",
+                                fontSize: 12,
+                              }}
+                            >
+                              <span
+                                className={`status-pill tone-${
+                                  probe.status === "connected" ? "ok" : probe.status === "failed" ? "err" : "warn"
+                                }`}
+                              >
+                                {probe.status === "connected"
+                                  ? tr("可用", "Reachable")
+                                  : probe.status === "failed"
+                                    ? tr("失败", "Failed")
+                                    : tr("已停用", "Disabled")}
+                              </span>
+                              <span style={{ color: "var(--text-secondary)" }}>{probe.latencyMs} ms</span>
+                              <span style={{ color: "var(--text-secondary)" }}>
+                                {tr(`${probe.toolCount} 个工具`, `${probe.toolCount} tools`)}
+                              </span>
+                              {probe.tools.length > 0 ? (
+                                <button
+                                  type="button"
+                                  className="text-btn"
+                                  data-testid={`mcp-tools-toggle-${s.name}`}
+                                  onClick={() => setMcpToolPreview(mcpToolPreview === s.name ? null : s.name)}
+                                >
+                                  {mcpToolPreview === s.name
+                                    ? tr("收起工具列表", "Hide tool list")
+                                    : tr("预览工具列表", "Preview tools")}
+                                </button>
+                              ) : null}
+                            </div>
+                            {probe.error ? (
+                              <div style={{ fontSize: 12, color: "var(--status-err)", marginTop: 4 }}>{probe.error}</div>
+                            ) : null}
+                            {mcpToolPreview === s.name && probe.tools.length > 0 ? (
+                              <div
+                                className="mcp-tool-list"
+                                data-testid={`mcp-tool-list-${s.name}`}
+                                style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 4 }}
+                              >
+                                {probe.tools.map((tool) => (
+                                  <div key={tool.name} style={{ fontSize: 12 }}>
+                                    <code style={{ fontFamily: "var(--font-mono)" }}>{tool.name}</code>
+                                    {tool.description ? (
+                                      <span style={{ color: "var(--text-secondary)" }}> — {tool.description}</span>
+                                    ) : null}
+                                  </div>
+                                ))}
+                              </div>
+                            ) : null}
+                          </div>
+                        ) : null}
                       </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
 
               <div className="section-card">
-                <div className="field-label">官方 MCP 预设一键添加</div>
+                <div className="field-label">{tr("官方 MCP 预设一键添加", "Add an official MCP preset")}</div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                   {mcpPresets.map((p) => (
                     <button
@@ -443,7 +612,9 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                       className="btn"
                       title={p.description}
                       onClick={async () => {
-                        const res = await client.rpc<{ ok: boolean; message: string }>("mcp.addPreset", { presetId: p.id });
+                        const res = await client.rpc<{ ok: boolean; message: string }>("mcp.addPreset", {
+                          presetId: p.id,
+                        });
                         onToast(res.message, res.ok ? "info" : "error");
                         await loadSectionData();
                       }}
@@ -455,11 +626,27 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
               </div>
 
               <div className="section-card">
-                <div className="field-label">添加自定义 Stdio MCP</div>
+                <div className="field-label">{tr("添加自定义 Stdio MCP", "Add a custom stdio MCP")}</div>
                 <div style={{ display: "flex", gap: 8 }}>
-                  <input className="field-input" placeholder="名称" value={customMcpName} onChange={(e) => setCustomMcpName(e.target.value)} />
-                  <input className="field-input" placeholder="命令 (如 npx)" value={customMcpCmd} onChange={(e) => setCustomMcpCmd(e.target.value)} />
-                  <input className="field-input" style={{ flex: 1 }} placeholder="参数 (空格分隔)" value={customMcpArgs} onChange={(e) => setCustomMcpArgs(e.target.value)} />
+                  <input
+                    className="field-input"
+                    placeholder={tr("名称", "Name")}
+                    value={customMcpName}
+                    onChange={(e) => setCustomMcpName(e.target.value)}
+                  />
+                  <input
+                    className="field-input"
+                    placeholder={tr("命令 (如 npx)", "Command (e.g. npx)")}
+                    value={customMcpCmd}
+                    onChange={(e) => setCustomMcpCmd(e.target.value)}
+                  />
+                  <input
+                    className="field-input"
+                    style={{ flex: 1 }}
+                    placeholder={tr("参数 (空格分隔)", "Arguments (space separated)")}
+                    value={customMcpArgs}
+                    onChange={(e) => setCustomMcpArgs(e.target.value)}
+                  />
                   <button
                     type="button"
                     className="btn btn-primary"
@@ -478,7 +665,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                       }
                     }}
                   >
-                    添加
+                    {tr("添加", "Add")}
                   </button>
                 </div>
               </div>
@@ -487,9 +674,13 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
 
           {section === "skills" ? (
             <div className="section-card">
-              <div className="field-label">已发现 Skills 技能（{skills.length}）</div>
+              <div className="field-label">
+                {tr(`已发现 Skills 技能（${skills.length}）`, `Discovered skills (${skills.length})`)}
+              </div>
               {skills.length === 0 ? (
-                <div className="empty-state">当前目录未发现已安装技能</div>
+                <div className="empty-state">
+                  {tr("当前目录未发现已安装技能", "No installed skills found in this directory")}
+                </div>
               ) : (
                 skills.map((sk) => (
                   <div key={sk.path} className="timeline-item">
@@ -503,10 +694,12 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                           setSkillPreview({ name: sk.name, content: res.content });
                         }}
                       >
-                        查看定义
+                        {tr("查看定义", "View definition")}
                       </button>
                     </div>
-                    <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>{sk.description || "无描述"}</div>
+                    <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+                      {sk.description || tr("无描述", "No description")}
+                    </div>
                   </div>
                 ))
               )}
@@ -514,7 +707,9 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                 <div style={{ marginTop: 10 }}>
                   <div className="row-between">
                     <strong>SKILL.md · {skillPreview.name}</strong>
-                    <button type="button" className="text-btn" onClick={() => setSkillPreview(null)}>关闭预览</button>
+                    <button type="button" className="text-btn" onClick={() => setSkillPreview(null)}>
+                      {tr("关闭预览", "Close preview")}
+                    </button>
                   </div>
                   <pre className="code-pre" style={{ background: "var(--bg-code)", padding: 10, borderRadius: 6 }}>
                     {skillPreview.content}
@@ -527,20 +722,30 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
           {section === "permissions" ? (
             <div className="section-card">
               <div className="field-group">
-                <label className="field-label" htmlFor="perm-mode-sel">默认工具授权策略</label>
+                <label className="field-label" htmlFor="perm-mode-sel">
+                  {tr("默认工具授权策略", "Default tool approval policy")}
+                </label>
                 <select
                   id="perm-mode-sel"
                   className="field-input"
                   value={settings?.permissionMode ?? "ask"}
                   onChange={(e) => void onChangePermissionMode(e.target.value as DesktopPermissionMode)}
                 >
-                  <option value="ask">ask — 执行高风险工具前弹出桌面确认</option>
-                  <option value="allow">allow — 自动放行常规工具</option>
-                  <option value="deny">deny — 默认拒绝未显式允许的工具</option>
+                  <option value="ask">
+                    {tr("ask — 执行高风险工具前弹出桌面确认", "ask — ask on the desktop before high-risk tools")}
+                  </option>
+                  <option value="allow">
+                    {tr("allow — 自动放行常规工具", "allow — auto-approve routine tools")}
+                  </option>
+                  <option value="deny">
+                    {tr("deny — 默认拒绝未显式允许的工具", "deny — reject every tool that is not explicitly allowed")}
+                  </option>
                 </select>
               </div>
               <div className="field-group">
-                <label className="field-label" htmlFor="perm-explain-input">策略模拟测试（输入工具名）</label>
+                <label className="field-label" htmlFor="perm-explain-input">
+                  {tr("策略模拟测试（输入工具名）", "Policy dry run (enter a tool name)")}
+                </label>
                 <div style={{ display: "flex", gap: 8 }}>
                   <input
                     id="perm-explain-input"
@@ -553,21 +758,31 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                     type="button"
                     className="btn btn-primary"
                     onClick={async () => {
-                      const res = await client.rpc<{ decision: string; matchedRule: string; reason: string; effect: string }>(
-                        "permissions.explain",
-                        { toolName: permTestTool }
-                      );
+                      const res = await client.rpc<{
+                        decision: string;
+                        matchedRule: string;
+                        reason: string;
+                        effect: string;
+                      }>("permissions.explain", { toolName: permTestTool });
                       setPermExplain(res);
                     }}
                   >
-                    检测判定结果
+                    {tr("检测判定结果", "Evaluate")}
                   </button>
                 </div>
                 {permExplain ? (
                   <div className="timeline-item" style={{ marginTop: 6 }}>
-                    <strong>判定：{permExplain.decision}（{permExplain.effect}）</strong>
+                    <strong>
+                      {tr(
+                        `判定：${permExplain.decision}（${permExplain.effect}）`,
+                        `Decision: ${permExplain.decision} (${permExplain.effect})`
+                      )}
+                    </strong>
                     <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-                      命中规则：{permExplain.matchedRule} · {permExplain.reason}
+                      {tr(
+                        `命中规则：${permExplain.matchedRule} · ${permExplain.reason}`,
+                        `Matched rule: ${permExplain.matchedRule} · ${permExplain.reason}`
+                      )}
                     </div>
                   </div>
                 ) : null}
@@ -576,35 +791,157 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
           ) : null}
 
           {section === "memory" ? (
-            <div className="section-card">
+            <div className="section-card" data-testid="settings-memory-section">
               <div className="row-between">
-                <span className="field-label">本地持久化记忆（共 {memorySummary?.totalEntries ?? 0} 条）</span>
+                <span className="field-label">
+                  {tr(
+                    `本地持久化记忆（共 ${memoryEntries.length} 条）`,
+                    `Local persistent memory (${memoryEntries.length} entries)`
+                  )}
+                </span>
                 <button type="button" className="btn" onClick={() => void onCompactContext()}>
-                  立即压缩当前会话上下文
+                  {tr("立即压缩当前会话上下文", "Compact current context now")}
                 </button>
               </div>
-              <div style={{ display: "flex", gap: 8 }}>
+
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
                 <input
                   className="field-input"
-                  style={{ flex: 1 }}
-                  placeholder="搜索记忆条目关键词…"
-                  value={memoryQuery}
-                  onChange={(e) => setMemoryQuery(e.target.value)}
+                  style={{ flex: 1, minWidth: 220 }}
+                  placeholder={tr(
+                    "新增一条记忆，例如：本项目使用 pnpm，测试命令为 pnpm test",
+                    "Add a memory, e.g. this project uses pnpm and tests run with pnpm test"
+                  )}
+                  data-testid="memory-add-input"
+                  value={memoryDraft}
+                  onChange={(e) => setMemoryDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.nativeEvent.isComposing) void handleAddMemory();
+                  }}
                 />
-                <button type="button" className="btn btn-primary" onClick={() => void handleSearchMemory()}>
-                  搜索记忆
+                <div className="codex-diff-view-toggle" role="group" aria-label={tr("记忆作用域", "Memory scope")}>
+                  {(["workspace", "global"] as const).map((scope) => (
+                    <button
+                      key={scope}
+                      type="button"
+                      className={`text-btn ${memoryScope === scope ? "active" : ""}`}
+                      data-testid={`memory-scope-${scope}`}
+                      aria-pressed={memoryScope === scope}
+                      onClick={() => setMemoryScope(scope)}
+                    >
+                      {scope === "global" ? tr("全局", "Global") : tr("工作区", "Workspace")}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  data-testid="memory-add-btn"
+                  disabled={memoryBusy}
+                  onClick={() => void handleAddMemory()}
+                >
+                  {tr("添加记忆", "Add memory")}
                 </button>
               </div>
-              {(memorySummary?.entries ?? []).length === 0 ? (
-                <div className="empty-state">暂无记忆条目</div>
-              ) : (
-                (memorySummary?.entries ?? []).map((entry) => (
-                  <div key={entry.id} className="timeline-item">
-                    <div style={{ fontSize: 12.5 }}>{entry.content}</div>
-                    <div className="timeline-item-meta">{entry.source} · {entry.id}</div>
+
+              <input
+                className="field-input"
+                style={{ marginTop: 8 }}
+                placeholder={tr("按关键词过滤已保存的记忆…", "Filter saved memories by keyword…")}
+                data-testid="memory-filter-input"
+                value={memoryQuery}
+                onChange={(e) => setMemoryQuery(e.target.value)}
+              />
+
+              {(() => {
+                const q = memoryQuery.trim().toLowerCase();
+                const visible = q
+                  ? memoryEntries.filter((entry) => entry.content.toLowerCase().includes(q))
+                  : memoryEntries;
+                if (visible.length === 0) {
+                  return (
+                    <div className="empty-state">
+                      {memoryEntries.length === 0
+                        ? tr("暂无记忆条目，可在上方添加", "No memories yet — add one above")
+                        : tr("没有匹配该关键词的记忆", "No memory matches that keyword")}
+                    </div>
+                  );
+                }
+                return visible.map((entry) => (
+                  <div key={entry.id} className="timeline-item" data-testid={`memory-entry-${entry.id}`}>
+                    {memoryEditingId === entry.id ? (
+                      <>
+                        <textarea
+                          className="field-input"
+                          style={{ minHeight: 72, fontFamily: "var(--font-mono)", fontSize: 12.5 }}
+                          data-testid="memory-edit-input"
+                          value={memoryEditDraft}
+                          onChange={(e) => setMemoryEditDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+                              e.preventDefault();
+                              void handleSaveMemory(entry.id);
+                            }
+                          }}
+                        />
+                        <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            data-testid="memory-save-btn"
+                            disabled={memoryBusy}
+                            onClick={() => void handleSaveMemory(entry.id)}
+                          >
+                            {tr("保存", "Save")}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            data-testid="memory-cancel-btn"
+                            onClick={() => {
+                              setMemoryEditingId(null);
+                              setMemoryEditDraft("");
+                            }}
+                          >
+                            {tr("取消", "Cancel")}
+                          </button>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div style={{ fontSize: 12.5 }}>{entry.content}</div>
+                        <div className="timeline-item-meta" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                          <span>{entry.scope === "global" ? tr("全局", "Global") : tr("工作区", "Workspace")}</span>
+                          <span>·</span>
+                          <span>{entry.source}</span>
+                          <span>·</span>
+                          <span>{entry.id}</span>
+                          <button
+                            type="button"
+                            className="text-btn"
+                            data-testid={`memory-edit-${entry.id}`}
+                            onClick={() => {
+                              setMemoryEditingId(entry.id);
+                              setMemoryEditDraft(entry.content);
+                            }}
+                          >
+                            {tr("编辑", "Edit")}
+                          </button>
+                          <button
+                            type="button"
+                            className="text-btn"
+                            data-testid={`memory-delete-${entry.id}`}
+                            disabled={memoryBusy}
+                            onClick={() => void handleDeleteMemory(entry.id)}
+                          >
+                            {tr("删除", "Delete")}
+                          </button>
+                        </div>
+                      </>
+                    )}
                   </div>
-                ))
-              )}
+                ));
+              })()}
             </div>
           ) : null}
 
@@ -707,19 +1044,34 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
           {section === "diagnostics" ? (
             <>
               <div className="section-card">
-                <div className="field-label">本地数据目录（点击在资源管理器打开）</div>
+                <div className="field-label">
+                  {tr("本地数据目录（点击在资源管理器打开）", "Local data directories (reveal in file explorer)")}
+                </div>
                 {settings?.storagePaths ? (
                   <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5 }}>
                     {Object.entries(settings.storagePaths).map(([label, p]) => (
                       <div key={label} className="row-between">
                         <span
                           title={p}
-                          style={{ fontFamily: "var(--font-mono)", color: "var(--text-secondary)", minWidth: 0, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                          style={{
+                            fontFamily: "var(--font-mono)",
+                            color: "var(--text-secondary)",
+                            minWidth: 0,
+                            flex: 1,
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                            whiteSpace: "nowrap",
+                          }}
                         >
                           <strong>{label}:</strong> {p}
                         </span>
-                        <button type="button" className="text-btn" style={{ flexShrink: 0 }} onClick={() => void client.revealInFolder(p)}>
-                          定位
+                        <button
+                          type="button"
+                          className="text-btn"
+                          style={{ flexShrink: 0 }}
+                          onClick={() => void client.revealInFolder(p)}
+                        >
+                          {tr("定位", "Reveal")}
                         </button>
                       </div>
                     ))}
@@ -728,7 +1080,9 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
               </div>
 
               <div className="section-card">
-                <div className="field-label">运行时资源与健康检查（Doctor）</div>
+                <div className="field-label">
+                  {tr("运行时资源与健康检查（Doctor）", "Runtime resources & health checks (Doctor)")}
+                </div>
                 {overview ? (
                   <pre className="code-pre" style={{ background: "var(--bg-code)", padding: 10, borderRadius: 6 }}>
                     {JSON.stringify(overview, null, 2)}
@@ -738,7 +1092,9 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                   <div key={idx} className="timeline-item">
                     <div className="row-between">
                       <strong>{c.name}</strong>
-                      <span className={`status-pill tone-${c.status === "pass" ? "ok" : c.status === "warn" ? "warn" : "err"}`}>
+                      <span
+                        className={`status-pill tone-${c.status === "pass" ? "ok" : c.status === "warn" ? "warn" : "err"}`}
+                      >
                         {c.status}
                       </span>
                     </div>
@@ -748,6 +1104,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
               </div>
             </>
           ) : null}
+
         </div>
       </div>
     </div>

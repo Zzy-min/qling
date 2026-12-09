@@ -1,11 +1,19 @@
 import React, { useMemo, useState } from "react";
 import type {
+  DesktopApprovalDecision,
   DesktopApprovalItem,
   DesktopGitDiffPayload,
   DesktopGitFileChange,
   DesktopSessionDetail,
 } from "@protocol";
-import { buildSingleHunkPatch, parseDiffHunks, parseUnifiedDiff } from "../lib/diff";
+import {
+  buildHunkAnnotationMarkdown,
+  buildSideBySideRows,
+  buildSingleHunkPatch,
+  parseDiffHunks,
+  parseUnifiedDiff,
+  type DiffHunk,
+} from "../lib/diff";
 import {
   formatDuration,
   formatRelativeTime,
@@ -18,7 +26,12 @@ import type { DesktopBridgeClient } from "../lib/desktop-client";
 import { t, type DesktopLocale } from "../lib/i18n";
 import type { InspectorTab } from "../state/useDesktopWorkbench";
 import { ApprovalCard } from "./ApprovalCard";
-import { BrowserPane, type BrowserPendingNavigation } from "./BrowserPane";
+import {
+  BrowserPane,
+  type BrowserAgentCommand,
+  type BrowserCommandReply,
+  type BrowserPendingNavigation,
+} from "./BrowserPane";
 import { DocumentViewerPane, type RecentDocumentItem } from "./DocumentViewerPane";
 import {
   IconBranch,
@@ -27,6 +40,8 @@ import {
   IconExternal,
   IconFile,
   IconMaximize,
+  IconMinimize,
+  IconPanelExpand,
   IconRefresh,
   IconSearch,
   IconX,
@@ -43,14 +58,18 @@ interface InspectorPaneProps {
   session: DesktopSessionDetail;
   allPendingApprovals: DesktopApprovalItem[];
   gitDiff: DesktopGitDiffPayload | null;
-  onResolveApproval: (requestId: string, decision: "allow" | "deny") => Promise<void>;
+  onResolveApproval: (requestId: string, decision: DesktopApprovalDecision) => Promise<void>;
   onRefreshGitDiff: () => Promise<void>;
   onApplyDiffHunk?: (relativePath: string, patch: string, action: "stage" | "revert") => Promise<void>;
+  /** 把某个 hunk 连同文件与行号范围引用到对话输入框，用于批注追问。 */
+  onAnnotateDiffHunk?: (markdown: string) => void;
   onOpenFile: (relativePath: string) => void;
   onCompact: () => Promise<void>;
   onExportDiagnostics?: (defaultName: string, content: string) => Promise<void>;
   onClose?: () => void;
   onResizeWidth?: (width: number) => void;
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
   client?: DesktopBridgeClient;
   activeDocumentPath?: string | null;
   recentDocuments?: RecentDocumentItem[];
@@ -59,6 +78,14 @@ interface InspectorPaneProps {
   onCloseDocument?: () => void;
   onToggleAutoOpenDocuments?: (enabled: boolean) => void;
   pendingBrowserNavigation?: BrowserPendingNavigation | null;
+  /** Agent 下发的浏览器动作（browser.command 推送）。 */
+  browserCommand?: BrowserAgentCommand | null;
+  onBrowserCommandResult?: (requestId: string, reply: BrowserCommandReply) => void;
+  onCaptureBrowserPage?: (webContentsId: number) => Promise<{ path: string; bytes: number }>;
+  /** Agent 写改当前文档时递增，触发文档预览热刷新。 */
+  documentReloadVersion?: number;
+  /** 把文档选区/路径引用到对话输入框。 */
+  onSendDocumentToChat?: (markdownSnippet: string) => void;
   onSendBrowserToChat?: (markdownSnippet: string) => void;
   onOpenExternalUrl?: (url: string) => void;
   onToast?: (text: string, level?: "info" | "warn" | "error") => void;
@@ -118,11 +145,14 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   onResolveApproval,
   onRefreshGitDiff,
   onApplyDiffHunk,
+  onAnnotateDiffHunk,
   onOpenFile,
   onCompact,
   onExportDiagnostics,
   onClose,
   onResizeWidth,
+  isFullscreen = false,
+  onToggleFullscreen,
   client,
   activeDocumentPath = null,
   recentDocuments = [],
@@ -131,6 +161,11 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   onCloseDocument,
   onToggleAutoOpenDocuments,
   pendingBrowserNavigation = null,
+  browserCommand = null,
+  onBrowserCommandResult,
+  onCaptureBrowserPage,
+  documentReloadVersion = 0,
+  onSendDocumentToChat,
   onSendBrowserToChat,
   onOpenExternalUrl,
   onToast,
@@ -144,6 +179,10 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   const [diffQuery, setDiffQuery] = useState("");
   const [collapsedDiffFiles, setCollapsedDiffFiles] = useState<Record<string, boolean>>({});
   const [expandedDiffLines, setExpandedDiffLines] = useState<Record<string, boolean>>({});
+  const [diffViewMode, setDiffViewMode] = useState<"unified" | "side">("unified");
+  /** 双栏对照需要宽度：窄侧栏放不下两列代码，全屏时始终可用。 */
+  const sideBySideAvailable = isFullscreen || width >= 860;
+  const effectiveDiffViewMode = sideBySideAvailable && diffViewMode === "side" ? "side" : "unified";
 
   const errorNodes = useMemo(
     () => session.timeline.filter((n) => n.status === "failed" || n.kind === "error" || Boolean(n.errorReason)),
@@ -217,8 +256,8 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
 
   return (
     <aside
-      className="inspector-pane codex-inspector"
-      style={{ width }}
+      className={`inspector-pane codex-inspector ${isFullscreen ? "is-fullscreen" : ""}`}
+      style={isFullscreen ? undefined : { width }}
       data-testid="desktop-inspector"
       aria-label="执行检查器与代码审查"
     >
@@ -300,9 +339,9 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
           </button>
         </div>
 
-        {onResizeWidth || onClose ? (
+        {onResizeWidth || onToggleFullscreen || onClose ? (
           <div className="codex-inspector-chrome">
-            {onResizeWidth ? (
+            {onResizeWidth && !isFullscreen ? (
               <button
                 type="button"
                 className={`codex-chrome-btn ${isWide ? "active" : ""}`}
@@ -311,14 +350,26 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                 data-testid="inspector-expand-width"
                 onClick={() => onResizeWidth(isWide ? 380 : Math.max(640, Math.floor((typeof window !== "undefined" ? window.innerWidth : 1280) * 0.66)))}
               >
-                <IconMaximize size={13} />
+                <IconPanelExpand size={13} />
+              </button>
+            ) : null}
+            {onToggleFullscreen ? (
+              <button
+                type="button"
+                className={`codex-chrome-btn ${isFullscreen ? "active" : ""}`}
+                title={isFullscreen ? (locale === "en" ? "Exit fullscreen (Esc)" : "退出全屏 (Esc)") : (locale === "en" ? "Fullscreen sidebar" : "全屏显示侧边栏")}
+                aria-label={isFullscreen ? "退出全屏" : "全屏显示侧边栏"}
+                data-testid="inspector-fullscreen-btn"
+                onClick={onToggleFullscreen}
+              >
+                {isFullscreen ? <IconMinimize size={13} /> : <IconMaximize size={13} />}
               </button>
             ) : null}
             {onClose ? (
               <button
                 type="button"
                 className="codex-chrome-btn"
-                title="收起右侧边栏 (Ctrl+I)"
+                title={locale === "en" ? "Close sidebar (Ctrl+I)" : "收起右侧边栏 (Ctrl+I)"}
                 aria-label="收起右侧边栏"
                 data-testid="inspector-close-btn"
                 onClick={onClose}
@@ -684,6 +735,28 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                 </div>
 
                 <div className="codex-review-actions">
+                  {sideBySideAvailable ? (
+                    <span className="codex-diff-view-toggle" role="group" aria-label="Diff 视图模式">
+                      <button
+                        type="button"
+                        className={`text-btn ${effectiveDiffViewMode === "unified" ? "active" : ""}`}
+                        data-testid="diff-view-unified"
+                        aria-pressed={effectiveDiffViewMode === "unified"}
+                        onClick={() => setDiffViewMode("unified")}
+                      >
+                        单栏
+                      </button>
+                      <button
+                        type="button"
+                        className={`text-btn ${effectiveDiffViewMode === "side" ? "active" : ""}`}
+                        data-testid="diff-view-side"
+                        aria-pressed={effectiveDiffViewMode === "side"}
+                        onClick={() => setDiffViewMode("side")}
+                      >
+                        双栏
+                      </button>
+                    </span>
+                  ) : null}
                   {filteredDiffFiles.length > 0 ? (
                     <button
                       type="button"
@@ -739,9 +812,50 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                   const parsed = useMemoSafeDiff(rawDiff);
                   const hunks = parseDiffHunks(rawDiff);
                   let hunkCursor = -1;
+                  let sbsHunkCursor = -1;
                   const showAllLines = Boolean(expandedDiffLines[file.relativePath]);
                   const visibleLines = showAllLines ? parsed : parsed.slice(0, INITIAL_DIFF_LINE_LIMIT);
                   const hiddenCount = parsed.length - visibleLines.length;
+                  const sideRows = effectiveDiffViewMode === "side" ? buildSideBySideRows(visibleLines) : [];
+                  const renderHunkActions = (hunk: DiffHunk) => (
+                    <span className="codex-diff-hunk-actions">
+                      {onApplyDiffHunk ? (
+                        <>
+                          <button
+                            type="button"
+                            className="mini-action-btn"
+                            data-testid={`diff-stage-hunk-${file.relativePath}-${hunk.index}`}
+                            onClick={() =>
+                              void onApplyDiffHunk(file.relativePath, buildSingleHunkPatch(file.relativePath, hunk), "stage")
+                            }
+                          >
+                            暂存
+                          </button>
+                          <button
+                            type="button"
+                            className="mini-action-btn"
+                            data-testid={`diff-revert-hunk-${file.relativePath}-${hunk.index}`}
+                            onClick={() =>
+                              void onApplyDiffHunk(file.relativePath, buildSingleHunkPatch(file.relativePath, hunk), "revert")
+                            }
+                          >
+                            回滚
+                          </button>
+                        </>
+                      ) : null}
+                      {onAnnotateDiffHunk ? (
+                        <button
+                          type="button"
+                          className="mini-action-btn"
+                          title="把该 hunk 引用到对话并追问"
+                          data-testid={`diff-annotate-hunk-${file.relativePath}-${hunk.index}`}
+                          onClick={() => onAnnotateDiffHunk(buildHunkAnnotationMarkdown(file.relativePath, hunk))}
+                        >
+                          批注
+                        </button>
+                      ) : null}
+                    </span>
+                  );
 
                   return (
                     <div
@@ -800,8 +914,39 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
 
                       {expanded ? (
                         parsed.length > 0 ? (
-                          <div className="codex-diff-table" data-testid="inspector-diff-view">
-                            {visibleLines.map((line, i) => {
+                          <div
+                            className={`codex-diff-table ${effectiveDiffViewMode === "side" ? "sbs" : ""}`}
+                            data-testid="inspector-diff-view"
+                          >
+                            {effectiveDiffViewMode === "side"
+                              ? sideRows.map((row, i) => {
+                                  if (row.kind === "hunk") {
+                                    const hunkForRow = hunks[++sbsHunkCursor];
+                                    return (
+                                      <div key={i} className="codex-diff-row hunk">
+                                        <span className="codex-diff-code">{row.text}</span>
+                                        {hunkForRow ? renderHunkActions(hunkForRow) : null}
+                                      </div>
+                                    );
+                                  }
+                                  if (row.kind !== "pair") return null;
+                                  const sideCell = (cell: typeof row.left, side: "old" | "new") => (
+                                    <span
+                                      className={`codex-diff-sbs-cell ${cell ? cell.kind : "empty"}`}
+                                      data-side={side}
+                                    >
+                                      <span className="codex-diff-ln">{cell?.line ?? ""}</span>
+                                      <span className="codex-diff-code">{cell?.text ?? ""}</span>
+                                    </span>
+                                  );
+                                  return (
+                                    <div key={i} className="codex-diff-row pair">
+                                      {sideCell(row.left, "old")}
+                                      {sideCell(row.right, "new")}
+                                    </div>
+                                  );
+                                })
+                              : visibleLines.map((line, i) => {
                               const currentHunk = line.kind === "hunk" && !line.isMeta ? hunks[++hunkCursor] : undefined;
                               return (
                                 <div key={i} className={`codex-diff-row ${line.kind}`}>
@@ -810,26 +955,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                                     <span className="codex-diff-ln">{line.newLine ?? ""}</span>
                                   </span>
                                   <span className="codex-diff-code">{line.text || " "}</span>
-                                  {currentHunk && onApplyDiffHunk ? (
-                                    <span className="codex-diff-hunk-actions">
-                                      <button
-                                        type="button"
-                                        className="mini-action-btn"
-                                        data-testid={`diff-stage-hunk-${file.relativePath}-${currentHunk.index}`}
-                                        onClick={() => void onApplyDiffHunk(file.relativePath, buildSingleHunkPatch(file.relativePath, currentHunk), "stage")}
-                                      >
-                                        暂存
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="mini-action-btn"
-                                        data-testid={`diff-revert-hunk-${file.relativePath}-${currentHunk.index}`}
-                                        onClick={() => void onApplyDiffHunk(file.relativePath, buildSingleHunkPatch(file.relativePath, currentHunk), "revert")}
-                                      >
-                                        回滚
-                                      </button>
-                                    </span>
-                                  ) : null}
+                                  {currentHunk ? renderHunkActions(currentHunk) : null}
                                 </div>
                               );
                             })}
@@ -940,6 +1066,8 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
           client ? (
             <DocumentViewerPane
               client={client}
+              externalReloadVersion={documentReloadVersion}
+              onSendToChat={onSendDocumentToChat}
               activeDocumentPath={activeDocumentPath}
               recentDocuments={recentDocuments}
               autoOpenDocuments={autoOpenDocuments}
@@ -959,6 +1087,9 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
 
         {activeTab === "browser" ? (
           <BrowserPane
+            command={browserCommand}
+            onCommandResult={onBrowserCommandResult}
+            onCapturePage={onCaptureBrowserPage}
             pendingNavigation={pendingBrowserNavigation}
             onSendToChat={onSendBrowserToChat}
             onOpenExternal={(url) => onOpenExternalUrl?.(url)}

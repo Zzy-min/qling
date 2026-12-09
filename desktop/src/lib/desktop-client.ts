@@ -19,9 +19,13 @@ export interface DesktopBridgeClient {
   onEvent(listener: (event: DesktopEventFrame) => void): () => void;
   onComposeText(listener: (payload: { text: string; autoSend?: boolean }) => void): () => void;
   onBrowserOpenTab?(listener: (payload: { url: string }) => void): () => void;
+  /** Agent 驱动侧边栏网页时的可视截图（主进程 capturePage → 临时 PNG 路径）。 */
+  captureBrowserPage?(webContentsId: number): Promise<{ path: string; bytes: number }>;
   pickDirectory(): Promise<string | null>;
   pickFiles(): Promise<DesktopAttachment[]>;
   resolveDroppedFiles?(files: File[]): Promise<DesktopAttachment[]>;
+  /** 剪贴板贴图：落盘临时 PNG 并登记为可发送附件。 */
+  saveClipboardImage?(dataUrl: string): Promise<DesktopAttachment>;
   saveFile(defaultName: string, content: string): Promise<{ saved: boolean; filePath?: string }>;
   revealInFolder(filePath: string): Promise<{ ok: boolean }>;
   openPath?(filePath: string): Promise<{ ok: boolean; error?: string }>;

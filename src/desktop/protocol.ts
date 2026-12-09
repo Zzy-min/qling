@@ -88,6 +88,12 @@ export interface DesktopApprovalItem {
   resolvedAt?: number;
 }
 
+/**
+ * Decision the desktop UI can send for an approval card. `allow_session` approves once and also
+ * auto-approves later requests for the same tool in the same session.
+ */
+export type DesktopApprovalDecision = "allow" | "deny" | "allow_session";
+
 export interface DesktopSessionListItem {
   sessionId: string;
   name: string;
@@ -174,6 +180,30 @@ export interface DesktopFileReadResult {
   truncated: boolean;
   content?: string;
   dataUrl?: string;
+}
+
+export type DesktopMemoryScope = "workspace" | "global";
+
+/** One persisted memory entry, as the desktop settings editor sees it. */
+export interface DesktopMemoryEntrySummary {
+  id: string;
+  content: string;
+  source: string;
+  importance: number;
+  scope: DesktopMemoryScope;
+  createdAt: number;
+}
+
+export interface DesktopMemoryListResult {
+  workspaceMemoryDir: string;
+  globalMemoryDir: string;
+  entries: DesktopMemoryEntrySummary[];
+}
+
+export interface DesktopFileWriteResult {
+  relativePath: string;
+  fullPath: string;
+  size: number;
 }
 
 export type DesktopDocumentFormat =
@@ -305,6 +335,21 @@ export interface DesktopMcpServerItem {
   enabled: boolean;
   preset?: string;
   addedAt?: string;
+}
+
+/** Result of connecting to one MCP server from the settings page. */
+export interface DesktopMcpProbeTool {
+  name: string;
+  description: string;
+}
+
+export interface DesktopMcpProbeResult {
+  name: string;
+  status: "connected" | "failed" | "disabled";
+  latencyMs: number;
+  toolCount: number;
+  tools: DesktopMcpProbeTool[];
+  error?: string;
 }
 
 export interface DesktopSkillItem {
@@ -575,7 +620,51 @@ export type DesktopPushEvent =
       reason: "generated" | "edited" | "opened" | "user";
       autoOpen?: boolean;
       timestamp: number;
+    }
+  | {
+      type: "browser.command";
+      requestId: string;
+      sessionId?: string;
+      action: DesktopBrowserCommandAction;
+      params: Record<string, unknown>;
+      timeoutMs: number;
+      timestamp: number;
     };
+
+/** Agent 通过 host → 渲染进程下发给侧边栏 <webview> 的动作。 */
+export type DesktopBrowserCommandAction =
+  | "open"
+  | "status"
+  | "close"
+  | "goto"
+  | "snapshot"
+  | "click"
+  | "type"
+  | "select"
+  | "hover"
+  | "scroll"
+  | "wait_for"
+  | "extract"
+  | "press"
+  | "back"
+  | "forward"
+  | "reload"
+  | "screenshot"
+  | "tabs"
+  | "new_tab"
+  | "switch_tab"
+  | "close_tab";
+
+/** Renderer → Host 的回执载荷（screenshot 走临时文件路径，不传 base64）。 */
+export interface DesktopBrowserCommandResult {
+  requestId: string;
+  ok: boolean;
+  error?: string;
+  /** 结构化结果：快照元素、页面元信息、截图文件路径等。 */
+  result?: Record<string, unknown>;
+  /** true 表示渲染进程主动放弃（例如用户接管或面板被关闭）。 */
+  cancelled?: boolean;
+}
 
 export interface JsonRpcRequest {
   jsonrpc: "2.0";

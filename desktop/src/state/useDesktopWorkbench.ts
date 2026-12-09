@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
+  DesktopBrowserCommandAction,
   DesktopAgentMode,
   DesktopApprovalItem,
   DesktopAttachment,
+  DesktopApprovalDecision,
   DesktopBootstrapPayload,
   DesktopChatMessage,
   DesktopComputerUseStatus,
@@ -71,6 +73,17 @@ function appendOrUpdateTimeline(list: DesktopTimelineNode[], node: DesktopTimeli
   return next.length > 400 ? next.slice(next.length - 400) : next;
 }
 
+/** 会改写文件的工具：命中当前预览文档时触发静默热刷新。 */
+const WRITE_TOOL_NAMES = new Set([
+  "write",
+  "edit",
+  "patch",
+  "anchored_edit",
+  "apply_patch",
+  "multi_edit",
+  "file_write",
+]);
+
 export function useDesktopWorkbench(client: DesktopBridgeClient) {
   const [loading, setLoading] = useState(true);
   const [bootError, setBootError] = useState<string | null>(null);
@@ -102,8 +115,16 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
     readStored<boolean>("qling.autoOpenDocuments", true)
   );
   const [pendingBrowserNavigation, setPendingBrowserNavigation] = useState<BrowserPendingNavigation | null>(null);
+  const [mentionFiles, setMentionFiles] = useState<string[]>([]);
+  const [documentReloadVersion, setDocumentReloadVersion] = useState(0);
+  const [browserCommand, setBrowserCommand] = useState<{
+    requestId: string;
+    action: DesktopBrowserCommandAction;
+    params: Record<string, unknown>;
+  } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => readStored("qling.sidebarOpen", true));
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => readStored("qling.inspectorOpen", false));
+  const [inspectorFullscreen, setInspectorFullscreen] = useState<boolean>(false);
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => readStored("qling.sidebarWidth", 256));
   const [inspectorWidth, setInspectorWidth] = useState<number>(() => readStored("qling.inspectorWidth", 348));
   const [theme, setThemeState] = useState<ThemeMode>(() => readStored<ThemeMode>("qling.theme", "dark"));
@@ -198,6 +219,18 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
     setInspectorOpen((v) => {
       const next = !v;
       writeStored("qling.inspectorOpen", next);
+      if (!next) setInspectorFullscreen(false);
+      return next;
+    });
+  }, []);
+
+  const toggleInspectorFullscreen = useCallback(() => {
+    setInspectorFullscreen((v) => {
+      const next = !v;
+      if (next) {
+        setInspectorOpen(true);
+        writeStored("qling.inspectorOpen", true);
+      }
       return next;
     });
   }, []);
@@ -267,6 +300,56 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
     }
   }, []);
 
+  // @ 引用的工作区文件候选（浅层列举，输入 @ 时即时过滤）
+  useEffect(() => {
+    let cancelled = false;
+    void client
+      .rpc<{ entries: Array<{ relativePath: string; kind: string; children?: unknown[] }> }>("workspace.tree", {
+        maxDepth: 3,
+      })
+      .then((res) => {
+        if (cancelled) return;
+        const flatten = (entries: Array<{ relativePath: string; kind: string; children?: unknown[] }>): string[] =>
+          entries.flatMap((entry) =>
+            entry.kind === "file"
+              ? [entry.relativePath]
+              : Array.isArray(entry.children)
+                ? flatten(entry.children as Array<{ relativePath: string; kind: string; children?: unknown[] }>)
+                : []
+          );
+        setMentionFiles(flatten(res.entries ?? []).slice(0, 400));
+      })
+      .catch(() => {
+        if (!cancelled) setMentionFiles([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, workspaceDir]);
+
+  /** Renderer → Host 回执：Agent 下发的浏览器动作结果。 */
+  const replyBrowserCommand = useCallback(
+    (requestId: string, reply: { ok: boolean; error?: string; result?: Record<string, unknown>; cancelled?: boolean }) => {
+      void client
+        .rpc<{ delivered: boolean }>("browser.commandResult", {
+          requestId,
+          ...reply,
+        })
+        .catch((err) => {
+          pushToast(err instanceof Error ? err.message : String(err), "error");
+        });
+    },
+    [client, pushToast]
+  );
+
+  // 渲染进程就绪即向宿主声明桥可用；卸载时撤销，避免 Agent 空等超时。
+  useEffect(() => {
+    void client.rpc("browser.attach").catch(() => {});
+    return () => {
+      void client.rpc("browser.detach").catch(() => {});
+    };
+  }, [client]);
+
   const toggleBrowserInSidebar = useCallback(() => {
     if (inspectorOpen && inspectorTab === "browser") {
       setInspectorOpen(false);
@@ -298,6 +381,9 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
       // ignore non-git errors
     }
   }, [client]);
+
+  const activeDocumentRef = useRef<string | null>(null);
+  activeDocumentRef.current = activeDocumentPath;
 
   const applyEvent = useCallback((event: DesktopPushEvent) => {
       if (event.type === "host.disconnected") {
@@ -566,6 +652,17 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
           };
         });
         void refreshGitDiff();
+        // Agent 改写了正在预览的文档 → 触发静默热刷新（路径或文件名命中即可）
+        if (!event.isError && WRITE_TOOL_NAMES.has(event.toolName)) {
+          const doc = activeDocumentRef.current;
+          if (doc) {
+            const fileName = doc.split(/[\/]/).pop() ?? doc;
+            const output = String(event.output ?? "");
+            if (output.includes(doc) || (fileName.length > 3 && output.includes(fileName))) {
+              setDocumentReloadVersion((version) => version + 1);
+            }
+          }
+        }
         return;
       }
 
@@ -735,6 +832,17 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
         return;
       }
       const decision = sync.receive(frame);
+      if (frame.type === "browser.command" && decision !== "drop") {
+        // Agent 驱动侧边栏网页：切到「网页」Tab 并交给 BrowserPane 执行
+        setInspectorOpen(true);
+        writeStored("qling.inspectorOpen", true);
+        setInspectorTab("browser");
+        setBrowserCommand({
+          requestId: frame.requestId,
+          action: frame.action,
+          params: frame.params ?? {},
+        });
+      }
       if (decision === "apply") applyEvent(frame);
       if (decision === "resync") void bootstrap();
       if (decision === "incompatible") {
@@ -943,10 +1051,14 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
   }, [client, pushToast]);
 
   const resolveApproval = useCallback(
-    async (requestId: string, decision: "allow" | "deny") => {
+    async (requestId: string, decision: DesktopApprovalDecision) => {
       try {
         await client.rpc("approval.resolve", { requestId, decision });
-        pushToast(decision === "allow" ? "已批准工具执行" : "已拒绝工具执行", decision === "allow" ? "info" : "warn");
+        if (decision === "allow_session") {
+          pushToast("已批准，本会话内该类工具不再询问", "info");
+        } else {
+          pushToast(decision === "allow" ? "已批准工具执行" : "已拒绝工具执行", decision === "allow" ? "info" : "warn");
+        }
       } catch (err) {
         pushToast(err instanceof Error ? err.message : String(err), "error");
       }
@@ -1140,6 +1252,10 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
     openDocumentInSidebar,
     closeDocumentInSidebar,
     pendingBrowserNavigation,
+    browserCommand,
+    replyBrowserCommand,
+    mentionFiles,
+    documentReloadVersion,
     openBrowserInSidebar,
     toggleBrowserInSidebar,
     appendToComposerDraft,
@@ -1147,6 +1263,9 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
     toggleSidebar,
     inspectorOpen,
     toggleInspector,
+    inspectorFullscreen,
+    setInspectorFullscreen,
+    toggleInspectorFullscreen,
     sidebarWidth,
     updateSidebarWidth,
     inspectorWidth,

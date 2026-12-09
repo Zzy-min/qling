@@ -53,6 +53,29 @@ function parseDriverPayload(result: DriverResult): Record<string, unknown> {
   }
 }
 
+/** 驱动对一次请求返回了错误结果：与传输层异常不同，可以换一条新连接重试。 */
+class DriverRejectionError extends Error {
+  constructor(reason: string) {
+    super(reason);
+    this.name = "DriverRejectionError";
+  }
+}
+
+/** 保留驱动返回的真实原因（消息或错误码），避免只报「驱动拒绝」而无从定位。 */
+function describeDriverRejection(result: DriverResult): string {
+  const payload = parseDriverPayload(result);
+  const message = typeof payload.message === "string" ? payload.message.trim() : "";
+  const code = typeof payload.code === "string" ? payload.code.trim() : "";
+  const text = (result.content ?? [])
+    .filter((part) => part.type === "text")
+    .map((part) => String(part.text ?? "").trim())
+    .filter(Boolean)
+    .join(" ");
+  const detail = message || text;
+  if (detail && code) return `${detail}（${code}）`;
+  return detail || code;
+}
+
 function decodeValidatedPng(b64: string): Buffer | null {
   if (!b64 || b64.length > 10 * 1024 * 1024 || !/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) {
     return null;
@@ -370,15 +393,34 @@ export class DesktopComputerUseService {
     return this.driver;
   }
 
+  private async readDriverWindowList(driver: ComputerUseDriver): Promise<Record<string, unknown>> {
+    await driver.connect();
+    const result = await driver.call("list_windows", {});
+    const data = parseDriverPayload(result);
+    if (result.isError || data.ok === false) {
+      throw new DriverRejectionError(describeDriverRejection(result));
+    }
+    return data;
+  }
+
   async listWindows(): Promise<{ windows: DesktopComputerUseWindow[]; state: DesktopComputerUseStatusWithLive }> {
     const driver = this.ensureDriver();
     try {
-      await driver.connect();
-      const result = await driver.call("list_windows", {});
-      if (result.isError) {
-        throw new Error("驱动拒绝了 list_windows 请求");
+      let data: Record<string, unknown> | null = null;
+      let rejection = "";
+      // 驱动拒绝多半来自已经失效的 MCP 会话：重建连接重试一次，仍然失败才向上报错。
+      for (let attempt = 0; attempt < 2 && !data; attempt += 1) {
+        if (attempt > 0) await driver.close().catch(() => {});
+        try {
+          data = await this.readDriverWindowList(driver);
+        } catch (err) {
+          if (!(err instanceof DriverRejectionError)) throw err;
+          rejection = err.message || rejection;
+        }
       }
-      const data = parseDriverPayload(result);
+      if (!data) {
+        throw new Error(`驱动拒绝了 list_windows 请求：${rejection || "驱动未返回原因"}`);
+      }
       const rawList = Array.isArray(data.windows) ? data.windows : [];
       const windows = rawList
         .map(normalizeWindowEntry)
@@ -386,6 +428,9 @@ export class DesktopComputerUseService {
         .slice(0, 80);
       this.state.lastAction = `枚举桌面窗口 (${windows.length} 个)`;
       this.state.lastError = null;
+      if (this.state.mode === "error") {
+        this.state.mode = this.state.streaming ? "streaming" : this.state.latestFrame ? "observing" : "idle";
+      }
       this.emitStatus();
       return { windows, state: this.getStatus() };
     } catch (err) {

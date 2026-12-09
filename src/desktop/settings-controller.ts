@@ -23,6 +23,12 @@ import {
   buildLocalMemoryReport,
   searchLocalMemoryEntries,
 } from "../memory-report.js";
+import {
+  addDesktopMemoryEntry,
+  deleteDesktopMemoryEntry,
+  listDesktopMemoryEntries,
+  updateDesktopMemoryEntry,
+} from "./memory-service.js";
 import { getPackageVersion } from "../package-version.js";
 import { enqueueFileOperation } from "../persistence/atomic-json.js";
 import {
@@ -35,6 +41,7 @@ import { listSkills } from "../skills/registry.js";
 import { getSkillDirs } from "../tools/skill.js";
 import { DesktopComputerUseService } from "./computer-use-service.js";
 import { persistProviderEnvFile } from "./env-settings.js";
+import { probeMcpServer } from "./mcp-probe.js";
 import type {
   DesktopAgentMode,
   DesktopMcpServerItem,
@@ -273,6 +280,22 @@ export async function dispatchDesktopControlRpc(
       return { handled: true, result: await removeMcpFromStore(name, { stateDir: ctx.stateDir }) };
     }
 
+    case "mcp.probe": {
+      const name = typeof params.name === "string" ? params.name.trim() : "";
+      const timeoutMs = Number(params.timeoutMs ?? 6000) || 6000;
+      const storePath = path.join(ctx.stateDir, "mcp-servers.json");
+      const store = await loadMcpStore(storePath);
+      if (name && !store.servers[name]) throw new Error(`未找到 MCP Server: ${name}`);
+      const targets = name ? [name] : Object.keys(store.servers);
+      if (targets.length === 0) {
+        return { handled: true, result: { servers: [] } };
+      }
+      const servers = await Promise.all(
+        targets.map((target) => probeMcpServer({ ...store.servers[target], name: target }, { timeoutMs }))
+      );
+      return { handled: true, result: { servers } };
+    }
+
     case "skills.list": {
       const dirs = getSkillDirs({ cwd: ctx.workspaceDir });
       const skills = await listSkills(dirs);
@@ -330,6 +353,45 @@ export async function dispatchDesktopControlRpc(
         result: buildLocalMemoryReport(ctx.stateDir, {
           count: Math.min(50, Math.max(5, Number(params.limit ?? 20) || 20)),
         }),
+      };
+    }
+
+    case "memory.list": {
+      return {
+        handled: true,
+        result: await listDesktopMemoryEntries(ctx.stateDir, ctx.workspaceDir, Number(params.limit ?? 200)),
+      };
+    }
+
+    case "memory.add": {
+      return {
+        handled: true,
+        result: {
+          entry: await addDesktopMemoryEntry(ctx.stateDir, ctx.workspaceDir, {
+            content: params.content,
+            scope: params.scope,
+            importance: params.importance,
+          }),
+        },
+      };
+    }
+
+    case "memory.update": {
+      return {
+        handled: true,
+        result: {
+          entry: await updateDesktopMemoryEntry(ctx.stateDir, ctx.workspaceDir, {
+            id: params.id,
+            content: params.content,
+          }),
+        },
+      };
+    }
+
+    case "memory.delete": {
+      return {
+        handled: true,
+        result: await deleteDesktopMemoryEntry(ctx.stateDir, ctx.workspaceDir, { id: params.id }),
       };
     }
 

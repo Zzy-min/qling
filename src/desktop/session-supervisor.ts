@@ -12,6 +12,11 @@ import axios from "axios";
 
 import { AgentLoop, type LlmSessionPatch } from "../agent-loop.js";
 import { applyConfigToProcessEnv, loadQlingConfig, type QlingConfig } from "../config.js";
+import {
+  SidebarBrowserBridge,
+  type SidebarBrowserDriver,
+} from "./browser-bridge.js";
+import { setSidebarBrowserDriver } from "../tools/browser-act.js";
 import { loadHostEnvFiles } from "./host-env.js";
 import { buildDoctorReport } from "../doctor.js";
 import { KillSwitchController } from "../guard/kill-switch.js";
@@ -37,7 +42,7 @@ import {
   explainLocalPermissionDecision,
 } from "../permissions-report.js";
 import { lookupModelWindow } from "../providers/presets.js";
-import { isHttpEndpoint, normalizeLlmEndpoint } from "../providers/resolve-llm.js";
+import { isHttpEndpoint, normalizeLlmEndpoint, resolveSwitchCredential } from "../providers/resolve-llm.js";
 import { managedRequestHeaders } from "../providers/managed-auth.js";
 import { hasInterruptedReminder, INTERRUPTED_RUN_REMINDER } from "../session/interrupted-run.js";
 import { SessionRegistry, type SavedSessionSummary } from "../session/session-registry.js";
@@ -58,6 +63,7 @@ import {
 import { isDesktopMainSession } from "./session-history.js";
 import type {
   DesktopAgentMode,
+  DesktopBrowserCommandResult,
   DesktopAttachment,
   DesktopBootstrapPayload,
   DesktopChatMessage,
@@ -88,6 +94,7 @@ import {
   listWorkspaceArtifacts,
   listWorkspaceTree,
   readWorkspaceFileSafe,
+  writeWorkspaceFileSafe,
 } from "./workspace-service.js";
 import {
   createManagedWorktree,
@@ -171,6 +178,8 @@ export interface DesktopSupervisorOptions {
   agentFactory?: (options: { workspaceDir: string; stateDir: string }) => Promise<DesktopAgentLike>;
   computerUseDriver?: ComputerUseDriver;
   computerUseDriverPath?: string | null;
+  /** 测试/自定义注入的侧边栏浏览器驱动；默认使用内置 SidebarBrowserBridge。 */
+  browserDriver?: SidebarBrowserDriver;
 }
 
 interface ManagedSession {
@@ -201,6 +210,7 @@ export class DesktopSessionSupervisor {
   private readonly stateDir: string;
   private readonly envFile: string;
   private readonly onPushEvent: (event: DesktopPushEvent) => void;
+  private readonly sidebarBrowser: SidebarBrowserBridge;
   private readonly eventCursor?: () => DesktopEventCursor;
   private readonly customAgentFactory?: DesktopSupervisorOptions["agentFactory"];
   private readonly managedSessions = new Map<string, ManagedSession>();
@@ -318,6 +328,11 @@ export class DesktopSessionSupervisor {
       },
     });
     this.computerUseService.attachAgentTelemetry();
+
+    // Sidebar webview bridge: Agent 驱动的可视浏览器（渲染进程就绪后才可用）
+    this.sidebarBrowser = new SidebarBrowserBridge({ push: this.onPushEvent });
+    const injectedDriver = options.browserDriver;
+    setSidebarBrowserDriver(injectedDriver ?? this.sidebarBrowser);
   }
 
   async init(): Promise<void> {
@@ -327,6 +342,8 @@ export class DesktopSessionSupervisor {
   }
 
   async shutdown(): Promise<void> {
+    this.sidebarBrowser.detach("宿主已关闭");
+    setSidebarBrowserDriver(null);
     await this.computerUseService.close().catch(() => {});
     for (const managed of this.managedSessions.values()) {
       if (managed.streamFlushTimer) clearTimeout(managed.streamFlushTimer);
@@ -1329,6 +1346,12 @@ export class DesktopSessionSupervisor {
         return readWorkspaceFileSafe(this.workspaceDir, relativePath);
       }
 
+      case "workspace.writeFile": {
+        const relativePath = String(params.relativePath ?? "");
+        const content = typeof params.content === "string" ? params.content : "";
+        return writeWorkspaceFileSafe(this.workspaceDir, relativePath, content);
+      }
+
       case "document.preview": {
         const targetPath = String(params.path ?? params.relativePath ?? "");
         return previewDesktopDocument(this.workspaceDir, this.stateDir, targetPath);
@@ -1465,6 +1488,8 @@ export class DesktopSessionSupervisor {
         if (live) {
           if (live.activeRunId) live.agent.cancelActiveRun();
           this.approvalBroker.denyAllForSession(sessionId);
+          // 会话级放行只活在这个会话里：会话被删除后不能继续自动批准同名工具。
+          this.approvalBroker.clearSessionAllowances(sessionId);
           for (const unsub of live.unsubscribers) {
             try { unsub(); } catch { /* ignore */ }
           }
@@ -1599,6 +1624,29 @@ export class DesktopSessionSupervisor {
         return this.startChatRun(managed, lastUser.content, lastUser.attachments);
       }
 
+      case "browser.attach": {
+        this.sidebarBrowser.attach();
+        return { attached: true, pending: this.sidebarBrowser.pendingCount() };
+      }
+
+      case "browser.detach": {
+        this.sidebarBrowser.detach("渲染进程已卸载");
+        return { attached: false };
+      }
+
+      case "browser.commandResult": {
+        const result: DesktopBrowserCommandResult = {
+          requestId: String(params.requestId ?? ""),
+          ok: params.ok === true,
+          ...(typeof params.error === "string" && params.error ? { error: params.error } : {}),
+          ...(params.cancelled === true ? { cancelled: true } : {}),
+          ...(params.result && typeof params.result === "object"
+            ? { result: params.result as Record<string, unknown> }
+            : {}),
+        };
+        return this.sidebarBrowser.handleResult(result);
+      }
+
       case "approval.list": {
         const sessionId = typeof params.sessionId === "string" ? params.sessionId : undefined;
         return { pending: this.approvalBroker.listPending(sessionId) };
@@ -1606,10 +1654,26 @@ export class DesktopSessionSupervisor {
 
       case "approval.resolve": {
         const requestId = String(params.requestId ?? "");
-        const decision = params.decision === "allow" ? "allow" : "deny";
-        const resolved = this.approvalBroker.resolve(requestId, decision);
+        const rawDecision = String(params.decision ?? "");
+        const allowSession = params.allowSession === true || rawDecision === "allow_session";
+        // Anything that is not an explicit denial is an approval, but only an explicit
+        // allow/allow_session keeps the run going; an unknown value must never silently approve.
+        const decision: "allow" | "deny" =
+          rawDecision === "allow" || rawDecision === "allow_session" ? "allow" : "deny";
+        const resolved = this.approvalBroker.resolve(requestId, decision, { allowSession });
         if (!resolved) throw new Error(`未找到待审批请求：${requestId}`);
-        return { resolved };
+        return { resolved, allowSession: resolved.status === "allowed" && allowSession };
+      }
+
+      case "approval.sessionAllowances": {
+        const sessionId = typeof params.sessionId === "string" ? params.sessionId : undefined;
+        return { items: this.approvalBroker.listSessionAllowances(sessionId) };
+      }
+
+      case "approval.clearSessionAllowances": {
+        const sessionId = typeof params.sessionId === "string" ? params.sessionId : undefined;
+        this.approvalBroker.clearSessionAllowances(sessionId);
+        return { ok: true };
       }
 
       case "approval.audit": {
@@ -1621,10 +1685,22 @@ export class DesktopSessionSupervisor {
         const managed = await this.getManagedSession(
           typeof params.sessionId === "string" ? params.sessionId : undefined
         );
+        const provider = typeof params.provider === "string" ? params.provider : undefined;
+        const endpoint = typeof params.endpoint === "string" ? params.endpoint : undefined;
+        const model = typeof params.model === "string" ? params.model : undefined;
+        // 跨连接切换要带目标端点自己的凭证，否则 applyLlmSession 会拒绝请求。
+        const credential = resolveSwitchCredential(
+          { provider, endpoint },
+          { provider: managed.agent.getProvider(), endpoint: managed.agent.getEndpoint() }
+        );
+        if (!credential.ok) {
+          throw new Error(credential.message ?? "目标连接缺少可用凭证");
+        }
         const applied = managed.agent.applyLlmSession({
-          provider: typeof params.provider === "string" ? params.provider : undefined,
-          endpoint: typeof params.endpoint === "string" ? params.endpoint : undefined,
-          model: typeof params.model === "string" ? params.model : undefined,
+          provider,
+          endpoint,
+          model,
+          ...(credential.apiKey !== undefined ? { apiKey: credential.apiKey } : {}),
         });
         await this.broadcastSessionList();
         return {

@@ -2,7 +2,8 @@ import React, { useState } from "react";
 
 interface MarkdownRendererProps {
   content: string;
-  onOpenExternal?: (url: string) => void;
+  /** 聊天内 http(s) 链接：默认在侧边栏网页打开，Ctrl/Cmd 点击才走系统浏览器。 */
+  onOpenExternal?: (url: string, options?: { external?: boolean }) => void;
   onOpenFile?: (relativePath: string) => void;
 }
 
@@ -32,7 +33,7 @@ function CodeBlock({ lang, code }: { lang: string; code: string }) {
 
 function renderInline(
   text: string,
-  onOpenExternal?: (url: string) => void,
+  onOpenExternal?: (url: string, options?: { external?: boolean }) => void,
   onOpenFile?: (relativePath: string) => void,
   keyPrefix = "in"
 ): React.ReactNode[] {
@@ -90,7 +91,7 @@ function renderInline(
               className="md-link"
               onClick={(e) => {
                 e.preventDefault();
-                onOpenExternal?.(href);
+                onOpenExternal?.(href, { external: e.metaKey || e.ctrlKey });
               }}
             >
               {label}

@@ -50,6 +50,9 @@ const desktopApi = {
     };
   },
 
+  captureBrowserPage: (webContentsId) =>
+    ipcRenderer.invoke("qling:browser:capture-page", { webContentsId }),
+
   pickDirectory: () => ipcRenderer.invoke("qling:dialog:pick-directory"),
   pickFiles: () => ipcRenderer.invoke("qling:dialog:pick-files"),
   resolveDroppedFiles: (files) => {
@@ -67,6 +70,8 @@ const desktopApi = {
     if (filePaths.length === 0) return Promise.resolve([]);
     return ipcRenderer.invoke("qling:dialog:resolve-dropped-files", { filePaths });
   },
+  saveClipboardImage: (dataUrl) =>
+    ipcRenderer.invoke("qling:dialog:save-clipboard-image", { dataUrl }),
   saveFile: (defaultName, content) =>
     ipcRenderer.invoke("qling:dialog:save-file", { defaultName, content }),
   revealInFolder: (filePath) =>

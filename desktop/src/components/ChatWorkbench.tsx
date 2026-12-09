@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type {
   DesktopAgentMode,
+  DesktopApprovalDecision,
   DesktopAttachment,
   DesktopChatMessage,
   DesktopMessagePartToolCall,
@@ -12,7 +13,7 @@ import { t, type DesktopLocale } from "../lib/i18n";
 import { MarkdownRenderer } from "../lib/markdown";
 import { ApprovalCard } from "./ApprovalCard";
 import { Composer } from "./Composer";
-import { IconChevronDown, IconChevronRight, IconCopy, IconRefresh, IconTerminal } from "./Icons";
+import { IconChevronDown, IconChevronRight, IconCopy, IconMinimize, IconRefresh, IconTerminal } from "./Icons";
 import { ToolCallCard } from "./ToolCallCard";
 
 interface ChatWorkbenchProps {
@@ -33,10 +34,20 @@ interface ChatWorkbenchProps {
   onDropFiles?: (files: File[]) => Promise<DesktopAttachment[]>;
   onChangeMode: (mode: DesktopAgentMode) => Promise<void>;
   onChangeModel: (patch: { provider?: string; endpoint?: string; model: string }) => Promise<void>;
-  onResolveApproval: (requestId: string, decision: "allow" | "deny") => Promise<void>;
+  onResolveApproval: (requestId: string, decision: DesktopApprovalDecision) => Promise<void>;
   onRecoveryAction: (action: "retry" | "next" | "edit" | "cancel") => Promise<void>;
-  onOpenExternal: (url: string) => void;
+  onOpenExternal: (url: string, options?: { external?: boolean }) => void;
+  /** 剪贴板贴图：主进程落盘后返回附件。 */
+  onPasteImage?: (dataUrl: string) => Promise<DesktopAttachment | null>;
+  /** @ 引用的上下文候选。 */
+  mentionCandidates?: Array<{ id: string; label: string; insert: string; hint?: string }>;
+  /** / 命令候选。 */
+  slashCommands?: Array<{ id: string; label: string; hint?: string }>;
   onOpenFile: (relativePath: string) => void;
+  floating?: boolean;
+  floatingExpanded?: boolean;
+  onToggleFloatingExpanded?: () => void;
+  onExitFullscreen?: () => void;
 }
 
 const WINDOW_BATCH = 60;
@@ -171,7 +182,7 @@ const ChatMessageRow: React.FC<{
   onDraftChange: React.Dispatch<React.SetStateAction<string>>;
   onRegenerate: () => Promise<void>;
   onRewind: (turns?: number) => Promise<void>;
-  onOpenExternal: (url: string) => void;
+  onOpenExternal: (url: string, options?: { external?: boolean }) => void;
   onOpenFile: (relativePath: string) => void;
 }> = React.memo(
   ({
@@ -334,12 +345,21 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   onResolveApproval,
   onRecoveryAction,
   onOpenExternal,
+  onPasteImage,
+  mentionCandidates,
+  slashCommands,
   onOpenFile,
+  floating = false,
+  floatingExpanded = false,
+  onToggleFloatingExpanded,
+  onExitFullscreen,
 }) => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const [visibleLimit, setVisibleLimit] = useState(WINDOW_BATCH);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  // 用户主动上滚后锁住自动吸底，流式输出不再把视图拽回最下方
+  const stickToBottomRef = useRef(true);
 
   const isRunning =
     Boolean(session.activeRunId) ||
@@ -352,6 +372,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   useEffect(() => {
     setVisibleLimit(WINDOW_BATCH);
     setShowScrollBottom(false);
+    stickToBottomRef.current = true;
     const raf = requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (el) el.scrollTop = el.scrollHeight;
@@ -363,13 +384,20 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     const el = scrollRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stickToBottomRef.current = distanceFromBottom < 120;
     setShowScrollBottom(distanceFromBottom > 240);
+  }, []);
+
+  // 滚轮/触摸上滚即视为「用户要看历史」，立刻解除吸底
+  const handleWheel = useCallback((event: React.WheelEvent<HTMLDivElement>) => {
+    if (event.deltaY < 0) stickToBottomRef.current = false;
   }, []);
 
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (!el) return;
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    stickToBottomRef.current = true;
     setShowScrollBottom(false);
   }, []);
 
@@ -378,6 +406,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
+    if (!stickToBottomRef.current) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
     if (distanceFromBottom < 180) {
       el.scrollTop = el.scrollHeight;
@@ -394,8 +423,59 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     setTimeout(() => setCopiedId((cur) => (cur === msg.id ? null : cur)), 1500);
   }, []);
 
+  const floatingSessionTitle =
+    session.turnCount === 0 && session.title === session.sessionId
+      ? (locale === "en" ? "New thread" : "新对话")
+      : session.title;
+  const showMessagesArea = !floating || floatingExpanded;
+
   return (
-    <div className="center-pane" data-testid="chat-workbench">
+    <div
+      className={`center-pane ${floating ? `is-floating ${floatingExpanded ? "expanded" : "compact"}` : ""}`}
+      data-testid="chat-workbench"
+    >
+      {floating ? (
+        <div className="floating-chat-bar" data-testid="floating-chat-bar">
+          <div className="floating-chat-meta">
+            <span className={`status-pill status-pill-quiet tone-${statusMeta(session.runStatus).tone}`}>
+              <span className="status-dot" />
+            </span>
+            <span className="floating-chat-title">{floatingSessionTitle}</span>
+            {session.messages.length > 0 ? (
+              <span className="floating-chat-count">{session.messages.length}</span>
+            ) : null}
+            {session.pendingApprovals.length > 0 ? (
+              <span className="codex-tab-count warn">{session.pendingApprovals.length}</span>
+            ) : null}
+          </div>
+          <div className="floating-chat-actions">
+            {onToggleFloatingExpanded ? (
+              <button
+                type="button"
+                className="floating-chat-btn"
+                data-testid="floating-chat-toggle-btn"
+                onClick={onToggleFloatingExpanded}
+              >
+                {floatingExpanded
+                  ? (locale === "en" ? "Collapse chat" : "收起对话")
+                  : (locale === "en" ? "Show chat" : "展开对话")}
+              </button>
+            ) : null}
+            {onExitFullscreen ? (
+              <button
+                type="button"
+                className="floating-chat-btn"
+                data-testid="floating-exit-fullscreen-btn"
+                title={locale === "en" ? "Exit fullscreen (Esc)" : "退出全屏 (Esc)"}
+                onClick={onExitFullscreen}
+              >
+                <IconMinimize size={12} />
+                <span>{locale === "en" ? "Exit fullscreen" : "退出全屏"}</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
       {session.mode === "plan" ? (
         <div className="plan-mode-banner" data-testid="plan-mode-banner">
           <span>
@@ -411,8 +491,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
           </button>
         </div>
       ) : null}
+      {showMessagesArea ? (
       <div className="chat-scroll-wrap">
-      <div className="chat-scroll" ref={scrollRef} onScroll={handleScroll}>
+      <div className="chat-scroll" ref={scrollRef} onScroll={handleScroll} onWheel={handleWheel}>
         {session.messages.length === 0 ? (
           <div className="welcome-stage">
             <h1 className="welcome-heading">{t(locale, "welcomeHeading")}</h1>
@@ -547,6 +628,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         </button>
       ) : null}
       </div>
+      ) : null}
 
       <Composer
         draft={draft}
@@ -570,6 +652,9 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
         onChangeMode={onChangeMode}
         onChangeModel={onChangeModel}
         onCompact={onCompact}
+        onPasteImage={onPasteImage}
+        mentionCandidates={mentionCandidates}
+        slashCommands={slashCommands}
       />
     </div>
   );

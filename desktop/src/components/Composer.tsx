@@ -25,6 +25,12 @@ interface ComposerProps {
   onPause?: () => Promise<void>;
   onCancel: () => Promise<void>;
   locale?: DesktopLocale;
+  /** 剪贴板贴图：把 data URL 交给主进程落盘并登记为附件。 */
+  onPasteImage?: (dataUrl: string) => Promise<DesktopAttachment | null>;
+  /** @ 浮层候选（当前网页 / 当前文档 / 工作区文件）。 */
+  mentionCandidates?: Array<{ id: string; label: string; insert: string; hint?: string }>;
+  /** / 命令表：输入 / 时提示并可一键插入。 */
+  slashCommands?: Array<{ id: string; label: string; hint?: string }>;
   onPickFiles: () => Promise<DesktopAttachment[]>;
   onDropFiles?: (files: File[]) => Promise<DesktopAttachment[]>;
   onChangeMode: (mode: DesktopAgentMode) => Promise<void>;
@@ -49,6 +55,9 @@ export const Composer: React.FC<ComposerProps> = ({
   onPause,
   onCancel,
   locale = "zh",
+  onPasteImage,
+  mentionCandidates = [],
+  slashCommands = [],
   onPickFiles,
   onDropFiles,
   onChangeMode,
@@ -58,6 +67,12 @@ export const Composer: React.FC<ComposerProps> = ({
   const [attachments, setAttachments] = useState<DesktopAttachment[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [history, setHistory] = useState<string[]>([]);
+  const [historyCursor, setHistoryCursor] = useState<number | null>(null);
+  const [popover, setPopover] = useState<null | "mention" | "slash">(null);
+  const [popoverQuery, setPopoverQuery] = useState("");
+  const [popoverIndex, setPopoverIndex] = useState(0);
+  const [pasteError, setPasteError] = useState<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   useEffect(() => {
@@ -67,6 +82,90 @@ export const Composer: React.FC<ComposerProps> = ({
     el.style.height = `${Math.min(220, Math.max(48, el.scrollHeight))}px`;
   }, [draft]);
 
+  const popoverItems: Array<{ id: string; label: string; hint?: string; insert?: string }> =
+    popover === "mention"
+      ? mentionCandidates
+          .filter((item) => !popoverQuery || item.label.toLowerCase().includes(popoverQuery.toLowerCase()))
+          .slice(0, 8)
+      : popover === "slash"
+        ? slashCommands
+            .filter((item) => !popoverQuery || item.label.toLowerCase().includes(popoverQuery.toLowerCase()))
+            .slice(0, 8)
+            .map((item) => ({ ...item, insert: item.label }))
+        : [];
+
+  const syncPopover = (value: string) => {
+    const match = /(^|\s)([@/])([^\s@/]*)$/.exec(value);
+    if (!match) {
+      setPopover(null);
+      return;
+    }
+    const token = match[2];
+    const pool = token === "@" ? mentionCandidates : slashCommands;
+    if (pool.length === 0) {
+      setPopover(null);
+      return;
+    }
+    setPopover(token === "@" ? "mention" : "slash");
+    setPopoverQuery(match[3] ?? "");
+    setPopoverIndex(0);
+  };
+
+  const applyPopoverItem = (item: { insert?: string; label?: string }) => {
+    const insert = item.insert ?? item.label ?? "";
+    if (!insert) return;
+    const next = draft.replace(/(^|\s)([@/])([^\s@/]*)$/, (_all, head: string) => `${head}${insert}`);
+    const trimmed = next.endsWith(" ") ? next : `${next} `;
+    onDraftChange(trimmed);
+    setPopover(null);
+    setPopoverIndex(0);
+    setPopoverQuery("");
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (!onPasteImage) return;
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const imageItem = items.find((item) => item.kind === "file" && item.type.startsWith("image/"));
+    if (!imageItem) return;
+    const file = imageItem.getAsFile();
+    if (!file) return;
+    e.preventDefault();
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result ?? "");
+      if (!dataUrl.startsWith("data:image/")) return;
+      void onPasteImage(dataUrl)
+        .then((attachment) => {
+          if (!attachment) return;
+          setAttachments((prev) => [...prev, attachment].slice(0, 8));
+          setPasteError(null);
+        })
+        .catch((err) => setPasteError(err instanceof Error ? err.message : String(err)));
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // 单行草稿才启用 ↑/↓ 历史召回，避免与多行编辑冲突（用 fromCharCode 规避转义）
+  const isSingleLineDraft = () => draft.indexOf(String.fromCharCode(10)) === -1;
+
+  const recallHistory = (direction: -1 | 1) => {
+    if (history.length === 0) return;
+    const current = historyCursor;
+    const next =
+      direction === -1
+        ? current === null
+          ? history.length - 1
+          : Math.max(0, current - 1)
+        : current === null
+          ? null
+          : current + 1 >= history.length
+            ? null
+            : current + 1;
+    setHistoryCursor(next);
+    onDraftChange(next === null ? "" : history[next] ?? "");
+  };
+
   const handleSubmit = async () => {
     if (isRunning || isSubmitting) return;
     const text = draft.trim();
@@ -74,6 +173,9 @@ export const Composer: React.FC<ComposerProps> = ({
     setIsSubmitting(true);
     try {
       if (await onSend(text, attachments.length > 0 ? attachments : undefined)) {
+        if (text) setHistory((prev) => [...prev.filter((item) => item !== text), text].slice(-50));
+        setHistoryCursor(null);
+        setPopover(null);
         onDraftChange((current) => current === draft ? "" : current);
         setAttachments((current) => current.filter((item) => !attachments.includes(item)));
       }
@@ -161,14 +263,83 @@ export const Composer: React.FC<ComposerProps> = ({
           </div>
         ) : null}
 
+        {popover && popoverItems.length > 0 ? (
+          <div className="composer-popover" data-testid={`composer-popover-${popover}`} role="listbox">
+            <div className="composer-popover-head">
+              {popover === "mention" ? "@ 引用当前上下文" : "/ 命令"}
+            </div>
+            {popoverItems.map((item, index) => (
+              <button
+                key={item.id}
+                type="button"
+                role="option"
+                aria-selected={index === popoverIndex}
+                className={`composer-popover-item ${index === popoverIndex ? "active" : ""}`}
+                data-testid={`composer-popover-item-${item.id}`}
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  applyPopoverItem(item);
+                }}
+              >
+                <span className="composer-popover-label">{item.label}</span>
+                {item.hint ? <span className="composer-popover-hint">{item.hint}</span> : null}
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        {pasteError ? (
+          <div className="composer-paste-error" data-testid="composer-paste-error">
+            {pasteError}
+          </div>
+        ) : null}
+
         <textarea
           ref={textareaRef}
           className="composer-textarea"
           data-testid="chat-composer-input"
           placeholder={t(locale, "composerPlaceholder")}
           value={draft}
-          onChange={(e) => onDraftChange(e.target.value)}
+          onPaste={handlePaste}
+          onChange={(e) => {
+            onDraftChange(e.target.value);
+            syncPopover(e.target.value);
+            setHistoryCursor(null);
+            setPasteError(null);
+          }}
           onKeyDown={(e) => {
+            if (popover && popoverItems.length > 0) {
+              if (e.key === "ArrowDown") {
+                e.preventDefault();
+                setPopoverIndex((cur) => (cur + 1) % popoverItems.length);
+                return;
+              }
+              if (e.key === "ArrowUp") {
+                e.preventDefault();
+                setPopoverIndex((cur) => (cur - 1 + popoverItems.length) % popoverItems.length);
+                return;
+              }
+              if (e.key === "Enter" || e.key === "Tab") {
+                e.preventDefault();
+                applyPopoverItem(popoverItems[popoverIndex] ?? popoverItems[0]);
+                return;
+              }
+              if (e.key === "Escape") {
+                e.preventDefault();
+                setPopover(null);
+                return;
+              }
+            }
+            if (e.key === "ArrowUp" && isSingleLineDraft() && history.length > 0) {
+              e.preventDefault();
+              recallHistory(-1);
+              return;
+            }
+            if (e.key === "ArrowDown" && isSingleLineDraft() && historyCursor !== null) {
+              e.preventDefault();
+              recallHistory(1);
+              return;
+            }
             if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               void handleSubmit();

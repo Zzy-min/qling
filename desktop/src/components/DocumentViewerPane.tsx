@@ -28,6 +28,10 @@ export interface DocumentViewerPaneProps {
   onToggleAutoOpen?: (enabled: boolean) => void;
   onOpenExternalUrl?: (url: string) => void;
   onToast?: (text: string, level?: "info" | "warn" | "error") => void;
+  /** Host 侧检测到 Agent 写改了当前文档时递增，用于静默热刷新。 */
+  externalReloadVersion?: number;
+  /** 把当前选区或文档路径引用到对话输入框。 */
+  onSendToChat?: (markdownSnippet: string) => void;
 }
 
 type OpenPathClient = DesktopBridgeClient & {
@@ -45,12 +49,15 @@ export const DocumentViewerPane: React.FC<DocumentViewerPaneProps> = ({
   onToggleAutoOpen,
   onOpenExternalUrl,
   onToast,
+  externalReloadVersion = 0,
+  onSendToChat,
 }) => {
   const [doc, setDoc] = useState<DesktopDocumentPreview | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
   const [reloadTick, setReloadTick] = useState(0);
+  const [syncedNotice, setSyncedNotice] = useState(false);
 
   const loadDocument = useCallback(
     async (targetPath: string) => {
@@ -77,7 +84,32 @@ export const DocumentViewerPane: React.FC<DocumentViewerPaneProps> = ({
       return;
     }
     void loadDocument(activeDocumentPath);
-  }, [activeDocumentPath, loadDocument, reloadTick]);
+  }, [activeDocumentPath, loadDocument, reloadTick, externalReloadVersion]);
+
+  // Agent 写改当前文档后短暂提示「已同步最新改动」
+  useEffect(() => {
+    if (externalReloadVersion <= 0) return;
+    setSyncedNotice(true);
+    const timer = setTimeout(() => setSyncedNotice(false), 2500);
+    return () => clearTimeout(timer);
+  }, [externalReloadVersion]);
+
+  const handleCiteToChat = useCallback(() => {
+    if (!activeDocumentPath || !onSendToChat) return;
+    const newline = String.fromCharCode(10);
+    const selection =
+      typeof window !== "undefined" ? String(window.getSelection()?.toString() ?? "").trim() : "";
+    const clipped = selection.slice(0, 1200);
+    const quoted = clipped
+      .split(newline)
+      .map((line) => `> ${line}`)
+      .join(newline);
+    const snippet = clipped
+      ? [`参考文档 ${activeDocumentPath}：`, "", quoted].join(newline)
+      : `参考文档：${activeDocumentPath}`;
+    onSendToChat(snippet);
+    onToast?.(clipped ? "已引用文档选中内容到对话输入框" : "已引用文档路径到对话输入框");
+  }, [activeDocumentPath, onSendToChat, onToast]);
 
   const handleRenderPdfPage = useCallback(
     (targetPath: string, page: number, scale: number) =>
@@ -198,6 +230,12 @@ export const DocumentViewerPane: React.FC<DocumentViewerPaneProps> = ({
         </div>
 
         <div className="doc-viewer-actions-row">
+          {syncedNotice ? (
+            <span className="doc-synced-notice" data-testid="doc-synced-notice">
+              已同步最新改动
+            </span>
+          ) : null}
+
           <div className="doc-viewer-action-group">
             <button
               type="button"
@@ -233,6 +271,19 @@ export const DocumentViewerPane: React.FC<DocumentViewerPaneProps> = ({
                   <span>外部打开</span>
                 </button>
               </>
+            ) : null}
+
+            {onSendToChat ? (
+              <button
+                type="button"
+                className="doc-icon-btn"
+                title="引用选区或文档路径到对话输入框"
+                data-testid="doc-cite-to-chat"
+                onClick={handleCiteToChat}
+              >
+                <IconCopy size={12} />
+                <span>引用到对话</span>
+              </button>
             ) : null}
 
             <button

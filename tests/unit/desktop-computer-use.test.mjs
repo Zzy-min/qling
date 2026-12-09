@@ -316,3 +316,68 @@ test("DesktopComputerUseService ingests live agent frames and actions for Doubao
     await svc.close();
   }
 });
+
+function makeRejectingDriver(rejections) {
+  const windowList = {
+    windows: [{ pid: 4242, window_id: 1001, title: "Qling Test Harness", app_name: "notepad.exe", width: 800, height: 600 }],
+  };
+  let calls = 0;
+  let connects = 0;
+  let closes = 0;
+  return {
+    get calls() { return calls; },
+    get connects() { return connects; },
+    get closes() { return closes; },
+    generation: 1,
+    async connect() { connects += 1; },
+    async close() { closes += 1; },
+    async call(name) {
+      assert.equal(name, "list_windows");
+      calls += 1;
+      if (calls <= rejections) {
+        return {
+          isError: true,
+          structuredContent: { ok: false, code: "os_permission_denied", message: "无法枚举窗口：UI Automation 会话已失效" },
+        };
+      }
+      return { structuredContent: { ok: true, ...windowList } };
+    },
+  };
+}
+
+test("listWindows retries once on a fresh driver connection when the driver rejects", async () => {
+  const driver = makeRejectingDriver(1);
+  const svc = new DesktopComputerUseService({ driver, driverPath: "C:\mock\cua-driver.exe", onPushEvent: () => {} });
+
+  try {
+    const listed = await svc.listWindows();
+    assert.equal(listed.windows.length, 1);
+    assert.equal(listed.windows[0].windowId, 1001);
+    assert.equal(driver.calls, 2);
+    assert.ok(driver.closes >= 1, "rejected session is rebuilt before retrying");
+    assert.equal(listed.state.lastError, null);
+    assert.equal(listed.state.mode, "idle");
+  } finally {
+    await svc.close();
+  }
+});
+
+test("listWindows surfaces the driver reason and marks the mode as error when rejections persist", async () => {
+  const driver = makeRejectingDriver(2);
+  const svc = new DesktopComputerUseService({ driver, driverPath: "C:\mock\cua-driver.exe", onPushEvent: () => {} });
+
+  try {
+    await assert.rejects(() => svc.listWindows(), (err) => {
+      assert.match(err.message, /驱动拒绝了 list_windows 请求/);
+      assert.match(err.message, /UI Automation 会话已失效/);
+      assert.match(err.message, /os_permission_denied/);
+      return true;
+    });
+    assert.equal(driver.calls, 2);
+    const status = svc.getStatus();
+    assert.equal(status.mode, "error");
+    assert.match(status.lastError ?? "", /UI Automation 会话已失效/);
+  } finally {
+    await svc.close();
+  }
+});

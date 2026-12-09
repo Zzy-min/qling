@@ -74,3 +74,85 @@ test("approval audit redacts secrets and is written owner-only", async () => {
     await fs.rm(stateDir, { recursive: true, force: true });
   }
 });
+
+test("allow_session approves once and auto-approves the same tool in that session only", async () => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-approval-session-"));
+  try {
+    const requested = [];
+    const broker = new DesktopApprovalBroker(
+      stateDir,
+      (item) => requested.push(item),
+      () => {}
+    );
+
+    const first = broker.request("sess-a", "run-1", {
+      id: "req-1",
+      toolName: "bash",
+      arguments: { command: "npm test" },
+      timestamp: Date.now(),
+    });
+    const resolved = broker.resolve("req-1", "allow", { allowSession: true });
+    assert.equal(resolved?.status, "allowed");
+    assert.equal((await first).decision, "allow");
+    assert.equal(broker.isAllowedForSession("sess-a", "bash"), true);
+    assert.deepEqual(broker.listSessionAllowances("sess-a"), [{ sessionId: "sess-a", toolName: "bash" }]);
+
+    // Same tool, same session: no second card is requested, the run keeps going.
+    const second = await broker.request("sess-a", "run-1", {
+      id: "req-2",
+      toolName: "bash",
+      arguments: { command: "npm run build" },
+      timestamp: Date.now(),
+    });
+    assert.equal(second.decision, "allow");
+    assert.equal(requested.length, 1, "an allowed tool must not raise another card");
+
+    // A different tool in the same session is still gated.
+    const otherTool = broker.request("sess-a", "run-1", {
+      id: "req-3",
+      toolName: "write_file",
+      arguments: { path: "a.txt" },
+      timestamp: Date.now(),
+    });
+    assert.equal(requested.length, 2);
+    assert.equal(broker.listPending("sess-a").length, 1);
+    broker.resolve("req-3", "deny");
+
+    // Allowances never leak across sessions.
+    const otherSession = broker.request("sess-b", "run-9", {
+      id: "req-4",
+      toolName: "bash",
+      arguments: { command: "ls" },
+      timestamp: Date.now(),
+    });
+    assert.equal(requested.length, 3);
+    broker.resolve("req-4", "deny");
+
+    assert.equal((await otherTool).decision, "deny");
+    assert.equal((await otherSession).decision, "deny");
+
+    broker.clearSessionAllowances("sess-a");
+    assert.equal(broker.isAllowedForSession("sess-a", "bash"), false);
+  } finally {
+    await fs.rm(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("a plain allow never creates a session allowance", async () => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-approval-plain-"));
+  try {
+    const broker = new DesktopApprovalBroker(stateDir, () => {}, () => {});
+    const pending = broker.request("sess-c", "run-1", {
+      id: "req-once",
+      toolName: "bash",
+      arguments: { command: "echo hi" },
+      timestamp: Date.now(),
+    });
+    broker.resolve("req-once", "allow");
+    assert.equal((await pending).decision, "allow");
+    assert.equal(broker.isAllowedForSession("sess-c", "bash"), false);
+    assert.deepEqual(broker.listSessionAllowances(), []);
+  } finally {
+    await fs.rm(stateDir, { recursive: true, force: true });
+  }
+});

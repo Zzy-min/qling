@@ -125,6 +125,98 @@ export function parseDiffHunks(diffText: string): DiffHunk[] {
   return hunks;
 }
 
+export interface DiffSideCell {
+  kind: "add" | "del" | "ctx";
+  text: string;
+  line: number | null;
+}
+
+export type DiffSideRow =
+  | { kind: "hunk"; text: string; oldLine: null; newLine: null }
+  | { kind: "meta"; text: string; oldLine: null; newLine: null }
+  | { kind: "pair"; left: DiffSideCell | null; right: DiffSideCell | null };
+
+function cellOf(line: DiffLine, side: "left" | "right"): DiffSideCell {
+  return {
+    kind: line.kind === "hunk" ? "ctx" : line.kind,
+    text: line.text,
+    line: side === "left" ? (line.oldLine ?? null) : (line.newLine ?? null),
+  };
+}
+
+/**
+ * Re-layout unified diff lines into side-by-side rows.
+ *
+ * Consecutive removal/addition runs are paired index by index (left = old, right = new), so a
+ * replacement shows the two versions on the same row; a pure insertion or deletion leaves the other
+ * side empty. Anything outside a change run (context, hunk header, `diff --git` metadata) becomes one
+ * full-width row that both columns share.
+ */
+export function buildSideBySideRows(lines: DiffLine[]): DiffSideRow[] {
+  const rows: DiffSideRow[] = [];
+  let changeRun: DiffLine[] = [];
+
+  const flush = () => {
+    if (changeRun.length === 0) return;
+    const dels = changeRun.filter((l) => l.kind === "del");
+    const adds = changeRun.filter((l) => l.kind === "add");
+    const count = Math.max(dels.length, adds.length);
+    for (let i = 0; i < count; i += 1) {
+      const del = dels[i];
+      const add = adds[i];
+      rows.push({
+        kind: "pair",
+        left: del ? cellOf(del, "left") : null,
+        right: add ? cellOf(add, "right") : null,
+      });
+    }
+    changeRun = [];
+  };
+
+  for (const line of lines) {
+    if (line.kind === "add" || line.kind === "del") {
+      changeRun.push(line);
+      continue;
+    }
+    flush();
+    if (line.kind === "hunk") {
+      rows.push({ kind: line.isMeta ? "meta" : "hunk", text: line.text, oldLine: null, newLine: null });
+    } else {
+      rows.push({ kind: "pair", left: cellOf(line, "left"), right: cellOf(line, "right") });
+    }
+  }
+  flush();
+  return rows;
+}
+
+function hunkLineRange(hunk: DiffHunk): { start: number; end: number } | null {
+  const numbers = hunk.lines
+    .map((line) => line.newLine ?? line.oldLine ?? null)
+    .filter((n): n is number => typeof n === "number");
+  if (numbers.length === 0) return null;
+  return { start: Math.min(...numbers), end: Math.max(...numbers) };
+}
+
+/** Markdown snippet used by the inspector's "批注并追问" action: file + line range + the hunk body. */
+export function buildHunkAnnotationMarkdown(filePath: string, hunk: DiffHunk): string {
+  const LF = String.fromCharCode(10);
+  const BT = String.fromCharCode(96);
+  const relativePath = filePath.replace(/[\\]/g, "/");
+  const range = hunkLineRange(hunk);
+  const rangeText = range ? `第 ${range.start}-${range.end} 行` : "行号未知";
+  const body = [hunk.header, ...hunk.rawLines].join(LF);
+  const fence = BT + BT + BT;
+  return [
+    "请评审下面这段改动，指出风险并直接给出修改：",
+    "",
+    "文件：" + BT + relativePath + BT + `（${rangeText}，第 ${hunk.index + 1} 个 hunk）`,
+    fence + "diff",
+    body,
+    fence,
+    "",
+  ].join(LF);
+}
+
 function assertSafeDiffRelativePath(filePath: string): string {
   const cleaned = String(filePath ?? "").trim().replace(/\\/g, "/");
   if (

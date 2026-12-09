@@ -189,3 +189,40 @@ test("GET /models falls back without echoing the key", async () => {
     await fake.close();
   }
 });
+
+test("resolveSwitchCredential supplies the destination credential and refuses unconfigured targets", async () => {
+  const { resolveSwitchCredential } = await import("../../dist/providers/resolve-llm.js");
+  const current = { provider: "deepseek", endpoint: "https://api.deepseek.com" };
+
+  // 同连接换模型：沿用会话凭证，不重写 key
+  assert.deepEqual(resolveSwitchCredential({ provider: "deepseek", endpoint: current.endpoint }, current, {}), {
+    ok: true,
+  });
+
+  // 跨连接切换：取目标服务商自己的环境凭证
+  const switched = resolveSwitchCredential(
+    { provider: "mistral", endpoint: "https://api.mistral.ai/v1" },
+    current,
+    { MISTRAL_API_KEY: "mistral-destination-key" }
+  );
+  assert.equal(switched.ok, true);
+  assert.equal(switched.apiKey, "mistral-destination-key");
+
+  // 目标缺凭证：拒绝并指出要配置哪个变量，绝不把旧 key 发往新端点
+  const refused = resolveSwitchCredential(
+    { provider: "dashscope", endpoint: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
+    current,
+    {}
+  );
+  assert.equal(refused.ok, false);
+  assert.match(refused.message, /设置 → 模型与 API 连接/);
+  assert.match(refused.message, /DASHSCOPE_API_KEY/);
+
+  // 免 Key 连接：清空上一个服务商的凭证
+  const local = resolveSwitchCredential(
+    { provider: "ollama", endpoint: "http://localhost:11434/v1" },
+    current,
+    { DEEPSEEK_API_KEY: "should-not-leak" }
+  );
+  assert.deepEqual(local, { ok: true, apiKey: "" });
+});

@@ -71,6 +71,71 @@ const ALLOWED_ACTIONS: BrowserActAction[] = [
 
 const DISABLED_VALUES = new Set(["0", "false", "off", "no"]);
 
+/** 侧边栏 <webview> 后端能原生承接的动作；其余动作继续走 Playwright。 */
+export const SIDEBAR_BROWSER_ACTIONS = new Set<string>([
+  "open",
+  "status",
+  "close",
+  "goto",
+  "snapshot",
+  "click",
+  "type",
+  "select",
+  "hover",
+  "scroll",
+  "wait_for",
+  "extract",
+  "press",
+  "back",
+  "forward",
+  "reload",
+  "screenshot",
+  "tabs",
+  "new_tab",
+  "switch_tab",
+  "close_tab",
+]);
+
+/** 桥不可用（无渲染进程/超时/过载）：调用方降级回 Playwright。 */
+export class SidebarBridgeUnavailableError extends Error {
+  readonly code = "BROWSER_BRIDGE_UNAVAILABLE";
+  constructor(message: string) {
+    super(message);
+    this.name = "SidebarBridgeUnavailableError";
+  }
+}
+
+/** 页面侧执行失败（元素不存在等）：不降级，直接把原因回给模型。 */
+export class SidebarCommandError extends Error {
+  readonly code = "BROWSER_SIDEBAR_FAILED";
+  constructor(message: string) {
+    super(message);
+    this.name = "SidebarCommandError";
+  }
+}
+
+export interface SidebarBrowserDriver {
+  readonly kind: "sidebar";
+  isAvailable(): boolean;
+  run(
+    action: string,
+    params: Record<string, unknown>,
+    options?: { sessionId?: string; timeoutMs?: number; signal?: AbortSignal }
+  ): Promise<Record<string, unknown>>;
+}
+
+let sidebarDriver: SidebarBrowserDriver | null = null;
+
+/** Desktop 宿主启动时注入侧边栏驱动；CLI/无界面场景保持 null 即纯 Playwright。 */
+export function setSidebarBrowserDriver(driver: SidebarBrowserDriver | null): void {
+  sidebarDriver = driver;
+}
+
+export function getSidebarBrowserDriver(): SidebarBrowserDriver | null {
+  return sidebarDriver;
+}
+
+
 const VIEWPORT_PRESETS: Record<string, { width: number; height: number }> = {
   desktop: { width: 1280, height: 800 },
   mobile: { width: 390, height: 844 },
@@ -104,6 +169,8 @@ export const browserActTool: ToolDefinition = {
 - 观察：\`snapshot\` / \`extract\` / \`screenshot\`（本地内容寻址 artifact，不塞 base64）/ \`console\`
 - 交互：\`click\` / \`type\` / \`select\` / \`hover\` / \`scroll\` / \`press\` / \`wait_for\`
 - 标签与视口：\`tabs\` / \`new_tab\` / \`switch_tab\` / \`close_tab\` / \`resize\`（desktop/mobile/tablet 或 width+height）
+
+**双引擎（桌面端）**: 桌面宿主在线时，页面动作优先驱动用户可见的侧边栏网页（共享登录态、可人机接管），桥不可用或 \`backend="playwright"\` 时无感降级为无头 Playwright。快照/动作脚本两引擎同源，ref 语义一致。
 
 **安全**: 网络 Guard（含子资源与重定向）；Plan Mode 禁止；空闲默认 10min 回收（QLING_BROWSER_ACT_IDLE_TTL_MS）`,
   parameters: {
@@ -152,6 +219,12 @@ export const browserActTool: ToolDefinition = {
       height: { type: "number", description: "Explicit viewport height for action=resize" },
       full_page: { type: "boolean", description: "Full-page screenshot for action=screenshot" },
       clear_console: { type: "boolean", description: "Clear captured console errors after reading (action=console)" },
+      backend: {
+        type: "string",
+        enum: ["auto", "sidebar", "playwright"],
+        description:
+          "Execution backend. auto (default) drives the visible sidebar webview when the desktop bridge is connected and falls back to Playwright; sidebar forces the visible page; playwright forces headless.",
+      },
       timeout_ms: { type: "number", description: "Step timeout ms (default 15000)" },
     },
     required: ["action"],
@@ -485,6 +558,293 @@ function formatSnapshotOutput(
 
 const lastBrowserStateFingerprints = new Map<string, string>();
 
+/** 侧边栏快照的 ref 表（与 Playwright 会话的 handle.snapshot 语义一致，按 session 隔离）。 */
+const sidebarSnapshots = new Map<string, { id: string; url: string; refs: Map<string, BrowserSnapshotRef> }>();
+
+function clearSidebarSnapshot(sessionId: string): void {
+  sidebarSnapshots.delete(sessionId);
+}
+
+function resolveSidebarSelector(
+  sessionId: string,
+  args: { ref?: string; snapshot_id?: string; selector?: string }
+): { selector: string; label: string } | { error: ToolResult } {
+  const ref = String(args.ref ?? "").trim();
+  const selector = String(args.selector ?? "").trim();
+  if (ref) {
+    const snap = sidebarSnapshots.get(sessionId);
+    if (!snap) {
+      return {
+        error: toolError(
+          "BROWSER_ACT_STALE_REF",
+          `No active snapshot for ref "${ref}". Call browser_act action=snapshot first.`
+        ),
+      };
+    }
+    const requestedSnapId = String(args.snapshot_id ?? "").trim();
+    if (requestedSnapId && requestedSnapId !== snap.id) {
+      return {
+        error: toolError(
+          "BROWSER_ACT_STALE_REF",
+          `snapshot_id "${requestedSnapId}" is stale (current: "${snap.id}"). Call browser_act action=snapshot to refresh.`
+        ),
+      };
+    }
+    const entry = snap.refs.get(ref);
+    if (!entry) {
+      return {
+        error: toolError(
+          "BROWSER_ACT_STALE_REF",
+          `Ref "${ref}" not found in current snapshot (${snap.id}). Call browser_act action=snapshot to refresh.`
+        ),
+      };
+    }
+    return { selector: `[data-qling-ref="${ref}"]`, label: `ref=${ref} (${entry.role} "${entry.name}")` };
+  }
+  if (selector) return { selector, label: `selector=${selector}` };
+  return {
+    error: toolError("BROWSER_ACT_MISSING_SELECTOR", "ref (from action=snapshot) or selector is required"),
+  };
+}
+
+const SIDEBAR_NAV_ACTIONS = new Set<string>(["goto", "back", "forward", "reload", "new_tab", "switch_tab"]);
+
+function sidebarStatusLines(result: Record<string, unknown>): string {
+  const tabs = Array.isArray(result.tabs) ? (result.tabs as Array<Record<string, unknown>>) : [];
+  const activeIndex = Number(result.activeIndex ?? 0);
+  if (tabs.length === 0) return "browser_act sidebar: (no tabs)";
+  const lines = tabs.map((tab, index) => {
+    const marker = index === activeIndex ? "*" : " ";
+    const url = String(tab.url ?? "(blank)");
+    const title = String(tab.title ?? "").trim();
+    return `${marker} [${index}] ${url}${title ? ` — ${title}` : ""}`;
+  });
+  return `browser_act sidebar (${tabs.length} tabs):\n${lines.join("\n")}`;
+}
+
+/** 通过 SidebarBrowserBridge 在用户可见的侧边栏网页里执行动作。 */
+async function runSidebarBrowserAction(
+  driver: SidebarBrowserDriver,
+  action: string,
+  args: Parameters<typeof runBrowserAct>[0],
+  sessionId: string,
+  timeout: number
+): Promise<ToolResult> {
+  const baseParams: Record<string, unknown> = { url: String(args.url ?? "").trim() || undefined };
+  let target: { selector: string; label: string } | null = null;
+  if (["click", "type", "select", "hover", "wait_for", "extract", "press"].includes(action)) {
+    if (String(args.ref ?? "").trim() || String(args.selector ?? "").trim()) {
+      const resolved = resolveSidebarSelector(sessionId, args);
+      if ("error" in resolved) return resolved.error;
+      target = resolved;
+    } else if (action !== "press") {
+      const resolved = resolveSidebarSelector(sessionId, args);
+      if ("error" in resolved) return resolved.error;
+      target = resolved;
+    }
+  }
+
+  const params: Record<string, unknown> = { ...baseParams };
+  if (target) params.selector = target.selector;
+  if (args.text !== undefined) params.text = String(args.text);
+  if (args.value !== undefined) params.value = String(args.value);
+  if (args.key !== undefined) params.key = String(args.key);
+  if (args.direction !== undefined) params.direction = String(args.direction);
+  if (args.amount !== undefined) params.amount = Number(args.amount);
+  if (args.max_elements !== undefined) params.max_elements = Number(args.max_elements);
+  if (args.full_page !== undefined) params.full_page = Boolean(args.full_page);
+  if (args.tab_index !== undefined) params.tab_index = Number(args.tab_index);
+
+  const result = await driver.run(action, params, { sessionId, timeoutMs: timeout });
+  if (SIDEBAR_NAV_ACTIONS.has(action)) clearSidebarSnapshot(sessionId);
+
+  const tabCount = Array.isArray(result.tabs) ? (result.tabs as unknown[]).length : 1;
+  const activeIndex = Number(result.activeIndex ?? 0);
+
+  switch (action) {
+    case "status":
+      return toolSuccessWithProgress(sidebarStatusLines(result), {
+        domain: "research",
+        actionKind: "observe",
+        entityKey: "browser:status:sidebar",
+      });
+    case "close":
+      clearSidebarSnapshot(sessionId);
+      return toolSuccess("session closed (侧边栏网页保留在右侧面板，可继续人工操作)");
+    case "open":
+    case "goto": {
+      const url = String(result.url ?? params.url ?? "");
+      const title = String(result.title ?? "");
+      return toolSuccessWithProgress(
+        `${action === "open" ? "session open" : "goto ok"}\nsession: ${sessionId}\nbackend: sidebar\nurl: ${url}\ntitle: ${title}\nnext: call action=snapshot to inspect interactive refs`,
+        recordBrowserStateProgress(sessionId, `browser:${hashBrowserState(["page", url, title])}`, {
+          actionKind: "mutate",
+          entityKey: url || sessionId,
+        })
+      );
+    }
+    case "snapshot": {
+      const raw = result as unknown as {
+        snapshotId?: string;
+        url?: string;
+        title?: string;
+        scrollY?: number;
+        scrollHeight?: number;
+        viewportWidth?: number;
+        viewportHeight?: number;
+        elements?: BrowserSnapshotRef[];
+      };
+      const snapshotId = String(raw.snapshotId ?? randomUUID().slice(0, 12));
+      const elements = Array.isArray(raw.elements) ? raw.elements : [];
+      const refs = new Map<string, BrowserSnapshotRef>();
+      for (const el of elements) {
+        if (el && typeof el.ref === "string") refs.set(el.ref, el);
+      }
+      sidebarSnapshots.set(sessionId, { id: snapshotId, url: String(raw.url ?? ""), refs });
+      const snap = {
+        snapshotId,
+        url: String(raw.url ?? ""),
+        title: String(raw.title ?? ""),
+        scrollY: Number(raw.scrollY ?? 0),
+        scrollHeight: Number(raw.scrollHeight ?? 0),
+        viewportWidth: Number(raw.viewportWidth ?? 0),
+        viewportHeight: Number(raw.viewportHeight ?? 0),
+        elements,
+      };
+      const pseudoHandle = {
+        pages: new Array(tabCount).fill(null),
+        activePageIndex: activeIndex,
+        consoleErrors: [],
+      } as unknown as BrowserSessionHandle;
+      return toolSuccessWithProgress(formatSnapshotOutput(sessionId, snap, pseudoHandle), {
+        domain: "research",
+        actionKind: "observe",
+        stateFingerprint: `browser:${hashBrowserState(["snap", snap.url, snap.title, snap.scrollY, JSON.stringify(snap.elements)])}`,
+        stateChanged: true,
+        entityKey: snap.url || sessionId,
+      });
+    }
+    case "click":
+    case "type":
+    case "select":
+    case "hover":
+    case "press": {
+      const url = String(result.url ?? "");
+      const detail =
+        action === "type"
+          ? `\nchars: ${String(args.text ?? "").length}`
+          : action === "select"
+            ? `\nselected: ${JSON.stringify(result.selected ?? [])}`
+            : action === "press"
+              ? `\nkey: ${String(args.key ?? "")}`
+              : "";
+      return toolSuccessWithProgress(
+        `${action} ok\nsession: ${sessionId}\nbackend: sidebar\ntarget: ${target?.label ?? "(page)"}${detail}\nurl: ${url}`,
+        recordBrowserStateProgress(sessionId, `browser:${hashBrowserState([action, url, target?.label ?? "", String(args.text ?? "")])}`, {
+          actionKind: "mutate",
+          entityKey: `${action}:${target?.label ?? sessionId}`,
+        })
+      );
+    }
+    case "scroll": {
+      return toolSuccessWithProgress(
+        `scroll ok\nsession: ${sessionId}\nbackend: sidebar\ndirection: ${String(args.direction ?? "down")}\nscroll: ${Number(result.scrollY ?? 0)}/${Number(result.scrollHeight ?? 0)}`,
+        recordBrowserStateProgress(
+          sessionId,
+          `browser:${hashBrowserState(["scroll", result.url as string, Number(result.scrollY ?? 0)])}`,
+          { actionKind: "mutate", entityKey: `scroll:${String(args.direction ?? "down")}` }
+        )
+      );
+    }
+    case "extract": {
+      const text = String(result.text ?? "").replace(/\n\s*\n/g, "\n\n").trim().slice(0, 12_000);
+      return toolSuccessWithProgress(
+        `extract ok\nsession: ${sessionId}\nbackend: sidebar\ntitle: ${String(result.title ?? "")}\nurl: ${String(result.url ?? "")}\n\n${text}`,
+        recordBrowserStateProgress(
+          `${sessionId}:extract`,
+          `browser:${hashBrowserState(["extract", String(result.url ?? ""), text])}`,
+          { actionKind: "observe", entityKey: String(result.url ?? sessionId) }
+        )
+      );
+    }
+    case "back":
+    case "forward":
+    case "reload": {
+      const url = String(result.url ?? "");
+      return toolSuccessWithProgress(
+        `${action} ok\nsession: ${sessionId}\nbackend: sidebar\nurl: ${url}\ntitle: ${String(result.title ?? "")}`,
+        recordBrowserStateProgress(sessionId, `browser:${hashBrowserState(["page", url])}`, {
+          actionKind: "mutate",
+          entityKey: url || action,
+        })
+      );
+    }
+    case "screenshot": {
+      const tempPath = String(result.tempPath ?? "");
+      if (!tempPath) {
+        return toolError("BROWSER_ACT_SCREENSHOT_UNAVAILABLE", "侧边栏截图失败：未返回截图文件");
+      }
+      const { readFile, rm } = await import("node:fs/promises");
+      try {
+        const bytes = await readFile(tempPath);
+        const store = new ContentAddressedArtifactStore(getRuntimeRootsFromEnv().fileStateDir);
+        const meta = await store.put(bytes, "image/png");
+        return toolSuccessWithProgress(
+          `screenshot ok\nsession: ${sessionId}\nbackend: sidebar\nurl: ${String(result.url ?? "")}\npath: ${meta.path}\nsha256: ${meta.hash}\nbytes: ${meta.bytes}`,
+          recordBrowserStateProgress(`${sessionId}:shot`, `browser:shot:${meta.hash}`, {
+            actionKind: "observe",
+            entityKey: String(result.url ?? sessionId),
+          })
+        );
+      } finally {
+        await rm(tempPath, { force: true }).catch(() => undefined);
+      }
+    }
+    case "tabs":
+      return toolSuccessWithProgress(sidebarStatusLines(result), {
+        domain: "research",
+        actionKind: "observe",
+        entityKey: `tabs:${sessionId}`,
+      });
+    case "new_tab":
+      return toolSuccessWithProgress(
+        `new_tab ok\nsession: ${sessionId}\nbackend: sidebar\ntab_index: ${activeIndex}\nurl: ${String(result.url ?? params.url ?? "(blank)")}`,
+        recordBrowserStateProgress(sessionId, `browser:${hashBrowserState(["tab", activeIndex, tabCount])}`, {
+          actionKind: "mutate",
+          entityKey: `tab:${activeIndex}`,
+        })
+      );
+    case "switch_tab":
+      return toolSuccessWithProgress(
+        `switch_tab ok\nsession: ${sessionId}\nbackend: sidebar\ntab_index: ${activeIndex}\nurl: ${String(result.url ?? "")}`,
+        recordBrowserStateProgress(sessionId, `browser:${hashBrowserState(["tab", activeIndex, String(result.url ?? "")])}`, {
+          actionKind: "mutate",
+          entityKey: `tab:${activeIndex}`,
+        })
+      );
+    case "close_tab":
+      return toolSuccessWithProgress(
+        `close_tab ok\nsession: ${sessionId}\nbackend: sidebar\nactive_tab: ${activeIndex}\ntabs_remaining: ${tabCount}`,
+        recordBrowserStateProgress(sessionId, `browser:${hashBrowserState(["tab", activeIndex, tabCount])}`, {
+          actionKind: "mutate",
+          entityKey: `close_tab:${sessionId}`,
+        })
+      );
+    case "wait_for":
+      return toolSuccessWithProgress(
+        `wait_for ok\nsession: ${sessionId}\nbackend: sidebar\ntarget: ${target?.label ?? "(page)"}`,
+        {
+          domain: "research",
+          actionKind: "observe",
+          entityKey: `wait_for:${target?.label ?? sessionId}`,
+        }
+      );
+    default:
+      return toolError("BROWSER_ACT_INVALID_ACTION", `unsupported sidebar action: ${action}`);
+  }
+}
+
+
 function hashBrowserState(parts: readonly (string | number | boolean | undefined)[]): string {
   return createHash("sha256").update(parts.map((p) => String(p ?? "")).join("\0")).digest("hex");
 }
@@ -531,6 +891,7 @@ export async function runBrowserAct(args: {
   height?: number;
   full_page?: boolean;
   clear_console?: boolean;
+  backend?: string;
   timeout_ms?: number;
 }): Promise<ToolResult> {
   if (!isBrowserActEnabled()) {
@@ -558,6 +919,37 @@ export async function runBrowserAct(args: {
   let activeHandle: BrowserSessionHandle | undefined;
 
   try {
+    // 双引擎路由：桌面宿主在线时优先驱动用户可见的侧边栏 <webview>，
+    // 桥不可用（无渲染进程/超时）则无感降级回 Playwright。
+    const backend = String(args.backend ?? "auto").trim().toLowerCase();
+    const sidebarActionable = SIDEBAR_BROWSER_ACTIONS.has(action) && backend !== "playwright";
+    const driver = sidebarDriver;
+    if (sidebarActionable && driver && driver.isAvailable()) {
+      const sidebarUrl = String(args.url ?? "").trim();
+      if (sidebarUrl) {
+        const blocked = await guardUrl(sidebarUrl);
+        if (blocked) return blocked;
+        await appendGuardAudit(guard, {
+          tool: "browser_act",
+          action: "allow",
+          category: "network",
+          target: sidebarUrl,
+        });
+      }
+      try {
+        return await runSidebarBrowserAction(driver, action, args, sessionId, timeout);
+      } catch (err) {
+        if (!(err instanceof SidebarBridgeUnavailableError)) {
+          const message = err instanceof Error ? err.message : String(err);
+          return toolError("BROWSER_ACT_FAILED", `browser_act(${action}) failed on sidebar backend: ${message}`, {
+            category: "runtime",
+          });
+        }
+        // 桥失效：继续走 Playwright，输出里说明已降级
+        clearSidebarSnapshot(sessionId);
+      }
+    }
+
     if (action === "status") {
       await pool.sweepIdle();
       const list = pool.list();

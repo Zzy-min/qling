@@ -10,10 +10,11 @@
     "jsx": "react-jsx",
     "baseUrl": ".",
     "paths": {
-      "@protocol": ["../src/desktop/protocol.ts"]
+      "@protocol": ["../src/desktop/protocol.ts"],
+      "@browser-page": ["../src/tools/browser-page.ts"]
     },
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["node"]
   },
-  "include": ["src/**/*", "../src/desktop/protocol.ts"]
+  "include": ["src/**/*", "../src/desktop/protocol.ts", "../src/tools/browser-page.ts"]
 }
