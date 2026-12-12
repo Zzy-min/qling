@@ -106,10 +106,9 @@ import {
 import {
   MAX_TIMELINE_NODES,
   mapExecutionEventToTimelineStatus,
-  timelineTitleForEvent,
+  timelineNodeForEvent,
   hydrateDesktopMessagesFromRaw,
   hydrateTimelineFromTrace,
-  parseToolResultPayload,
 } from "./message-hydration.js";
 import {
   loadPreferredAgentMode,
@@ -117,6 +116,7 @@ import {
   dispatchDesktopControlRpc,
 } from "./settings-controller.js";
 
+import { parseToolResultPayload } from "../utils/tool-activity.js";
 export { mapExecutionEventToTimelineStatus, hydrateDesktopMessagesFromRaw };
 
 export interface DesktopAgentLike {
@@ -196,7 +196,7 @@ interface ManagedSession {
   activeAssistantMessageId: string | null;
   messages: DesktopChatMessage[];
   timeline: DesktopTimelineNode[];
-  openToolStack: Array<{ toolCallId: string; toolName: string; startedAt: number; nodeId: string }>;
+  openToolStack: Array<{ callId?: string; toolCallId: string; toolName: string; startedAt: number; nodeId: string }>;
   streamBuffer: string;
   streamFlushTimer: ReturnType<typeof setTimeout> | null;
   unsubscribers: Array<() => void>;
@@ -556,7 +556,7 @@ export class DesktopSessionSupervisor {
       }
     });
 
-    const unsubToolStart = agent.on("tool_start", (name: unknown, args: unknown) => {
+    const unsubToolStart = agent.on("tool_start", (name: unknown, args: unknown, callId?: string) => {
       flushStream();
       const toolName = String(name ?? "tool");
       const safeArgs = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
@@ -599,7 +599,7 @@ export class DesktopSessionSupervisor {
         startedAt: now,
       };
       this.setRunStatus(managed, "running", "tool execution started");
-      managed.openToolStack.push({ toolCallId, toolName, startedAt: now, nodeId: node.id });
+      managed.openToolStack.push({ callId, toolCallId, toolName, startedAt: now, nodeId: node.id });
       this.pushTimelineNode(managed, node);
 
       if (managed.activeRunId && managed.activeAssistantMessageId) {
@@ -614,22 +614,15 @@ export class DesktopSessionSupervisor {
       }
     });
 
-    const unsubToolResult = agent.on("tool_result", (name: unknown, output: unknown, isError: unknown) => {
+    const unsubToolResult = agent.on("tool_result", (name: unknown, output: unknown, isError: unknown, callId?: string, elapsed?: number) => {
       flushStream();
-      const parsed = parseToolResultPayload(String(name ?? "tool"), String(output ?? ""));
+      const parsed = parseToolResultPayload(String(name ?? "tool"), String(output ?? ""), callId, elapsed);
       const failed = Boolean(isError);
       const now = Date.now();
-
-      // Match the most recent open call for this tool
-      let matchIdx = -1;
-      for (let i = managed.openToolStack.length - 1; i >= 0; i--) {
-        if (managed.openToolStack[i].toolName === parsed.toolName || managed.openToolStack[i].toolName === String(name ?? "")) {
-          matchIdx = i;
-          break;
-        }
-      }
-      if (matchIdx < 0 && managed.openToolStack.length > 0) {
-        matchIdx = managed.openToolStack.length - 1;
+      let matchIdx = managed.openToolStack.length - 1;
+      for (; matchIdx >= 0; matchIdx--) {
+        const item = managed.openToolStack[matchIdx];
+        if (item.callId === callId && (item.toolName === name || item.toolName === parsed.toolName)) break;
       }
       const popped = matchIdx >= 0 ? managed.openToolStack.splice(matchIdx, 1)[0] : null;
       const toolCallId = popped?.toolCallId ?? `tc-res-${now}`;
@@ -709,37 +702,13 @@ export class DesktopSessionSupervisor {
     });
 
     const unsubExec = agent.subscribeExecutionEvents((ev) => {
-      const status = mapExecutionEventToTimelineStatus(ev);
       const desktopRunId = managed.activeRunId ?? ev.runId;
+      const node = timelineNodeForEvent(managed.sessionId, ev, desktopRunId,
+        `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+      const { status } = node;
       if (managed.activeRunId && managed.runStatus !== "awaiting_approval") {
         this.setRunStatus(managed, status, "agent execution event");
       }
-      const node: DesktopTimelineNode = {
-        id: ev.eventId || `ev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        sessionId: managed.sessionId,
-        runId: desktopRunId,
-        title: timelineTitleForEvent(ev),
-        status,
-        kind: ev.tool
-          ? "tool"
-          : ev.category
-            ? "error"
-            : ev.decisionStage
-              ? "plan"
-              : ev.recoveryAction
-                ? "retry"
-                : ev.completionStatus
-                  ? "verdict"
-                  : "run",
-        toolName: ev.tool,
-        toolCallId: ev.toolCallId,
-        inputSummary: ev.toolTarget,
-        errorReason: ev.category,
-        stage: ev.decisionStage ?? ev.stage,
-        startedAt: ev.timestamp || Date.now(),
-        durationMs: ev.durationMs,
-        rawEvent: ev,
-      };
       // Avoid duplicating tool start/complete events already emitted by tool_start/tool_result
       if (!ev.tool || ev.category || ev.policyRedirect) {
         this.pushTimelineNode(managed, node);

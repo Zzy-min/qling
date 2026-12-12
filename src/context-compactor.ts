@@ -3,7 +3,7 @@
 // 三层压缩策略 + 冲突剪枝 + 防毒验证
 // ============================================================
 
-import { Message, type PromptCacheEnvelope } from "./types.js";
+import { Message, type RawToolCall, type PromptCacheEnvelope } from "./types.js";
 import { repairHistory, type HistoryRepairReport } from "./context-history-repair.js";
 import * as path from "path";
 import { createHash } from "node:crypto";
@@ -55,12 +55,25 @@ function estimateTokens(text: string): number {
   return count;
 }
 
+// History is mutable: cache text and call costs, never an array total by length alone.
+const textCosts = new WeakMap<Message, { text: string; tokens: number }>();
+const callCosts = new WeakMap<RawToolCall, { id: string; type: string; name: string; args: string; tokens: number }>();
+
 function estimateMessageTokens(msg: Message): number {
-  let count = estimateTokens(msg.content);
-  if (msg.tool_calls) {
-    for (const tc of msg.tool_calls) {
-      count += estimateTokens(JSON.stringify(tc));
+  let cached = textCosts.get(msg);
+  if (!cached || cached.text !== msg.content) {
+    cached = { text: msg.content, tokens: estimateTokens(msg.content) };
+    textCosts.set(msg, cached);
+  }
+  let count = cached.tokens;
+  for (const tc of msg.tool_calls ?? []) {
+    let entry = callCosts.get(tc);
+    const { name, arguments: args } = tc.function;
+    if (!entry || entry.id !== tc.id || entry.type !== tc.type || entry.name !== name || entry.args !== args) {
+      entry = { id: tc.id, type: tc.type, name, args, tokens: estimateTokens(JSON.stringify(tc)) };
+      callCosts.set(tc, entry);
     }
+    count += entry.tokens;
   }
   return count;
 }
@@ -680,8 +693,7 @@ export class ContextCompactor {
 
   // 检查是否需要压缩
   needsCompaction(messages: Message[]): boolean {
-    const total = messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
-    return total > this.maxTokens;
+    return this.estimateTokens(messages) > this.maxTokens;
   }
 
   /** 当前上下文估计 token（本地估算，非 provider usage），供 /context 与压缩决策共用。 */

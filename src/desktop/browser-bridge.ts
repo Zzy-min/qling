@@ -1,10 +1,10 @@
 // ============================================================
 // Qling Desktop — SidebarBrowserBridge
 // Host ↔ Renderer 双向控制桥：把 browser_act 的页面动作下发给侧边栏 <webview>，
-// 让 Agent 直接驱动用户眼前那个已登录的可视浏览器；渲染进程缺失/超时即拒绝，
-// 由 browser_act 自动降级回 Playwright。
+// 仅允许安全读取在下发后失联时降级到 Playwright。
 // ============================================================
 
+import { watchDeadline } from "../utils/deadline.js";
 import type {
   DesktopBrowserCommandAction,
   DesktopBrowserCommandResult,
@@ -30,12 +30,13 @@ export interface SidebarBrowserRunOptions {
   signal?: AbortSignal;
 }
 
+const REPLAYABLE = new Set(["status", "snapshot", "extract", "tabs", "screenshot", "wait_for"]);
+
 interface PendingCommand {
+  action: string;
   resolve: (result: Record<string, unknown>) => void;
   reject: (error: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-  onAbort?: () => void;
-  signal?: AbortSignal;
+  dispose: () => void;
 }
 
 function clampTimeout(raw: unknown): number {
@@ -62,10 +63,9 @@ export class SidebarBrowserBridge implements SidebarBrowserDriver {
     this.attached = true;
   }
 
-  /** 渲染进程断开/窗口关闭：立即失败所有挂起动作，让工具回退 Playwright。 */
   detach(reason = "渲染进程已断开"): void {
     this.attached = false;
-    this.rejectAll(new SidebarBridgeUnavailableError(reason));
+    for (const id of this.pending.keys()) this.disconnectCommand(id, reason);
   }
 
   isAvailable(): boolean {
@@ -88,45 +88,32 @@ export class SidebarBrowserBridge implements SidebarBrowserDriver {
       throw new SidebarBridgeUnavailableError("侧边栏网页桥繁忙，挂起命令过多");
     }
     if (options.signal?.aborted) {
-      throw new SidebarBridgeUnavailableError("侧边栏命令已取消");
+      throw new SidebarCommandError("侧边栏命令已取消");
     }
 
     const requestId = `br-${Date.now().toString(36)}-${++this.sequence}`;
     const timeoutMs = clampTimeout(options.timeoutMs ?? this.options.timeoutMs);
     const promise = new Promise<Record<string, unknown>>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        const entry = this.pending.get(requestId);
-        this.pending.delete(requestId);
-        // Settling by timeout must also unhook the caller's abort listener, otherwise every timed-out
-        // command leaves one closure attached to a long-lived signal (I-BB1).
-        if (entry?.onAbort && entry.signal) entry.signal.removeEventListener("abort", entry.onAbort);
-        reject(new SidebarBridgeUnavailableError(`侧边栏网页响应超时（${timeoutMs}ms）`));
-      }, timeoutMs);
-      const unrefable = timer as unknown as { unref?: () => void };
-      if (typeof unrefable.unref === "function") unrefable.unref();
-
-      const onAbort = options.signal
-        ? () => {
-            const entry = this.pending.get(requestId);
-            if (!entry) return;
-            this.pending.delete(requestId);
-            clearTimeout(entry.timer);
-            reject(new SidebarBridgeUnavailableError("侧边栏命令已取消"));
-          }
-        : undefined;
-      if (onAbort && options.signal) options.signal.addEventListener("abort", onAbort, { once: true });
-      this.pending.set(requestId, { resolve, reject, timer, onAbort, signal: options.signal });
+      const dispose = watchDeadline({ signal: options.signal, timeoutMs, unref: true }, why => {
+        if (why === "abort") this.take(requestId)?.reject(new SidebarCommandError("侧边栏命令已取消"));
+        else this.disconnectCommand(requestId, `侧边栏网页响应超时（${timeoutMs}ms）`);
+      });
+      this.pending.set(requestId, { action, resolve, reject, dispose });
     });
 
-    this.options.push({
-      type: "browser.command",
-      requestId,
-      ...(options.sessionId ? { sessionId: options.sessionId } : {}),
-      action: action as DesktopBrowserCommandAction,
-      params,
-      timeoutMs,
-      timestamp: Date.now(),
-    });
+    try {
+      this.options.push({
+        type: "browser.command",
+        requestId,
+        ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+        action: action as DesktopBrowserCommandAction,
+        params,
+        timeoutMs,
+        timestamp: Date.now(),
+      });
+    } catch (error) {
+      this.disconnectCommand(requestId, error instanceof Error ? error.message : String(error));
+    }
 
     return promise;
   }
@@ -134,14 +121,11 @@ export class SidebarBrowserBridge implements SidebarBrowserDriver {
   /** Renderer → Host 回执。未知 requestId（已超时/已取消）直接忽略。 */
   handleResult(result: DesktopBrowserCommandResult): { delivered: boolean } {
     const requestId = String(result?.requestId ?? "");
-    const entry = this.pending.get(requestId);
+    const entry = this.take(requestId);
     if (!entry) return { delivered: false };
-    this.pending.delete(requestId);
-    clearTimeout(entry.timer);
-    if (entry.onAbort && entry.signal) entry.signal.removeEventListener("abort", entry.onAbort);
 
     if (result.cancelled) {
-      entry.reject(new SidebarBridgeUnavailableError(result.error || "渲染进程放弃了该动作"));
+      entry.reject(new SidebarCommandError(result.error || "渲染进程放弃了该动作"));
       return { delivered: true };
     }
     if (!result.ok) {
@@ -153,12 +137,19 @@ export class SidebarBrowserBridge implements SidebarBrowserDriver {
     return { delivered: true };
   }
 
-  private rejectAll(error: Error): void {
-    for (const [, entry] of this.pending) {
-      clearTimeout(entry.timer);
-      if (entry.onAbort && entry.signal) entry.signal.removeEventListener("abort", entry.onAbort);
-      entry.reject(error);
-    }
-    this.pending.clear();
+  private take(id: string): PendingCommand | undefined {
+    const entry = this.pending.get(id);
+    if (!entry) return;
+    this.pending.delete(id);
+    entry.dispose();
+    return entry;
+  }
+
+  private disconnectCommand(id: string, reason: string): void {
+    const entry = this.take(id);
+    if (!entry) return;
+    entry.reject(REPLAYABLE.has(entry.action)
+      ? new SidebarBridgeUnavailableError(reason)
+      : new SidebarCommandError(`${reason}；动作结果未知，已禁止自动重放`));
   }
 }

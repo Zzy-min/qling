@@ -124,13 +124,6 @@ export interface ProjectProfile {
 const profileCache = new Map<string, Promise<ProjectProfile>>();
 export const PROJECT_PROFILE_PARSER_VERSION = "project-profile-v3";
 
-const PROFILE_FILES = [
-  "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb",
-  "pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", "tox.ini", "noxfile.py",
-  "pytest.ini", "uv.lock", "poetry.lock", "Pipfile.lock", "Cargo.toml", "Cargo.lock", "go.mod",
-  "go.sum", "pom.xml", "build.gradle", "build.gradle.kts", "gradlew", "gradlew.bat", "Makefile",
-] as const;
-
 const FALLBACK_IGNORED_DIRS = new Set([
   ".qling", ".git", "node_modules", "dist", "build", ".next", ".nuxt", "out",
   ".venv", "venv", "target", "__pycache__", ".pytest_cache", ".mypy_cache",

@@ -7,82 +7,15 @@ import {
   summarizeTaskPlan,
   updatePlanStepStatus,
   withWorkspacePlanLock,
+  type StructuredTaskPlan,
   type TaskPlanStepInput,
   type TaskPlanStepStatus,
 } from "../plan/task-plan.js";
 import { getRuntimeRootsFromEnv, resolveEffectiveWorkspace } from "../runtime-paths.js";
-import { ToolDefinition, ToolResult } from "../types.js";
+import { ToolResult } from "../types.js";
 import { toolError } from "./error-utils.js";
 
-export const plannerTool: ToolDefinition = {
-  name: "planner",
-  description:
-    "任务规划与动态重规划工具。支持结构化计划、依赖检查、步骤进度报告及动态重规划（保留报告完成步骤）。完成状态和 verificationEvidence 字符串仅记录报告/备注，不代表运行时验证；verify/verify_step 兼容操作同样不能授予 verified 状态。",
-  parameters: {
-    type: "object",
-    properties: {
-      action: {
-        type: "string",
-        enum: ["create", "update_step", "update", "replan", "get", "status", "verify", "verify_step"],
-        description: "操作类型（默认 create）",
-      },
-      goal: {
-        type: "string",
-        description: "需要规划的总体目标（create 时必填）",
-      },
-      context: {
-        type: "string",
-        description: "已知的背景信息、约束条件或动态重规划的原因",
-      },
-      steps: {
-        type: "array",
-        description: "结构化子任务步骤列表（create 或 replan 时传入；若省略则根据目标自动拆解）",
-        items: {
-          anyOf: [
-            { type: "string" },
-            {
-              type: "object",
-              properties: {
-                id: { type: "string" },
-                title: { type: "string" },
-                dependsOn: { type: "array", items: { type: "string" } },
-                requiredTools: { type: "array", items: { type: "string" } },
-                expectedOutput: { type: "string" },
-                acceptanceCriteria: { type: "string" },
-                recoveryStrategy: { type: "string" },
-              },
-              required: ["title"],
-            },
-          ],
-        },
-      },
-      stepId: {
-        type: "string",
-        description: "要更新的子任务步骤 ID（update_step 时必填）",
-      },
-      status: {
-        type: "string",
-        enum: ["pending", "in_progress", "verifying", "completed", "failed", "skipped", "blocked"],
-        description: "子任务状态（update_step 时必填）",
-      },
-      verificationEvidence: {
-        type: "string",
-        description: "完成报告或备注（update_step 时可选；verify_step 时必须非空）。仅记录调用者的说明，不构成运行时验证证据。",
-      },
-      failureReason: {
-        type: "string",
-        description: "步骤失败原因或重规划触发原因",
-      },
-    },
-    required: [],
-  },
-  readOnly: false,
-  destructive: false,
-  concurrencySafe: false,
-  effortHint: "low",
-  scenes: ["planning", "coding", "data", "system"],
-  priority: 7,
-};
+export { plannerTool } from "./manifest.js";
 
 function generateDefaultStepsForGoal(goal: string): TaskPlanStepInput[] {
   const lower = goal.toLowerCase();
@@ -237,239 +170,70 @@ export async function runPlanner(args: {
 
   try {
     return await withWorkspacePlanLock(workspaceDir, () => {
-      if (action === "get" || action === "status") {
-        const existing = loadWorkspaceTaskPlan(workspaceDir);
-        if (!existing) {
-          return {
-            tool_call_id: "",
-            output: "📋 当前工作区尚无激活的结构化任务计划。",
-            meta: {
-              progress: {
-                actionKind: "observe",
-                stateChanged: false,
-                entityKey: "plan:none",
-              },
-            },
-          };
-        }
-        const summary = summarizeTaskPlan(existing);
-        return {
-          tool_call_id: "",
-          output: formatTaskPlanMarkdown(existing),
-          meta: {
-            progress: {
-              actionKind: "observe",
-              stateFingerprint: `plan:${existing.planId}:r${existing.replanCount}:c${summary.completedSteps}`,
-              stateChanged: false,
-              completedMilestones: summary.completedSteps,
-              entityKey: `plan:${existing.planId}`,
-            },
-          },
-        };
+      const invalid = (code: string, message: string) => toolError(code, message, { category: "validation" });
+      const stepsFor = (goal: string) => Array.isArray(args.steps) && args.steps.length ? args.steps : generateDefaultStepsForGoal(goal);
+      function report(plan: StructuredTaskPlan, output: string, changed?: boolean, suffix = ""): ToolResult {
+        if (changed) saveWorkspaceTaskPlan(workspaceDir, plan);
+        const { completedSteps } = summarizeTaskPlan(plan);
+        const entityKey = `plan:${plan.planId}`;
+        return { tool_call_id: "", output, meta: { progress: {
+          actionKind: changed === undefined ? "observe" : "plan",
+          stateFingerprint: `${entityKey}:r${plan.replanCount}:c${completedSteps}${suffix}`,
+          stateChanged: changed ?? false, completedMilestones: completedSteps, entityKey,
+        } } };
       }
 
-      if (action === "update_step" || action === "update") {
-        const existing = loadWorkspaceTaskPlan(workspaceDir);
-        if (!existing) {
-          return toolError(
-            "PLANNER_NO_ACTIVE_PLAN",
-            "No active task plan found in workspace. Call planner with action='create' first.",
-            { category: "validation" }
-          );
-        }
-        if (!args.stepId || !args.status) {
-          return toolError(
-            "PLANNER_MISSING_STEP_UPDATE",
-            "Missing 'stepId' or 'status' for planner update_step action.",
-            { category: "validation" }
-          );
-        }
-        const prevStepStatus = existing.steps.find((s) => s.id === args.stepId)?.status;
-        const updated = updatePlanStepStatus(existing, args.stepId, {
-          status: args.status,
-          verificationEvidence: args.verificationEvidence,
-          failureReason: args.failureReason,
-        });
-        saveWorkspaceTaskPlan(workspaceDir, updated);
-        const summary = summarizeTaskPlan(updated);
-        return {
-          tool_call_id: "",
-          output: [
-            `✅ 已更新计划步骤 [${args.stepId}] -> ${args.status}`,
-            `当前计划进度: ${summary.completedSteps}/${summary.totalSteps} 报告完成或跳过 (状态: ${summary.status}；运行时步骤验证: unverified)`,
-            `下一步可执行步骤: ${summary.readyStepIds.join(", ") || "无"}`,
-          ].join("\n"),
-          meta: {
-            progress: {
-              actionKind: "plan",
-              stateFingerprint: `plan:${updated.planId}:r${updated.replanCount}:c${summary.completedSteps}:${args.stepId}:${args.status}`,
-              stateChanged: prevStepStatus !== args.status || Boolean(args.verificationEvidence || args.failureReason),
-              completedMilestones: summary.completedSteps,
-              entityKey: `plan:${updated.planId}`,
-            },
-          },
-        };
-      }
-
-      if (action === "verify" || action === "verify_step") {
-        const existing = loadWorkspaceTaskPlan(workspaceDir);
-        if (!existing) {
-          return toolError(
-            "PLANNER_NO_ACTIVE_PLAN",
-            "No active task plan found in workspace. Call planner with action='create' first.",
-            { category: "validation" }
-          );
-        }
-        if (action === "verify_step" && !args.stepId) {
-          return toolError(
-            "PLANNER_MISSING_STEP_ID",
-            "verify_step requires a stepId. Use action='verify' without a stepId to read the plan's unverified status.",
-            { category: "validation" },
-          );
-        }
-        if (args.stepId) {
-          if (!args.verificationEvidence?.trim()) {
-            return toolError(
-              "PLANNER_MISSING_EVIDENCE",
-              "verify_step requires non-empty verificationEvidence as a completion report/note. Planner has no trusted per-step verifier and cannot grant verified status. Run the relevant checks with available tools, then record a note here or use action='update_step', status='completed' for reported completion only (unverified). Do not retry with invented evidence or verifier IDs.",
-              { category: "validation" },
-            );
-          }
-          const targetStatus: TaskPlanStepStatus = args.status ?? "completed";
-          const updated = updatePlanStepStatus(existing, args.stepId, {
-            status: targetStatus,
-            verificationEvidence: args.verificationEvidence.trim(),
-            failureReason: args.failureReason,
-          });
-          saveWorkspaceTaskPlan(workspaceDir, updated);
-          const summary = summarizeTaskPlan(updated);
-          return {
-            tool_call_id: "",
-            output: [
-              `📋 已记录计划步骤报告 [${args.stepId}] -> ${targetStatus}（未验证 / unverified）`,
-              `当前计划进度: ${summary.completedSteps}/${summary.totalSteps} 报告完成或跳过 (运行时验证 ${summary.verifiedSteps} 步, 状态: ${summary.status})`,
-              `下一步可执行步骤: ${summary.readyStepIds.join(", ") || "无"}`,
-            ].join("\n"),
-            meta: {
-              progress: {
-                actionKind: "plan",
-                stateFingerprint: `plan:${updated.planId}:r${updated.replanCount}:c${summary.completedSteps}:${args.stepId}:${targetStatus}`,
-                stateChanged: true,
-                completedMilestones: summary.completedSteps,
-                entityKey: `plan:${updated.planId}`,
-              },
-            },
-          };
-        }
-        const summary = summarizeTaskPlan(existing);
-        return {
-          tool_call_id: "",
-          output: [
-            `🔍 计划报告状态: ${summary.status} (${summary.completedSteps}/${summary.totalSteps} 报告完成或跳过, 运行时验证 ${summary.verifiedSteps} 步；未验证 / unverified)`,
-            summary.unmetStepIds.length > 0
-              ? `未完成步骤: ${summary.unmetStepIds.join(", ")}`
-              : "所有计划步骤已报告完成或跳过；当前未关联可信的步骤验证器。",
-          ].join("\n"),
-          meta: {
-            progress: {
-              actionKind: "observe",
-              stateFingerprint: `plan:${existing.planId}:r${existing.replanCount}:c${summary.completedSteps}`,
-              stateChanged: false,
-              completedMilestones: summary.completedSteps,
-              entityKey: `plan:${existing.planId}`,
-            },
-          },
-        };
-      }
-
-      if (action === "replan") {
-        const existing = loadWorkspaceTaskPlan(workspaceDir);
-        if (!existing) {
-          return toolError(
-            "PLANNER_NO_ACTIVE_PLAN",
-            "No active task plan found to replan. Call planner with action='create' first.",
-            { category: "validation" }
-          );
-        }
-        const reason = args.failureReason ?? args.context ?? "执行受阻触发动态重规划";
-        const newSteps =
-          Array.isArray(args.steps) && args.steps.length > 0
-            ? args.steps
-            : generateDefaultStepsForGoal(existing.objective);
-        const replanned = replanStructuredTaskPlan(existing, {
-          reason,
-          newSteps,
-          ...(goalText ? { objective: goalText } : {}),
-        });
-        saveWorkspaceTaskPlan(workspaceDir, replanned);
-        const summary = summarizeTaskPlan(replanned);
-        return {
-          tool_call_id: "",
-          output: [
-            `🔄 已完成动态重规划 (第 ${replanned.replanCount} 次重规划，报告完成步骤已保留；运行时步骤验证: unverified)`,
-            "",
-            formatTaskPlanMarkdown(replanned),
-          ].join("\n"),
-          meta: {
-            progress: {
-              actionKind: "plan",
-              stateFingerprint: `plan:${replanned.planId}:r${replanned.replanCount}:c${summary.completedSteps}`,
-              stateChanged: true,
-              completedMilestones: summary.completedSteps,
-              entityKey: `plan:${replanned.planId}`,
-            },
-          },
-        };
-      }
-
-      if (action !== "create") {
-        return toolError(
-          "PLANNER_UNKNOWN_ACTION",
-          `Unknown planner action '${String(action)}'.`,
-          { category: "validation" }
-        );
-      }
-
-      // Default: action === "create"
-      if (!goalText) {
-        return toolError(
-          "PLANNER_MISSING_GOAL",
-          "Missing 'goal' for planner tool. Provide the high-level goal to break down.",
-          { category: "validation" }
-        );
-      }
-
-      const stepInputs =
-        Array.isArray(args.steps) && args.steps.length > 0
-          ? args.steps
-          : generateDefaultStepsForGoal(goalText);
-      const plan = createStructuredTaskPlan({
-        objective: goalText,
-        steps: stepInputs,
-      });
-      saveWorkspaceTaskPlan(workspaceDir, plan);
-      const summary = summarizeTaskPlan(plan);
-
-      return {
-        tool_call_id: "",
-        output: [
+      if (action === "create") {
+        if (!goalText) return invalid("PLANNER_MISSING_GOAL", "Missing 'goal' for planner tool. Provide the high-level goal to break down.");
+        const plan = createStructuredTaskPlan({ objective: goalText, steps: stepsFor(goalText) });
+        return report(plan, [
           `📋 任务规划已生成并绑定至运行时 (${plan.planId})`,
           args.context ? `背景与约束: ${args.context}` : "",
-          "",
           formatTaskPlanMarkdown(plan),
-        ]
-          .filter(Boolean)
-          .join("\n"),
-        meta: {
-          progress: {
-            actionKind: "plan",
-            stateFingerprint: `plan:${plan.planId}:r0:c${summary.completedSteps}`,
-            stateChanged: true,
-            completedMilestones: summary.completedSteps,
-            entityKey: `plan:${plan.planId}`,
-          },
-        },
-      };
+        ].filter(Boolean).join("\n"), true);
+      }
+
+      const existing = loadWorkspaceTaskPlan(workspaceDir);
+      if (action === "get" || action === "status") {
+        return existing ? report(existing, formatTaskPlanMarkdown(existing)) : {
+          tool_call_id: "", output: "📋 当前工作区尚无激活的结构化任务计划。",
+          meta: { progress: { actionKind: "observe", stateChanged: false, entityKey: "plan:none" } },
+        };
+      }
+      const verify = action === "verify" || action === "verify_step";
+      if (!verify && action !== "update" && action !== "update_step" && action !== "replan") {
+        return invalid("PLANNER_UNKNOWN_ACTION", `Unknown planner action '${String(action)}'.`);
+      }
+      if (!existing) return invalid("PLANNER_NO_ACTIVE_PLAN", "No active task plan found in workspace. Call planner with action='create' first.");
+      if (action === "replan") {
+        const replanned = replanStructuredTaskPlan(existing, {
+          reason: args.failureReason ?? args.context ?? "执行受阻触发动态重规划",
+          newSteps: stepsFor(existing.objective), objective: goalText || undefined,
+        });
+        return report(replanned, `🔄 已完成动态重规划 (第 ${replanned.replanCount} 次重规划，报告完成步骤已保留；运行时步骤验证: unverified)\n\n${formatTaskPlanMarkdown(replanned)}`, true);
+      }
+      const { stepId, failureReason } = args;
+      if (action === "verify" && !stepId) {
+        const summary = summarizeTaskPlan(existing);
+        return report(existing, [
+          `🔍 计划报告状态: ${summary.status} (${summary.completedSteps}/${summary.totalSteps} 报告完成或跳过, 运行时验证 ${summary.verifiedSteps} 步；未验证 / unverified)`,
+          summary.unmetStepIds.length ? `未完成步骤: ${summary.unmetStepIds.join(", ")}` : "所有计划步骤已报告完成或跳过；当前未关联可信的步骤验证器。",
+        ].join("\n"));
+      }
+      if (verify && !stepId) return invalid("PLANNER_MISSING_STEP_ID", "verify_step requires a stepId. Use action='verify' without a stepId to read the plan's unverified status.");
+      const status = args.status ?? (verify ? "completed" : undefined);
+      if (!stepId || !status) return invalid("PLANNER_MISSING_STEP_UPDATE", "Missing 'stepId' or 'status' for planner update_step action.");
+      const verificationEvidence = verify ? args.verificationEvidence?.trim() : args.verificationEvidence;
+      if (verify && !verificationEvidence) {
+        return invalid("PLANNER_MISSING_EVIDENCE", "verify_step requires non-empty verificationEvidence as a completion report/note. Planner has no trusted per-step verifier and cannot grant verified status. Run the relevant checks with available tools, then record a note here or use action='update_step', status='completed' for reported completion only (unverified). Do not retry with invented evidence or verifier IDs.");
+      }
+      const updated = updatePlanStepStatus(existing, stepId, { status, verificationEvidence, failureReason });
+      const summary = summarizeTaskPlan(updated);
+      return report(updated, [
+        verify ? `📋 已记录计划步骤报告 [${stepId}] -> ${status}（未验证 / unverified）` : `✅ 已更新计划步骤 [${stepId}] -> ${status}`,
+        `当前计划进度: ${summary.completedSteps}/${summary.totalSteps} 报告完成或跳过 (状态: ${summary.status}；运行时步骤验证: unverified)`,
+        `下一步可执行步骤: ${summary.readyStepIds.join(", ") || "无"}`,
+      ].join("\n"), updated !== existing, `:${stepId}:${status}`);
     });
   } catch (error) {
     return toolError(

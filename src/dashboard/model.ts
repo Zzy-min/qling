@@ -1,5 +1,5 @@
 import type { LocalSessionTask } from "../session-task-report.js";
-import { missionStatusToLifecyclePhase, type Mission, type MissionStatus } from "../mission/types.js";
+import { isTerminalMissionStatus, missionControls, missionStatusToLifecyclePhase, type Mission, type MissionStatus } from "../mission/types.js";
 import type { WorkflowCheckpoint } from "../workflow-types.js";
 import type {
   DashboardTask,
@@ -27,11 +27,11 @@ export function getMissionActions(
   status: MissionStatus,
   daemonHealthy: boolean
 ): DashboardTaskAction[] {
-  if (status === "running" || status === "blocked" || status === "queued") {
+  if (missionControls.pause.from.some(item => status === item)) {
     return ["pause", "cancel"];
   }
   if (status === "paused") return ["resume", "cancel"];
-  if (daemonHealthy && ["succeeded", "exhausted", "failed", "canceled"].includes(status)) {
+  if (daemonHealthy && isTerminalMissionStatus(status)) {
     return ["retry"];
   }
   return [];

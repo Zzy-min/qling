@@ -5,7 +5,7 @@
 import { readdir, readFile } from "fs/promises";
 import { existsSync, Dirent } from "fs";
 import { join, relative, extname } from "path";
-import type { ToolDefinition, ToolResult } from "../types.js";
+import type { ToolResult } from "../types.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 import { extractSymbols } from "../utils/symbol-extractor.js";
 import {
@@ -55,53 +55,7 @@ export interface SymbolHit {
   signature: string;
 }
 
-export const codeSymbolsTool: ToolDefinition = {
-  name: "code_symbols",
-  description:
-    "Search code symbols (functions/classes/types) in the workspace by name pattern. Lightweight regex-based — not a full LSP.",
-  longDescription: `在工作区内按名称模式检索代码符号（函数/类/接口/类型等）。
-
-**基于** 静态行正则提取（与 /repomap 同源），**不是** 完整 LSP。
-**只读**。适合：定位定义、浏览导出符号。
-
-**参数**:
-- query — 名称子串或正则（默认子串，不区分大小写）
-- path — 扫描子目录（默认工作区）
-- type — 可选过滤：function|class|interface|type|method|struct|variable
-- limit — 最多返回条数（默认 30，最大 40）`,
-  parameters: {
-    type: "object",
-    properties: {
-      query: {
-        type: "string",
-        description: "Symbol name substring or regex",
-      },
-      path: {
-        type: "string",
-        description: "Directory to scan (default workspace)",
-      },
-      type: {
-        type: "string",
-        description: "Optional symbol type filter",
-      },
-      limit: {
-        type: "number",
-        description: "Max results (default 30)",
-      },
-      regex: {
-        type: "boolean",
-        description: "Treat query as regex (default false)",
-      },
-    },
-    required: ["query"],
-  },
-  scenes: ["code", "navigation"],
-  priority: 7,
-  readOnly: true,
-  destructive: false,
-  concurrencySafe: true,
-  effortHint: "low",
-};
+export { codeSymbolsTool } from "./manifest.js";
 
 function compileMatcher(
   query: string,

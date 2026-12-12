@@ -1,10 +1,11 @@
-import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
-import { dirname, basename, join, resolve } from "path";
-import { enqueueFileOperation } from "../persistence/atomic-json.js";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync } from "fs";
+import { resolve } from "path";
+import { atomicWriteTextSync, enqueueFileOperation } from "../persistence/atomic-json.js";
+import { TaskGraph, TaskRunner } from "../utils/task-graph.js";
 import { getRuntimeRootsFromEnv, resolveEffectiveWorkspace, resolveWorkspaceStatePath } from "../runtime-paths.js";
 import type { TodoCompletionState } from "../session/outcome-evidence.js";
-import { ToolDefinition, ToolResult } from "../types.js";
+import { ToolResult } from "../types.js";
 import { toolError } from "./error-utils.js";
 
 export type TodoStatus = "pending" | "in_progress" | "completed" | "cancelled";
@@ -54,36 +55,7 @@ export function loadTodos(workspaceDir?: string | null): TodoItem[] {
 }
 
 export function saveTodos(todos: TodoItem[], workspaceDir?: string | null): void {
-  const filePath = resolveTodoFilePath(workspaceDir);
-  const dir = dirname(filePath);
-  mkdirSync(dir, { recursive: true });
-  const tmpPath = join(
-    dir,
-    `.${basename(filePath)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
-  );
-  try {
-    writeFileSync(tmpPath, JSON.stringify(todos, null, 2), "utf-8");
-    renameSync(tmpPath, filePath);
-  } catch (err) {
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
-}
-
-async function withTodoLock<T>(
-  workspaceDir: string | null | undefined,
-  fn: () => Promise<T> | T,
-): Promise<T> {
-  const filePath = resolveTodoFilePath(workspaceDir);
-  let result!: T;
-  await enqueueFileOperation(filePath, async () => {
-    result = await fn();
-  });
-  return result;
+  atomicWriteTextSync(resolveTodoFilePath(workspaceDir), JSON.stringify(todos, null, 2));
 }
 
 export function loadWorkspaceTodoState(workspaceDir?: string | null): TodoCompletionState | null {
@@ -116,91 +88,7 @@ export function loadWorkspaceTodoState(workspaceDir?: string | null): TodoComple
 export const getWorkspaceTodoSummary = loadWorkspaceTodoState;
 export const getTodoCompletionSummary = loadWorkspaceTodoState;
 
-export const todoTool: ToolDefinition = {
-  name: "todo",
-  description:
-    "管理任务列表（Todo List）。支持单个操作（add/list/update/remove/clear）或批量 merge/replace 更新（todos 数组），支持依赖关系与验收标准跟踪。",
-  parameters: {
-    type: "object",
-    properties: {
-      action: {
-        type: "string",
-        enum: ["add", "list", "update", "remove", "clear", "batch", "done", "cancel"],
-        description: "操作类型（若直接提供 todos 数组，可省略 action 默认走 batch）",
-      },
-      content: { type: "string", description: "Legacy todo title" },
-      title: {
-        type: "string",
-        description: "任务标题（add 时必填）",
-      },
-      id: {
-        type: "string",
-        description: "任务 ID（update / remove 时必填）",
-      },
-      status: {
-        type: "string",
-        enum: ["pending", "in_progress", "completed", "cancelled"],
-        description: "任务状态（update 时使用）",
-      },
-      priority: {
-        type: "string",
-        enum: ["high", "medium", "low"],
-        description: "优先级（默认 medium）",
-      },
-      dependsOn: {
-        type: "array",
-        items: { type: "string" },
-        description: "前置依赖的任务 ID 列表",
-      },
-      acceptanceCriteria: {
-        type: "string",
-        description: "该待办项的完成验收标准",
-      },
-      verificationEvidence: {
-        type: "string",
-        description: "完成该待办项时的验证证据摘要",
-      },
-      merge: {
-        type: "boolean",
-        description: "批量更新模式：true（默认）为按 ID 增量合并，false 为全量替换",
-      },
-      todos: {
-        type: "array",
-        description: "批量更新的任务列表（兼容 Grok Build TodoWrite 语义）",
-        items: {
-          type: "object",
-          properties: {
-            id: { type: "string" },
-            title: { type: "string" },
-            content: { type: "string" },
-            status: {
-              type: "string",
-              enum: ["pending", "in_progress", "completed", "cancelled"],
-            },
-            priority: {
-              type: "string",
-              enum: ["high", "medium", "low"],
-            },
-            dependsOn: {
-              type: "array",
-              items: { type: "string" },
-            },
-            acceptanceCriteria: { type: "string" },
-            verificationEvidence: { type: "string" },
-          },
-          required: ["id"],
-        },
-      },
-    },
-    required: [],
-  },
-  readOnly: false,
-  destructive: false,
-  concurrencySafe: false,
-  effortHint: "minimal",
-  scenes: ["planning", "coding", "data", "system"],
-  priority: 7,
-};
+export { todoTool } from "./manifest.js";
 
 function formatTodoList(todos: TodoItem[]): string {
   if (todos.length === 0) return "📋 任务列表为空";
@@ -252,10 +140,36 @@ export async function runTodo(args: {
   __qling_workspace_dir?: string;
 }): Promise<ToolResult> {
   const workspaceDir = args.workspaceDir ?? args.__qling_workspace_dir;
-  return withTodoLock(workspaceDir, () => {
+  return enqueueFileOperation(resolveTodoFilePath(workspaceDir), () => {
     const todos = loadTodos(workspaceDir);
     const beforeFp = todoStateFingerprint(todos);
     const nowIso = new Date().toISOString();
+
+    function commit(next: TodoItem[], output: string): ToolResult {
+      const byId = new Map(next.map(item => [item.id, item]));
+      const invalid = (reason: string) => toolError("TODO_DEPENDENCY_UNMET", reason, { category: "validation" });
+      for (const item of next) {
+        if (item.status !== "completed") continue;
+        const unmet = TaskRunner.unmet(item, byId, ["completed", "cancelled"]);
+        if (unmet.length) {
+          return invalid(`Cannot mark todo #${item.id} as completed before dependencies are completed: ${unmet.join(", ")}`);
+        }
+      }
+      try {
+        new TaskGraph(next).visit(() => {});
+      } catch (error) {
+        return invalid(error instanceof Error ? error.message : String(error));
+      }
+      saveTodos(next, workspaceDir);
+      const stateFingerprint = todoStateFingerprint(next);
+      return {
+        tool_call_id: "", output,
+        meta: { progress: {
+          actionKind: "plan", stateFingerprint, stateChanged: beforeFp !== stateFingerprint,
+          completedMilestones: completedTodoCount(next), entityKey: "todo:state",
+        } },
+      };
+    }
 
     // Support Grok Build style batch `todos` array even when `action` is omitted or `"batch"`
     if (Array.isArray(args.todos)) {
@@ -275,71 +189,27 @@ export async function runTodo(args: {
         seenIds.add(normId);
       }
 
-      const merge = args.merge !== false;
-      const nextTodos: TodoItem[] = merge ? [...todos] : [];
-
+      // Map updates preserve the position of existing rows and append new IDs in input order.
+      const rows = new Map((args.merge === false ? [] : todos).map(item => [item.id, item]));
       for (const u of args.todos) {
         const id = String(u.id).trim();
-        const titleText = (u.title ?? u.content ?? "").trim();
-        const existingIdx = nextTodos.findIndex((t) => t.id === id);
-        if (existingIdx >= 0) {
-          const existing = nextTodos[existingIdx]!;
-          nextTodos[existingIdx] = {
-            ...existing,
-            title: titleText || existing.title,
-            status: u.status ?? existing.status,
-            priority: u.priority ?? existing.priority,
-            ...(u.dependsOn ? { dependsOn: u.dependsOn } : {}),
-            ...(u.acceptanceCriteria ? { acceptanceCriteria: u.acceptanceCriteria } : {}),
-            ...(u.verificationEvidence ? { verificationEvidence: u.verificationEvidence } : {}),
-            updatedAt: nowIso,
-          };
-        } else {
-          nextTodos.push({
-            id,
-            title: titleText || id,
-            status: u.status ?? "pending",
-            priority: u.priority ?? "medium",
-            ...(u.dependsOn ? { dependsOn: u.dependsOn } : {}),
-            ...(u.acceptanceCriteria ? { acceptanceCriteria: u.acceptanceCriteria } : {}),
-            ...(u.verificationEvidence ? { verificationEvidence: u.verificationEvidence } : {}),
-            createdAt: nowIso,
-            updatedAt: nowIso,
-          });
-        }
+        const existing = rows.get(id);
+        rows.set(id, {
+          ...existing,
+          id,
+          title: (u.title ?? u.content ?? "").trim() || existing?.title || id,
+          status: u.status ?? existing?.status ?? "pending",
+          priority: u.priority ?? (existing ? existing.priority : "medium"),
+          ...(u.dependsOn ? { dependsOn: u.dependsOn } : {}),
+          ...(u.acceptanceCriteria ? { acceptanceCriteria: u.acceptanceCriteria } : {}),
+          ...(u.verificationEvidence ? { verificationEvidence: u.verificationEvidence } : {}),
+          createdAt: existing?.createdAt ?? nowIso,
+          updatedAt: nowIso,
+        });
       }
+      const nextTodos = [...rows.values()];
 
-      for (const item of nextTodos) {
-        if (item.status === "completed" && item.dependsOn && item.dependsOn.length > 0) {
-          const unmetDeps = item.dependsOn.filter((depId) => {
-            const depItem = nextTodos.find((t) => t.id === depId);
-            return depItem && depItem.status !== "completed" && depItem.status !== "cancelled";
-          });
-          if (unmetDeps.length > 0) {
-            return toolError(
-              "TODO_DEPENDENCY_UNMET",
-              `Cannot mark todo #${item.id} as completed before dependencies are completed: ${unmetDeps.join(", ")}`,
-              { category: "validation" }
-            );
-          }
-        }
-      }
-
-      saveTodos(nextTodos, workspaceDir);
-      const afterFp = todoStateFingerprint(nextTodos);
-      return {
-        tool_call_id: "",
-        output: formatTodoList(nextTodos),
-        meta: {
-          progress: {
-            actionKind: "plan",
-            stateFingerprint: afterFp,
-            stateChanged: beforeFp !== afterFp,
-            completedMilestones: completedTodoCount(nextTodos),
-            entityKey: "todo:state",
-          },
-        },
-      };
+      return commit(nextTodos, formatTodoList(nextTodos));
     }
 
     switch (args.action) {
@@ -374,21 +244,7 @@ export async function runTodo(args: {
           updatedAt: nowIso,
         };
         todos.push(newItem);
-        saveTodos(todos, workspaceDir);
-        const afterFp = todoStateFingerprint(todos);
-        return {
-          tool_call_id: "",
-          output: `✅ 已添加任务 #${newItem.id}: ${newItem.title}`,
-          meta: {
-            progress: {
-              actionKind: "plan",
-              stateFingerprint: afterFp,
-              stateChanged: beforeFp !== afterFp,
-              completedMilestones: completedTodoCount(todos),
-              entityKey: "todo:state",
-            },
-          },
-        };
+        return commit(todos, `✅ 已添加任务 #${newItem.id}: ${newItem.title}`);
       }
 
       case "list": {
@@ -426,40 +282,13 @@ export async function runTodo(args: {
             { category: "validation" }
           );
         }
-        if (status === "completed" && item.dependsOn && item.dependsOn.length > 0) {
-          const unmetDeps = item.dependsOn.filter((depId) => {
-            const depItem = todos.find((t) => t.id === depId);
-            return depItem && depItem.status !== "completed" && depItem.status !== "cancelled";
-          });
-          if (unmetDeps.length > 0) {
-            return toolError(
-              "TODO_DEPENDENCY_UNMET",
-              `Cannot mark todo #${args.id} as completed before dependencies are completed: ${unmetDeps.join(", ")}`,
-              { category: "validation" }
-            );
-          }
-        }
         item.status = status;
         if (args.title) item.title = args.title.trim();
         if (args.priority) item.priority = args.priority;
         if (args.verificationEvidence) item.verificationEvidence = args.verificationEvidence;
         if (args.acceptanceCriteria) item.acceptanceCriteria = args.acceptanceCriteria;
         item.updatedAt = nowIso;
-        saveTodos(todos, workspaceDir);
-        const afterFp = todoStateFingerprint(todos);
-        return {
-          tool_call_id: "",
-          output: `✅ 任务 #${item.id} 状态已更新为: ${item.status}`,
-          meta: {
-            progress: {
-              actionKind: "plan",
-              stateFingerprint: afterFp,
-              stateChanged: beforeFp !== afterFp,
-              completedMilestones: completedTodoCount(todos),
-              entityKey: "todo:state",
-            },
-          },
-        };
+        return commit(todos, `✅ 任务 #${item.id} 状态已更新为: ${item.status}`);
       }
 
       case "remove": {
@@ -477,40 +306,11 @@ export async function runTodo(args: {
           );
         }
         const removed = todos.splice(idx, 1)[0]!;
-        saveTodos(todos, workspaceDir);
-        const afterFp = todoStateFingerprint(todos);
-        return {
-          tool_call_id: "",
-          output: `🗑️ 已删除任务 #${removed.id}: ${removed.title}`,
-          meta: {
-            progress: {
-              actionKind: "plan",
-              stateFingerprint: afterFp,
-              stateChanged: beforeFp !== afterFp,
-              completedMilestones: completedTodoCount(todos),
-              entityKey: "todo:state",
-            },
-          },
-        };
+        return commit(todos, `🗑️ 已删除任务 #${removed.id}: ${removed.title}`);
       }
 
-      case "clear": {
-        saveTodos([], workspaceDir);
-        const afterFp = todoStateFingerprint([]);
-        return {
-          tool_call_id: "",
-          output: "🗑️ 已清空所有任务",
-          meta: {
-            progress: {
-              actionKind: "plan",
-              stateFingerprint: afterFp,
-              stateChanged: beforeFp !== afterFp,
-              completedMilestones: 0,
-              entityKey: "todo:state",
-            },
-          },
-        };
-      }
+      case "clear":
+        return commit([], "🗑️ 已清空所有任务");
 
       default:
         return toolError("TODO_UNKNOWN_ACTION", `Unknown todo action '${String(args.action)}'.`, {

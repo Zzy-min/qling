@@ -2,7 +2,7 @@
 // G3.2 — 后台任务工具：bg_list / bg_wait / bg_kill / bg_reconcile
 // ============================================================
 
-import type { ToolDefinition, ToolResult } from "../types.js";
+import type { ToolResult } from "../types.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 import {
   formatBgTaskLine,
@@ -23,85 +23,13 @@ function currentOwner() {
   };
 }
 
-export const bgListTool: ToolDefinition = {
-  name: "bg_list",
-  description: "List background shell tasks (task_id, status, command).",
-  parameters: {
-    type: "object",
-    properties: {
-      include_finished: {
-        type: "boolean",
-        description: "Include completed/failed/killed (default true)",
-      },
-      limit: {
-        type: "number",
-        description: "Max rows (default 20)",
-      },
-    },
-  },
-  readOnly: true,
-  destructive: false,
-  concurrencySafe: true,
-};
+export { bgListTool } from "./manifest.js";
 
-export const bgWaitTool: ToolDefinition = {
-  name: "bg_wait",
-  description: "Wait for a background task_id to finish; returns status and output.",
-  parameters: {
-    type: "object",
-    properties: {
-      task_id: {
-        type: "string",
-        description: "Background task id (bg_…)",
-      },
-      timeout_ms: {
-        type: "number",
-        description: "Wait timeout in ms (default 120000)",
-      },
-    },
-    required: ["task_id"],
-  },
-  readOnly: true,
-  destructive: false,
-  concurrencySafe: true,
-};
+export { bgWaitTool } from "./manifest.js";
 
-export const bgKillTool: ToolDefinition = {
-  name: "bg_kill",
-  description: "Kill a running background task by task_id.",
-  parameters: {
-    type: "object",
-    properties: {
-      task_id: {
-        type: "string",
-        description: "Background task id (bg_…)",
-      },
-    },
-    required: ["task_id"],
-  },
-  readOnly: false,
-  destructive: true,
-  concurrencySafe: false,
-};
+export { bgKillTool } from "./manifest.js";
 
-export const bgReconcileTool: ToolDefinition = {
-  name: "bg_reconcile",
-  description: "After explicit operator approval, reconcile and acknowledge a recovered background task whose outcome is unknown.",
-  parameters: {
-    type: "object",
-    properties: {
-      task_id: { type: "string", description: "Recovered background task id (bg_…)" },
-      confirm_unknown_outcome: {
-        type: "boolean",
-        description: "Must be true after the operator reviewed the workspace and approved reconciliation.",
-      },
-    },
-    required: ["task_id", "confirm_unknown_outcome"],
-  },
-  readOnly: false,
-  destructive: true,
-  concurrencySafe: false,
-};
+export { bgReconcileTool } from "./manifest.js";
 
 export async function runBgList(args: {
   include_finished?: boolean;

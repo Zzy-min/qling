@@ -24,7 +24,7 @@ async function fixture(options, action) {
     counters: { sessionTokens: 0, sessionPromptTokens: 0, sessionCompletionTokens: 0, tokenUsageSource: 'unknown' },
     compactionCount: 0, toolCallTotal: 0, toolFailureTotal: 0, retryCountTotal: 0, loggingFormat: 'json',
     compactor: new ContextCompactor(10_000_000, 'test'),
-    pipeline: { execute: async call => { tools++; return { tool_call_id: call.id, output: 'file content', is_error: false }; } },
+    pipeline: { isPlanMode: () => false, execute: async call => { tools++; return { tool_call_id: call.id, output: 'file content', is_error: false }; } },
     tools: [], guardConfig: { enabled: false }, channel: null, approvalGate: {},
     knowledgeAdapter: { onToolCall() {}, onToolResult() {}, onAssistantMessage() {}, async onTurnEnd() {} },
     memoryStore: { link() {}, addConversationTurn() {}, addPractice() {} },

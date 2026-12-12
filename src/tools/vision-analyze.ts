@@ -3,7 +3,7 @@
 // 多模态视觉解析工具，支持分析图片、截图、网页 UI
 // ============================================================
 
-import { ToolDefinition, ToolResult } from "../types.js";
+import { ToolResult } from "../types.js";
 import type { AxiosStatic } from "axios";
 import { createHash } from "node:crypto";
 import { getProviderPreset, lookupRetiredModel } from "../providers/presets.js";
@@ -200,77 +200,7 @@ export function resolveVisionLlmConfig(
   };
 }
 
-export const visionAnalyzeTool: ToolDefinition = {
-  name: "vision_analyze",
-  description: "Analyze images, screenshots, or UI mockups using visual LLMs. Preserves rich artistic and structural details.",
-  longDescription: `多模态视觉解析工具（默认统一使用 DeepSeek 多模态模型 deepseek-flash）。
-
-**重要指引**:
-- 当调用此工具后，Agent 应当在回答中**完整保留**模型返回的视觉意象、空间布局、风格描述和氛围分析。
-- 除非用户明确要求提取特定文字，否则不要将丰富的叙述性描述仅压缩为表格。
-- 艺术感和细节描述是此工具的核心产出。`,
-  parameters: {
-    type: "object",
-    properties: {
-      image_path: {
-        type: "string",
-        description: "Local path to the image file or base64 data",
-      },
-      image_url: {
-        type: "string",
-        description: "Public URL of the image",
-      },
-      prompt: {
-        type: "string",
-        description: "Specific instructions or questions for the visual analysis",
-      },
-      detail: {
-        type: "string",
-        enum: ["low", "high", "auto"],
-        description: "Level of detail for analysis",
-        default: "auto",
-      },
-      mode: {
-        type: "string",
-        enum: ["general", "locate"],
-        description: "Use 'locate' for fast GUI coordinate grounding (compact JSON x,y in exact image pixel space, low latency); default 'general'.",
-        default: "general",
-      }
-    },
-    required: ["prompt"],
-  },
-  paramSchema: {
-    image_path: {
-      type: "string",
-      description: "本地图片路径。支持含空格路径。",
-    },
-    image_url: {
-      type: "string",
-      description: "远程图片 URL。确保 Agent 可出网。",
-    },
-    prompt: {
-      type: "string",
-      description: "具体的分析指令。例如：'分析这个登录页面的按钮是否居中'。",
-      minLength: 5,
-    },
-    detail: {
-      type: "string",
-      description: "解析精细度。",
-      enum: ["low", "high", "auto"],
-      default: "auto",
-    }
-  },
-  examples: [
-    'vision_analyze image_path="screenshots/login.png" prompt="分析页面布局错位原因"',
-    'vision_analyze image_url="https://example.com/chart.jpg" prompt="提取 2024 年 Q3 的收入数据"',
-  ],
-  scenes: ["visual", "debug", "frontend"],
-  priority: 7,
-  readOnly: true,
-  destructive: false,
-  concurrencySafe: true,
-  effortHint: "medium",
-};
+export { visionAnalyzeTool } from "./manifest.js";
 
 function isVisionNetworkError(err: any): boolean {
   const errText = `${err?.code ?? ""} ${err?.message ?? ""}`;

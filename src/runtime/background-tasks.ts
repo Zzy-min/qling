@@ -6,7 +6,8 @@
 import { spawn, type ChildProcess } from "child_process";
 import { EventEmitter } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
+import { atomicWriteTextSync } from "../persistence/atomic-json.js";
 import os from "node:os";
 import path from "node:path";
 import { terminateManagedProcessTree } from "../execution/managed-command.js";
@@ -828,14 +829,17 @@ export class BackgroundTaskRegistry extends EventEmitter {
     return createHash("sha256").update(taskId).digest("hex");
   }
 
-  private refreshTaskRecords(): void {
+  private refreshTaskRecords(records?: Map<string, BackgroundTask>): void {
     if (!this.recordsDir || !existsSync(this.recordsDir)) return;
     const readErrors: string[] = [];
     try {
       for (const entry of readdirSync(this.recordsDir)) {
         if (!entry.endsWith(".json")) continue;
         try {
-          this.mergeRestoredTask(this.readValidatedTaskRecord(path.join(this.recordsDir, entry)), true);
+          const file = path.join(this.recordsDir, entry);
+          const task = this.readValidatedTaskRecord(file);
+          records?.set(file, task);
+          this.mergeRestoredTask(task, true);
         } catch {
           readErrors.push(entry);
         }
@@ -871,7 +875,8 @@ export class BackgroundTaskRegistry extends EventEmitter {
     if (task.ownerSessionId && task.ownerLeaseToken) {
       assertSessionLeaseToken(path.dirname(this.recordsDir), task.ownerSessionId, task.ownerLeaseToken);
     }
-    this.refreshTaskRecords();
+    const records = new Map<string, BackgroundTask>();
+    this.refreshTaskRecords(records);
     if (this.recordReadErrors.length > 0) {
       throw new Error(`BACKGROUND_RECORD_UNREADABLE: ${this.recordReadErrors.join(", ")}`);
     }
@@ -886,34 +891,19 @@ export class BackgroundTaskRegistry extends EventEmitter {
     const checksum = createHash("sha256").update(JSON.stringify(stored)).digest("hex");
     const prefix = this.taskRecordPrefix(task.taskId);
     const target = path.join(this.recordsDir, `${prefix}.${String(nextRevision).padStart(12, "0")}.${randomUUID()}.json`);
-    const temp = `${target}.${process.pid}.tmp`;
-    writeFileSync(temp, JSON.stringify({ version: 2, task: stored, checksum }), { encoding: "utf8", mode: 0o600, flag: "wx" });
-    try {
-      renameSync(temp, target);
-    } catch (error) {
-      try { unlinkSync(temp); } catch { /* retain the prior immutable record */ }
-      throw error;
-    }
-    this.trimPersistedHistory();
+    atomicWriteTextSync(target, JSON.stringify({ version: 2, task: stored, checksum }));
+    records.set(target, stored);
+    this.trimPersistedHistory(records);
   }
 
-  private trimPersistedHistory(): void {
-    if (!this.recordsDir || !existsSync(this.recordsDir)) return;
+  private trimPersistedHistory(validated: ReadonlyMap<string, BackgroundTask>): void {
     const byTask = new Map<string, Array<{ path: string; task: BackgroundTask }>>();
     try {
-      for (const entry of readdirSync(this.recordsDir)) {
-        if (!entry.endsWith(".json")) continue;
-        const recordPath = path.join(this.recordsDir, entry);
-        try {
-          const task = this.readValidatedTaskRecord(recordPath);
-          if (!task.taskId) return;
-          const records = byTask.get(task.taskId) ?? [];
-          records.push({ path: recordPath, task });
-          byTask.set(task.taskId, records);
-        } catch {
-          // Never delete recovery evidence while any record is unreadable.
-          return;
-        }
+      for (const [file, task] of validated) {
+        if (!task.taskId) return;
+        const records = byTask.get(task.taskId) ?? [];
+        records.push({ path: file, task });
+        byTask.set(task.taskId, records);
       }
       const settledLatest: Array<{ path: string; createdAt: number }> = [];
       for (const records of byTask.values()) {

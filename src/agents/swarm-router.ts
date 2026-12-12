@@ -3,6 +3,7 @@
 // 负责拓扑波次规划、自动写路径冲突拆分与基于能力/并发/成本层级的智能体路由。
 // ============================================================
 
+import { TaskGraph } from "../utils/task-graph.js";
 import path from "node:path";
 import {
   SubagentCoordinator,
@@ -97,60 +98,8 @@ function splitConflictingWriteNodes(waveNodes: SwarmNode[]): SwarmNode[][] {
 }
 
 export function planSwarmWaves(nodes: SwarmNode[]): SwarmWavePlan {
-  const nodeMap = new Map<string, SwarmNode>();
-  for (const node of nodes) {
-    if (nodeMap.has(node.id)) {
-      throw new Error(`Duplicate swarm node id: ${node.id}`);
-    }
-    nodeMap.set(node.id, node);
-  }
-
-  const inDegree = new Map<string, number>();
-  const dependents = new Map<string, string[]>();
-  for (const node of nodes) {
-    inDegree.set(node.id, 0);
-    dependents.set(node.id, []);
-  }
-
-  for (const node of nodes) {
-    for (const dep of node.dependsOn ?? []) {
-      if (!nodeMap.has(dep)) {
-        throw new Error(`Swarm node '${node.id}' depends on missing node '${dep}'`);
-      }
-      inDegree.set(node.id, (inDegree.get(node.id) ?? 0) + 1);
-      dependents.get(dep)!.push(node.id);
-    }
-  }
-
-  let ready = nodes
-    .filter((n) => (inDegree.get(n.id) ?? 0) === 0)
-    .map((n) => n.id)
-    .sort();
-
   const waves: SwarmNode[][] = [];
-  let visited = 0;
-
-  while (ready.length > 0) {
-    const waveNodes = ready.map((id) => nodeMap.get(id)!);
-    visited += waveNodes.length;
-    waves.push(...splitConflictingWriteNodes(waveNodes));
-
-    const nextReady: string[] = [];
-    for (const id of ready) {
-      for (const depId of dependents.get(id) ?? []) {
-        const nextDeg = (inDegree.get(depId) ?? 0) - 1;
-        inDegree.set(depId, nextDeg);
-        if (nextDeg === 0) {
-          nextReady.push(depId);
-        }
-      }
-    }
-    ready = nextReady.sort();
-  }
-
-  if (visited !== nodes.length) {
-    throw new Error("Swarm dependency graph contains a cycle");
-  }
+  new TaskGraph(nodes, true).visit(wave => waves.push(...splitConflictingWriteNodes(wave)));
 
   return { waves, totalNodes: nodes.length };
 }

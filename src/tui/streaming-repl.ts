@@ -10,6 +10,7 @@
 // ============================================================
 
 import { AgentLoop } from "../agent-loop.js";
+import { parseToolResultPayload } from "../utils/tool-activity.js";
 import { StreamUI } from "./streaming-tui.js";
 import { SessionScheduler, type SessionTask } from "../session/session-scheduler.js";
 import { SlashCommandContext } from "../slash-context.js";
@@ -240,38 +241,19 @@ export class StreamingREPL {
       void this.refreshStatusLine();
     });
 
-    this.agent.on("tool_start", (name: string, args: Record<string, unknown>) => {
+    this.agent.on("tool_start", (name: string, args: Record<string, unknown>, callId?: string) => {
       if (this.streamedResponse) {
         this.ui.foldStreamedThinking(this.streamedResponse);
         this.streamedResponse = "";
       }
       const cmd = this.argsToCommand(name, args);
-      this.ui.appendToolStart(name, cmd);
+      this.ui.appendToolStart(name, cmd, callId);
     });
 
-    this.agent.on("tool_result", (name: string, output: string, isError: boolean) => {
-      let dur = 0;
-      let realOutput = output;
-      let tool = name;
-      let cmd = "";
-
-      try {
-        const parsed = JSON.parse(output);
-        if (parsed && typeof parsed === "object") {
-          dur = parsed.duration ?? 0;
-          realOutput = parsed.output ?? output;
-          tool = parsed.tool ?? name;
-          cmd = parsed.command ?? "";
-        }
-      } catch {
-        // plain text output
-      }
-
-      if (isError) {
-        this.ui.appendToolError(tool, cmd, realOutput, dur);
-      } else {
-        this.ui.appendToolSuccess(tool, cmd, realOutput, dur);
-      }
+    this.agent.on("tool_result", (name: string, output: string, isError: boolean, callId?: string, elapsed?: number) => {
+      const { toolName, command, text, durationMs } = parseToolResultPayload(name, output, callId, elapsed);
+      if (isError) this.ui.appendToolError(toolName, command, text, durationMs, callId);
+      else this.ui.appendToolSuccess(toolName, command, text, durationMs, callId);
     });
 
     this.agent.on("verification", (verdict: string, details: string) => {

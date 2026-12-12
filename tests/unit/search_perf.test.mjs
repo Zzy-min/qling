@@ -104,8 +104,8 @@ test("search_perf: git grep fallback works when ripgrep is missing", async () =>
       } else if (file === "git") {
         if (args[0] === "ls-files") {
           cb(null, "target.txt\n", "");
-        } else if (args[0] === "grep") {
-          cb(null, "target.txt:1:hello git grep\n", "");
+        } else if (args.includes("grep") && args.includes("--heading")) {
+          cb(null, "target.txt\n1:hello git grep\n", "");
         } else {
           const opt = typeof options === "function" ? {} : options;
           realExecFile(file, args, opt, cb);

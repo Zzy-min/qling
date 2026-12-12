@@ -44,7 +44,7 @@ async function fixture(t, responses, options = {}) {
     counters:{sessionTokens:0,sessionPromptTokens:0,sessionCompletionTokens:0,tokenUsageSource:'unknown'},
     compactionCount:0, toolCallTotal:0, toolFailureTotal:0,retryCountTotal:0,loggingFormat:'json',
     compactor:new ContextCompactor(8000,'gpt-4o'),
-    pipeline:{execute:async tc => {
+    pipeline: { isPlanMode: () => false, execute: async tc => {
       if (tc.name === 'bash') return {...await runWithRuntimeRoots({workspaceDir:workspace,fileStateDir:workspace,fileCacheDir:workspace},()=>runBash({command:tc.arguments.command,cwd:workspace})), tool_call_id:tc.id};
       if (tc.name === 'write') {await fs.writeFile(path.join(workspace,tc.arguments.path),tc.arguments.content); return {tool_call_id:tc.id,output:'written',is_error:false};}
       return {tool_call_id:tc.id,output:'ok',is_error:false};

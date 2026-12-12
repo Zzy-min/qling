@@ -1,4 +1,5 @@
 import * as fs from "node:fs/promises";
+import { mkdirSync, openSync, writeFileSync, fsyncSync, closeSync, renameSync, rmSync } from "node:fs";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 
@@ -12,14 +13,17 @@ export interface JsonReadResult<T> {
   primaryError?: Error;
 }
 
-const fileQueues = new Map<string, Promise<void>>();
+const fileQueues = new Map<string, Promise<unknown>>();
 
 export async function atomicWriteJson(
   filePath: string,
   value: unknown,
   options: AtomicJsonWriteOptions = {}
 ): Promise<void> {
-  const serialized = JSON.stringify(value, null, 2);
+  return atomicWriteText(filePath, JSON.stringify(value, null, 2), options);
+}
+
+export function atomicWriteText(filePath: string, serialized: string, options: AtomicJsonWriteOptions = {}) {
   return enqueueFileOperation(filePath, () => atomicWriteSerialized(filePath, serialized, options));
 }
 
@@ -41,14 +45,37 @@ export async function readJsonWithBackup<T>(filePath: string): Promise<JsonReadR
   }
 }
 
-export function enqueueFileOperation(filePath: string, operation: () => Promise<void>): Promise<void> {
+export function enqueueFileOperation<T>(filePath: string, operation: () => T | Promise<T>): Promise<T> {
   const key = path.resolve(filePath);
   const previous = fileQueues.get(key) ?? Promise.resolve();
-  const current = previous.catch(() => undefined).then(operation);
+  const current = previous.then(() => operation(), () => operation());
   fileQueues.set(key, current);
   return current.finally(() => {
     if (fileQueues.get(key) === current) fileQueues.delete(key);
   });
+}
+
+function temporaryPath(filePath: string): string {
+  return path.join(path.dirname(filePath), `.${process.pid}.${crypto.randomUUID()}.tmp`);
+}
+
+// Synchronous state stores hold their own lock or run the whole transaction in one turn.
+export function atomicWriteTextSync(filePath: string, content: string): void {
+  mkdirSync(path.dirname(filePath), { recursive: true });
+  const temp = temporaryPath(filePath);
+  const fd = openSync(temp, "wx", 0o600);
+  try {
+    try {
+      writeFileSync(fd, content, "utf8");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    renameSync(temp, filePath);
+  } catch (error) {
+    try { rmSync(temp, { force: true }); } catch { /* preserve original write error */ }
+    throw error;
+  }
 }
 
 async function atomicWriteSerialized(
@@ -57,12 +84,9 @@ async function atomicWriteSerialized(
   options: AtomicJsonWriteOptions
 ): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
-  const tempPath = path.join(
-    path.dirname(filePath),
-    `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`
-  );
+  const tempPath = temporaryPath(filePath);
+  const handle = await fs.open(tempPath, "wx", 0o600);
   try {
-    const handle = await fs.open(tempPath, "wx", 0o600);
     try {
       await handle.writeFile(serialized, "utf8");
       await handle.sync();

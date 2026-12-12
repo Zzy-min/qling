@@ -53,13 +53,6 @@ export {
   type RuntimeRoots,
   type WriteSandboxMode,
 } from "./runtime-paths.js";
-export {
-  runEvalSuite,
-  formatEvalReport,
-  type RunEvalOptions,
-} from "./eval/runner.js";
-export { buildEvalSmokeTasks } from "./eval/tasks.js";
-export { buildEvalRepoTasks, materializeBrokenFixture } from "./eval/repo-tasks.js";
 export { ALL_TOOLS, buildToolRegistry, createToolDispatcher, dispatch } from "./tools/index.js";
 export {
   getPackageVersion,

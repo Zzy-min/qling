@@ -105,9 +105,10 @@ test("mission manager recovers the previous complete snapshot from backup", asyn
   await withTempDir(async (stateDir) => {
     const manager = new MissionManager(stateDir);
     await manager.init();
-    const mission = await manager.createMission("Recover", "keep state", "session-test");
-    await manager.updateStatus(mission.id, "running");
-    await fs.writeFile(path.join(stateDir, "missions", `${mission.id}.json`), "{broken", "utf8");
+    const mission = missionSnapshot({ id: "legacy", status: "queued", name: "Recover" });
+    const file = path.join(stateDir, "missions", "legacy.json");
+    await fs.writeFile(file + ".bak", JSON.stringify(mission));
+    await fs.writeFile(file, "{broken", "utf8");
 
     const restored = new MissionManager(stateDir);
     await restored.init();

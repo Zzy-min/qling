@@ -33,14 +33,6 @@ export function canEditPrompt(snap: FocusSnapshot): boolean {
   return snap.focus === "prompt" && snap.overlay === "none";
 }
 
-export function shouldRouteNavToOverlay(snap: FocusSnapshot): boolean {
-  return (
-    snap.overlay === "sessions" ||
-    snap.overlay === "turns" ||
-    snap.overlay === "options"
-  );
-}
-
 /**
  * Tab 在空输入上的结构语义（对标 Grok Tab structural FocusScrollback）
  * - prompt + 空输入 → 进入 scrollback（轮次浏览）

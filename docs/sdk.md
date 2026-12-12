@@ -93,10 +93,14 @@ type RunOutcome =
 | `listMcpPresets` / `addMcpPresetToStore` | MCP 预设与本机 store |
 | `isPathAllowedForWrite` / `checkSensitiveWriteTarget` | 写沙箱和敏感目标检查 |
 | `ALL_TOOLS` / `buildToolRegistry` / `createToolDispatcher` | 工具定义与 Agent 绑定 dispatcher |
-| `runEvalSuite` / `buildEvalRepoTasks` | 本地评测与仓库 fixture |
 | `getPackageVersion` / `formatCliVersion` | 版本读取与展示 |
 
 `dispatch` 为兼容导出；并发或多 Agent 宿主应优先使用绑定到各自上下文的 `createToolDispatcher`，避免共享可变 registry。
+
+**拆包迁移**：根 SDK 不再导出评测函数。使用模块版时从 `@qlingzzy/qling-eval` 导入
+`runEvalSuite`、`formatEvalReport`、`buildEvalSmokeTasks`、`buildEvalRepoTasks`、
+`materializeBrokenFixture` 和 `RunEvalOptions`。源码仓库可直接导入 `dist/eval/index.js`。
+模块版原 `@qlingzzy/qling/channels` 的飞书接口改从 `@qlingzzy/qling-channels/runtime/sdk/channels.js` 导入。
 
 ## Provider 错误
 

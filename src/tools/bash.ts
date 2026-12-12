@@ -7,7 +7,7 @@
 
 import { spawn, execFileSync } from "child_process";
 import { stat } from "fs/promises";
-import { ToolDefinition, ToolResult } from "../types.js";
+import { ToolResult } from "../types.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 import { getRuntimeExecutionIdentity, getRuntimeRootsFromEnv, resolveToolPath } from "../runtime-paths.js";
 import { KillSwitchController } from "../guard/kill-switch.js";
@@ -80,115 +80,7 @@ export function resolveBashLaunch(input: {
     : { shell: "/bin/sh", shellArgs: ["-c", input.command] };
 }
 
-export const bashTool: ToolDefinition = {
-  name: "bash",
-  description:
-    "Execute shell commands (git, npm, file ops). Do not run opencli unless the user explicitly asked for it. Web search uses deepseek_search, not the shell.",
-  longDescription: `执行 shell 命令的万能工具。**Linux**: 通过 /bin/sh 执行。**Windows**: 通过 cmd.exe 执行（而非 PowerShell）。
-**重要 - Windows 用户**：Windows 上请使用标准的 cmd.exe 命令（dir, type, copy, del 等），不要使用 PowerShell 独有语法（Invoke-WebRequest 等）。cmd.exe 不支持 PowerShell cmdlet。
-**Linux 用户**：通过 /bin/sh 执行标准 POSIX 命令。
-
-**使用场景**:
-- git 操作（git add, git commit, git push）
-- npm/node 命令（npm install, node scripts）
-- 文件操作（ls, cp, mv, mkdir）
-- 进程管理（ps, kill, pgrep）
-- 网络工具（curl, wget, ping）。网页搜索用 deepseek_search，不要用 curl 或 opencli 代替
-- 编译构建（make, gcc, cargo）
-
-**注意事项**:
-- rm -rf 等危险操作会被 Hook 拦截并要求确认
-- Windows 下需要通过 cmd.exe /c 执行
-- 长时间运行的命令建议设置 timeout
-- 仅当用户明确要求时才执行 opencli；其 delete/publish 须再次确认`,
-  parameters: {
-    type: "object",
-    properties: {
-      command: {
-        type: "string",
-        description: "Shell command to execute",
-      },
-      cwd: {
-        type: "string",
-        description: "Working directory (optional, defaults to current)",
-      },
-      timeout: {
-        type: "number",
-        description:
-          "Timeout in seconds. Foreground default 60 max 300. Background: max lifetime seconds (default 1800; 0 = no auto-kill).",
-      },
-      background: {
-        type: "boolean",
-        description:
-          "If true, run in background and return task_id immediately (use bg_wait/bg_kill or /tasks wait|kill).",
-      },
-      env_allowlist: {
-        type: "array",
-        description: "Extra environment keys to inherit from host process",
-      },
-      env_inject: {
-        type: "object",
-        description: "Explicit env key/value overrides (guarded by key format check)",
-      },
-    },
-    required: ["command"],
-  },
-  paramSchema: {
-    command: {
-      type: "string",
-      description: "要执行的完整 shell 命令",
-      minLength: 1,
-      maxLength: 5000,
-    },
-    cwd: {
-      type: "string",
-      description: "工作目录路径（可选）。Linux 格式: /home/user/project，Windows 格式: C:\\Users\\...",
-    },
-    timeout: {
-      type: "number",
-      description:
-        "超时秒数。前台默认 60、最大 300。后台=最长存活秒（默认 1800，0=不自动 kill）。",
-      minimum: 0,
-      maximum: 86400,
-      default: 60,
-    },
-    background: {
-      type: "boolean",
-      description: "true 时后台执行并立即返回 task_id",
-      default: false,
-    },
-    env_allowlist: {
-      type: "array",
-      description: "额外继承的环境变量名数组，例如 [\"HTTP_PROXY\"]",
-      items: { type: "string", description: "环境变量名" },
-    },
-    env_inject: {
-      type: "object",
-      description: "显式注入的环境变量键值对（键必须匹配 ^[A-Z_][A-Z0-9_]*$）",
-    },
-  },
-  examples: [
-    "git status",
-    "npm install express",
-    "curl -X GET https://api.example.com/data",
-    "ls -la /tmp",
-  ],
-  seeAlso: ["read", "write"],
-  scenes: ["coding", "system"],
-  priority: 8,
-  readOnly: false,
-  destructive: false,
-  concurrencySafe: false,
-  dangerousPatterns: [
-    "rm -rf /",
-    "rm -rf /*",
-    ":(){ :|:& };:",  // fork bomb
-    "mkfs",
-    "dd if=/dev/zero",
-    "> /etc/passwd",
-  ],
-  effortHint: "medium",
-};
+export { bashTool } from "./manifest.js";
 
 export async function runBash(
   args: {

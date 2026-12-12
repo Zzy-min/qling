@@ -3,6 +3,8 @@
 // 负责 Mission 的持久化、状态流转与队列管理
 // ============================================================
 
+import { TaskRunner } from "../utils/task-graph.js";
+import { afterInterruption, canceled } from "../utils/task-lifecycle.js";
 import * as fs from "fs/promises";
 import * as path from "path";
 import { existsSync } from "fs";
@@ -14,18 +16,18 @@ import {
   MissionLifecyclePhase,
   MissionUnknownSideEffect,
   lifecyclePhaseToMissionStatus,
+  missionControls,
+  isTerminalMissionStatus,
   missionStatusToLifecyclePhase,
 } from "./types.js";
 import type { ExecutionStrategyTier, TaskCompletionStatus } from "../execution/types.js";
 import { notifyMissionLog, notifyMissionProgress } from "./progress-notify.js";
 import {
   atomicWriteJson,
-  enqueueFileOperation,
   readJsonWithBackup,
 } from "../persistence/atomic-json.js";
+import { checkpoint, withJournal, type DurableRunRecord } from "../persistence/task-journal.js";
 
-const TERMINAL_STATUSES = new Set<MissionStatus>(["succeeded", "exhausted", "failed", "canceled"]);
-const PAUSABLE_STATUSES = new Set<MissionStatus>(["queued", "running", "blocked"]);
 const PRIORITY_WEIGHT: Record<MissionPriority, number> = {
   critical: 4,
   high: 3,
@@ -54,6 +56,8 @@ export function isMissionOwnerAlive(
 
 export class MissionManager {
   private stateDir: string;
+  private readonly versions = new WeakMap<Mission, number>();
+  private get database() { return path.join(this.stateDir, "..", "tasks.sqlite"); }
   private missions: Map<string, Mission> = new Map();
   private readonly processProbe: MissionProcessProbe;
 
@@ -120,8 +124,7 @@ export class MissionManager {
     };
 
     this.missions.set(mission.id, mission);
-    await this.saveMission(mission);
-    await this.appendEvent({
+    await this.saveMission(mission, {
       missionId: mission.id,
       type: "state_changed",
       timestamp: Date.now(),
@@ -144,6 +147,13 @@ export class MissionManager {
   ): Promise<Mission> {
     const mission = this.getMissionOrThrow(id);
     const previousStatus = mission.status;
+    if (canceled(previousStatus)) {
+      if (status === previousStatus) return mission;
+      throw this.createMissionError("MISSION_INVALID_TRANSITION", "Cannot reopen a canceled mission", 409);
+    }
+    if ((status === "running" || status === "queued") && mission.pendingSideEffectVerifications?.length) {
+      throw this.createMissionError("MISSION_SIDE_EFFECT_UNVERIFIED", "Verify pending side effects before dispatch", 409);
+    }
     const previousPhase = mission.lifecyclePhase ?? missionStatusToLifecyclePhase(previousStatus, mission.completionStatus);
 
     mission.status = status;
@@ -160,11 +170,10 @@ export class MissionManager {
     else if (status !== "failed") delete mission.error;
     mission.updatedAt = Date.now();
 
-    if (TERMINAL_STATUSES.has(status)) mission.metrics.endTime = Date.now();
+    if (isTerminalMissionStatus(status)) mission.metrics.endTime = Date.now();
     else delete mission.metrics.endTime;
 
-    await this.saveMission(mission);
-    await this.appendEvent({
+    await this.saveMission(mission, {
       missionId: mission.id,
       type: "state_changed",
       timestamp: Date.now(),
@@ -228,30 +237,13 @@ export class MissionManager {
    * no unresolved unknown side effects, capped by available concurrency slots.
    */
   getRunnableMissions(options: { maxConcurrent?: number } = {}): Mission[] {
-    const rawMax = options.maxConcurrent;
-    const maxConcurrent =
-      typeof rawMax === "number" && Number.isFinite(rawMax) ? Math.max(1, Math.floor(rawMax)) : 4;
-    const runningCount = [...this.missions.values()].filter((m) => m.status === "running").length;
-    const availableSlots = Math.max(0, maxConcurrent - runningCount);
-    if (availableSlots === 0) return [];
-
-    const candidates = [...this.missions.values()].filter((mission) => {
-      if (mission.status !== "queued") return false;
-      if ((mission.pendingSideEffectVerifications?.length ?? 0) > 0) return false;
-      if (mission.dependsOn && mission.dependsOn.length > 0) {
-        return mission.dependsOn.every((depId) => this.missions.get(depId)?.status === "succeeded");
-      }
-      return true;
+    return TaskRunner.ready(this.missions, {
+      maxConcurrent: options.maxConcurrent,
+      pending: m => m.status === "queued" && !m.pendingSideEffectVerifications?.length,
+      verified: "succeeded",
+      compare: (a, b) => PRIORITY_WEIGHT[b.priority ?? "normal"] - PRIORITY_WEIGHT[a.priority ?? "normal"]
+        || a.createdAt - b.createdAt,
     });
-
-    candidates.sort((a, b) => {
-      const pa = PRIORITY_WEIGHT[a.priority ?? "normal"];
-      const pb = PRIORITY_WEIGHT[b.priority ?? "normal"];
-      if (pa !== pb) return pb - pa;
-      return a.createdAt - b.createdAt;
-    });
-
-    return candidates.slice(0, availableSlots);
   }
 
   /**
@@ -274,8 +266,7 @@ export class MissionManager {
     }
     mission.pendingSideEffectVerifications = list;
     mission.updatedAt = Date.now();
-    await this.saveMission(mission);
-    await this.appendEvent({
+    await this.saveMission(mission, {
       missionId: id,
       type: "log",
       timestamp: Date.now(),
@@ -308,8 +299,7 @@ export class MissionManager {
       delete mission.pendingSideEffectVerifications;
     }
     mission.updatedAt = Date.now();
-    await this.saveMission(mission);
-    await this.appendEvent({
+    await this.saveMission(mission, {
       missionId: id,
       type: "control",
       timestamp: Date.now(),
@@ -366,35 +356,23 @@ export class MissionManager {
     );
     for (const mission of orphaned) {
       if (this.missions.get(mission.id)?.status !== "running") continue;
-      if ((mission.pendingSideEffectVerifications?.length ?? 0) > 0) {
-        await this.updateStatus(mission.id, "blocked", undefined, {
-          reason: "pending_side_effect_verification",
-          lifecyclePhase: "waiting_approval",
-        });
-      } else {
-        await this.updateStatus(mission.id, "paused", undefined, { reason: "interrupted_on_restart" });
-      }
+      const status = afterInterruption(Boolean(mission.pendingSideEffectVerifications?.length), "paused");
+      await this.updateStatus(mission.id, status, undefined,
+        status === "blocked" ? { reason: "pending_side_effect_verification", lifecyclePhase: "waiting_approval" }
+          : { reason: "interrupted_on_restart" });
     }
   }
 
   async getMissionLogs(id: string): Promise<MissionEvent[]> {
     this.getMissionOrThrow(id);
-    const filePath = this.getEventPath(id);
-    if (!existsSync(filePath)) return [];
-
-    const raw = await fs.readFile(filePath, "utf-8");
-    return raw
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)
-      .map((line) => JSON.parse(line) as MissionEvent);
+    return withJournal(this.database, journal => journal.events("mission:" + id)
+      .flatMap(event => event.payload.events as MissionEvent[]));
   }
 
   async appendLog(id: string, message: string, meta: Record<string, unknown> = {}): Promise<void> {
     const mission = this.getMissionOrThrow(id);
     mission.updatedAt = Date.now();
-    await this.saveMission(mission);
-    await this.appendEvent({
+    await this.saveMission(mission, {
       missionId: id,
       type: "log",
       timestamp: Date.now(),
@@ -407,43 +385,13 @@ export class MissionManager {
     void notifyMissionLog(mission, message).catch(() => undefined);
   }
 
-  async pauseMission(id: string, reason?: string): Promise<Mission> {
-    return this.applyControlTransition(id, "pause", "paused", PAUSABLE_STATUSES, reason);
-  }
-
-  async resumeMission(id: string, reason?: string): Promise<Mission> {
-    const mission = this.getMissionOrThrow(id);
-    if ((mission.pendingSideEffectVerifications?.length ?? 0) > 0) {
-      throw this.createMissionError(
-        "MISSION_SIDE_EFFECT_UNVERIFIED",
-        `mission ${id} has ${mission.pendingSideEffectVerifications!.length} unverified side effect(s); call acknowledgeSideEffectVerification before resume`,
-        409
-      );
-    }
-    return this.applyControlTransition(id, "resume", "queued", new Set(["paused", "blocked"]), reason);
-  }
-
-  async cancelMission(id: string, reason?: string): Promise<Mission> {
-    const mission = this.getMissionOrThrow(id);
-    if (TERMINAL_STATUSES.has(mission.status)) {
-      throw this.createMissionError(
-        "MISSION_INVALID_TRANSITION",
-        `mission ${id} is already terminal (${mission.status})`,
-        409
-      );
-    }
-    return this.applyControlTransition(
-      id,
-      "cancel",
-      "canceled",
-      new Set(["queued", "running", "blocked", "paused"]),
-      reason
-    );
-  }
+  pauseMission(id: string, reason?: string) { return this.applyControlTransition(id, "pause", reason); }
+  resumeMission(id: string, reason?: string) { return this.applyControlTransition(id, "resume", reason); }
+  cancelMission(id: string, reason?: string) { return this.applyControlTransition(id, "cancel", reason); }
 
   async retryMission(id: string): Promise<Mission> {
     const mission = this.getMissionOrThrow(id);
-    if (!TERMINAL_STATUSES.has(mission.status)) {
+    if (!isTerminalMissionStatus(mission.status)) {
       throw this.createMissionError(
         "MISSION_INVALID_TRANSITION",
         `mission ${id} must be terminal before retry`,
@@ -451,7 +399,7 @@ export class MissionManager {
       );
     }
 
-    await this.appendEvent({
+    await this.saveMission(mission, {
       missionId: id,
       type: "control",
       timestamp: Date.now(),
@@ -470,77 +418,75 @@ export class MissionManager {
     });
   }
 
-  private async saveMission(mission: Mission): Promise<void> {
-    const filePath = this.getMissionPath(mission.id);
-    const snapshot = JSON.parse(JSON.stringify(mission)) as Mission;
-    await atomicWriteJson(filePath, snapshot, { backup: true });
+  private restore(row: DurableRunRecord) {
+    const mission = checkpoint<Mission>(row);
+    if (row.runId !== "mission:" + mission.id || !/^[\w.-]+$/.test(mission.id)) throw Error("Invalid mission identity");
+    this.versions.set(mission, row.lastSeq);
+    this.missions.set(mission.id, mission);
+  }
+
+  private async saveMission(mission: Mission, event?: MissionEvent): Promise<void> {
+    const key = "mission:" + mission.id;
+    const events = event ? [event] : [];
+    if (event?.type === "state_changed" && event.data.action) {
+      const { action, reason, from } = event.data;
+      events.unshift({ ...event, type: "control", data: { action, reason, from } });
+    }
+    withJournal(this.database, journal => {
+      try {
+        this.versions.set(mission, journal.saveSnapshot(key, mission, this.versions.get(mission) ?? 0, events));
+      } catch (error) {
+        const stored = journal.getRun(key);
+        if (stored) this.restore(stored);
+        else this.missions.delete(mission.id);
+        throw error;
+      }
+    });
+    await atomicWriteJson(path.join(this.stateDir, mission.id + ".json"), mission, { backup: true });
   }
 
   private async loadMissions(): Promise<void> {
     const files = await fs.readdir(this.stateDir);
+    if (existsSync(this.database)) {
+      withJournal(this.database, journal => journal.listRuns({ sessionId: "mission" }).forEach(row => this.restore(row)));
+    }
     for (const file of files) {
-      if (file.endsWith(".json")) {
-        try {
-          const filePath = path.join(this.stateDir, file);
-          const read = await readJsonWithBackup<Mission>(filePath);
-          if (!read) throw new Error("primary and backup snapshots are unreadable");
-          if (read.source === "backup") {
-            console.warn(`[MissionManager] recovered ${file} from local backup`);
-          }
-          const mission = read.value;
-          this.missions.set(mission.id, mission);
-        } catch (err) {
-          console.error(`[MissionManager] Failed to load mission ${file}: ${(err as Error).message}`);
-        }
+      if (!/^[\w.-]+\.json$/.test(file) || this.missions.has(file.slice(0, -5))) continue;
+      const read = await readJsonWithBackup<Mission>(path.join(this.stateDir, file));
+      if (!read || file !== read.value.id + ".json") {
+        console.error(`[MissionManager] invalid legacy snapshot: ${file}`);
+        continue;
       }
+      const mission = read.value;
+      const log = path.join(this.stateDir, mission.id + ".events.jsonl");
+      const lines = existsSync(log) ? await fs.readFile(log, "utf8") : "";
+      const events = lines.split(/\r?\n/).filter(line => line.trim()).map(line => JSON.parse(line) as MissionEvent);
+      if (events.some(e => e.missionId !== mission.id)) throw Error("Mismatched mission event");
+      if (events.some(e => e.type === "control" && e.data.action === "cancel")) {
+        mission.status = "canceled";
+        mission.lifecyclePhase = "canceled";
+      }
+      withJournal(this.database, journal => {
+        const key = "mission:" + mission.id;
+        if (!journal.getRun(key)) journal.saveSnapshot(key, mission, 0, events);
+        this.restore(journal.getRun(key)!);
+      });
     }
   }
 
-  private getMissionPath(id: string): string {
-    return path.join(this.stateDir, `${id}.json`);
-  }
-
-  private getEventPath(id: string): string {
-    return path.join(this.stateDir, `${id}.events.jsonl`);
-  }
-
-  private async appendEvent(event: MissionEvent): Promise<void> {
-    const filePath = this.getEventPath(event.missionId);
-    const line = JSON.stringify(event) + "\n";
-    await enqueueFileOperation(filePath, () => fs.appendFile(filePath, line, "utf-8"));
-  }
-
-  private async applyControlTransition(
-    id: string,
-    action: "pause" | "resume" | "cancel",
-    nextStatus: MissionStatus,
-    allowedFrom: Set<MissionStatus>,
-    reason?: string
-  ): Promise<Mission> {
+  private async applyControlTransition(id: string, action: keyof typeof missionControls, reason?: string): Promise<Mission> {
     const mission = this.getMissionOrThrow(id);
-    if (!allowedFrom.has(mission.status)) {
-      throw this.createMissionError(
-        "MISSION_INVALID_TRANSITION",
-        `mission ${id} cannot ${action} from ${mission.status}; allowed from ${Array.from(allowedFrom).join(", ")}`,
-        409
-      );
+    const { from, to } = missionControls[action];
+    if (action === "resume" && mission.pendingSideEffectVerifications?.length) {
+      throw this.createMissionError("MISSION_SIDE_EFFECT_UNVERIFIED",
+        `mission ${id} has ${mission.pendingSideEffectVerifications.length} unverified side effect(s); call acknowledgeSideEffectVerification before resume`, 409);
     }
-
-    await this.appendEvent({
-      missionId: id,
-      type: "control",
-      timestamp: Date.now(),
-      data: {
-        action,
-        from: mission.status,
-        reason: reason ?? null,
-      },
-    });
-
-    return this.updateStatus(id, nextStatus, undefined, {
-      action,
-      reason: reason ?? null,
-    });
+    if (!from.some(status => mission.status === status)) {
+      throw this.createMissionError("MISSION_INVALID_TRANSITION",
+        `mission ${id} cannot ${action} from ${mission.status}; allowed from ${from.join(", ")}`, 409);
+    }
+    const meta = { action, reason: reason ?? null };
+    return this.updateStatus(id, to, undefined, meta);
   }
 
   private createMissionError(code: string, message: string, statusCode: number): Error & { code: string; statusCode: number } {

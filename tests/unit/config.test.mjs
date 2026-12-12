@@ -219,6 +219,19 @@ test("config: explicit missing config path throws", async () => {
   );
 });
 
+test("runtime and compaction aliases round-trip without replacing explicit canonical settings", async () => {
+  await withEnv({
+    QLING_CODE_RUNTIME: "native", QLING_RUNTIME_CODE_RUNTIME: undefined,
+    QLING_COMPACTION_MIN_SUMMARY_CHARS: "913", QLING_CONTEXT_COMPACTION_MIN_SUMMARY_CHARS: undefined,
+    QLING_COMPACTION_MAX_ATTEMPTS: "2", QLING_CONTEXT_COMPACTION_MAX_ATTEMPTS: "5",
+  }, async () => {
+    const { config } = await loadQlingConfig({});
+    assert.equal(config.runtime.code_runtime, "native");
+    assert.equal(config.context.compaction_min_summary_chars, 913);
+    assert.equal(config.context.compaction_max_attempts, 5);
+  });
+});
+
 test("applyConfigToProcessEnv maps memory/mcp/metrics/channels and guard fields", async () => {
   const loaded = await loadQlingConfig({});
   loaded.config.guard.rate_limit.enabled = true;

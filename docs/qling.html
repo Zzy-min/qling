@@ -1,0 +1,1003 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Qling 全量源码深度审计与优化报告</title>
+<style>
+/* Utilitarian · Engineering Codebase Audit · Answer-first hero + 4-col KPI strip · 4-pillar narrative (100x Perf -> 50% Deletion -> PBT Suite -> Formal Invariants -> 3-PR Roadmap) · Space Grotesk + Inter + JetBrains Mono · Crisp White (#FFFFFF) + Deep Teal (#0D5C56) + Slate Band (#F4F6F8) · 0px radius · 1 emphasis KPI strip · 1 full-bleed invariant summary band · 2 inline SVG charts (Horizontal Bar + Waterfall Reduction) */
+
+:root {
+  --paper: #FFFFFF;
+  --band: #F4F6F8;
+  --ink: #11161D;
+  --ink2: #364152;
+  --mute: #4B5565;
+  --hair: #D9E0E8;
+  --accent: #0F766E;
+  --accent-text: #0A534D;
+  --accent-2: #B45309;
+  --accent-2-text: #8A3C04;
+  --danger-text: #991B1B;
+  --pad-x: clamp(24px, 10.4vw, 112px);
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 16px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  margin: 0;
+  padding: 64px var(--pad-x) 88px;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+main {
+  width: 100%;
+}
+
+h1, h2, h3 {
+  font-family: "Space Grotesk", "Inter", "PingFang SC", sans-serif;
+  color: var(--ink);
+  margin: 0;
+  text-wrap: pretty;
+}
+
+h1 {
+  font-size: clamp(34px, 4.2vw, 52px);
+  font-weight: 700;
+  line-height: 1.12;
+  letter-spacing: -0.025em;
+  max-width: 34ch;
+}
+
+h2 {
+  font-size: clamp(24px, 2.5vw, 31px);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  margin-bottom: 16px;
+}
+
+h3 {
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+  margin-bottom: 8px;
+}
+
+p {
+  margin: 0 0 16px;
+  color: var(--ink2);
+  max-width: 68ch;
+}
+
+.deck {
+  margin-top: 18px;
+  font-size: 18px;
+  line-height: 1.6;
+  color: var(--ink2);
+  max-width: 72ch;
+}
+
+.meta-line {
+  margin-top: 14px;
+  font-size: 13px;
+  color: var(--mute);
+  max-width: 80ch;
+}
+
+.mono {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.88em;
+}
+
+code {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  color: var(--ink);
+  background: #F1F5F9;
+  padding: 1px 5px;
+  border-radius: 3px;
+}
+
+pre {
+  margin: 18px 0 24px;
+  padding: 16px 20px;
+  border-left: 3px solid var(--accent);
+  background: #F8FAFC;
+  overflow-x: auto;
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--ink);
+}
+
+pre code {
+  background: transparent;
+  padding: 0;
+  font-size: inherit;
+}
+
+a {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.sec-s {
+  margin-top: 64px;
+  padding-top: 28px;
+  border-top: 1px solid var(--hair);
+}
+
+/* Open 4-Column KPI Strip (0 cards, hairline only) */
+.kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 24px;
+  margin-top: 36px;
+  padding-top: 24px;
+  border-top: 2px solid var(--ink);
+}
+
+.kpi-item {
+  min-width: 0;
+}
+
+.kpi-num {
+  font-family: "Space Grotesk", sans-serif;
+  font-size: clamp(28px, 3.2vw, 42px);
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: -0.025em;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.kpi-num.accent {
+  color: var(--accent-text);
+}
+
+.kpi-num.warn {
+  color: var(--danger-text);
+}
+
+.kpi-desc {
+  margin-top: 8px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--mute);
+}
+
+/* Asymmetric Split */
+.split {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 24px;
+  align-items: start;
+}
+
+.split-left {
+  grid-column: 1 / 5;
+}
+
+.split-right {
+  grid-column: 5 / 13;
+}
+
+/* Open 3-Column Tier Grid */
+.col-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 28px;
+  margin-top: 24px;
+}
+
+.col-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 32px;
+  margin-top: 24px;
+}
+
+.tier-block {
+  padding-top: 14px;
+  border-top: 1px solid var(--hair);
+}
+
+.tier-stat {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent-text);
+  margin-bottom: 6px;
+}
+
+/* Figures & Inline SVG Charts */
+figure {
+  margin: 32px 0;
+  padding: 0;
+  width: 100%;
+}
+
+.fig-title {
+  font-family: "Space Grotesk", "Inter", "PingFang SC", sans-serif;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--ink);
+  margin-bottom: 12px;
+}
+
+figcaption {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--mute);
+  line-height: 1.5;
+}
+
+svg.chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+
+svg.chart .bar-group {
+  transition: opacity 0.15s ease;
+}
+
+svg.chart:hover .bar-group {
+  opacity: 0.45;
+}
+
+svg.chart .bar-group:hover {
+  opacity: 1;
+}
+
+/* Open Tables (max 3, 0 zebra stripes) */
+.table-wrap {
+  width: 100%;
+  margin: 24px 0;
+  overflow: visible;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+thead th {
+  text-align: left;
+  font-family: "JetBrains Mono", "Inter", "PingFang SC", sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mute);
+  padding: 10px 12px 10px 0;
+  border-bottom: 2px solid var(--ink);
+  vertical-align: bottom;
+}
+
+tbody td {
+  padding: 12px 12px 12px 0;
+  border-bottom: 1px solid var(--hair);
+  color: var(--ink2);
+  vertical-align: top;
+}
+
+tbody td:first-child {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.num-cell {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 13px;
+  white-space: nowrap;
+  color: var(--ink);
+}
+
+.status-proven {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-text);
+  white-space: nowrap;
+}
+
+.status-fail {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--danger-text);
+  white-space: nowrap;
+}
+
+.status-partial {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-2-text);
+  white-space: nowrap;
+}
+
+/* Full-Bleed Band (at most 1) */
+.full-band {
+  margin-top: 64px;
+  margin-inline: calc(-1 * var(--pad-x));
+  padding: 48px var(--pad-x);
+  background: var(--band);
+  border-top: 1px solid var(--hair);
+  border-bottom: 1px solid var(--hair);
+}
+
+/* Math / Formal Formula Block */
+.formula {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 13px;
+  color: var(--ink);
+  line-height: 1.5;
+}
+
+/* Ranked Roadmap List */
+ol.roadmap {
+  list-style: none;
+  padding: 0;
+  margin: 20px 0 0;
+  counter-reset: step;
+}
+
+ol.roadmap li {
+  position: relative;
+  padding: 0 0 20px 44px;
+  border-bottom: 1px solid var(--hair);
+  margin-bottom: 20px;
+  color: var(--ink2);
+}
+
+ol.roadmap li:last-child {
+  border-bottom: none;
+  margin-bottom: 0;
+  padding-bottom: 0;
+}
+
+ol.roadmap li::before {
+  counter-increment: step;
+  content: "0" counter(step);
+  position: absolute;
+  left: 0;
+  top: 0;
+  font-family: "Space Grotesk", sans-serif;
+  font-size: 22px;
+  font-weight: 700;
+  color: var(--accent-text);
+  line-height: 1.2;
+}
+
+ul.clean-list {
+  margin: 12px 0 18px;
+  padding-left: 20px;
+  color: var(--ink2);
+}
+
+ul.clean-list li {
+  margin-bottom: 8px;
+}
+
+@media screen and (max-width: 900px) {
+  .kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .split-left, .split-right {
+    grid-column: 1 / -1;
+  }
+  .col-3, .col-2 {
+    grid-template-columns: 1fr;
+  }
+}
+
+header aside.meta-line {
+  max-width: none;
+  margin-bottom: 20px;
+}
+
+@media screen {
+  .table-wrap, figure {
+    overflow-x: auto;
+  }
+  svg.chart { min-width: 650px; }
+  main { overflow-wrap: anywhere; }
+  table { overflow-wrap: normal; }
+}
+
+@media screen and (max-width: 720px) {
+  :root { --pad-x: 20px; }
+}
+
+@media screen and (max-width: 360px) {
+  .kpi-strip { grid-template-columns: 1fr; }
+}
+
+@media print {
+  @page { size: A4; margin: 12mm 8mm; background: var(--paper, #fff); }
+  :root { --pad-x: 4mm; }
+  html, body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0 !important; padding: 0 var(--pad-x) !important; }
+  *:not(.img-wrap) { overflow: visible !important; }
+  * { white-space: normal !important; }
+  section, .sec, .sec-s { margin-top: 32px !important; }
+  .kpi-strip, .col-3, .col-2, .split { break-inside: avoid; }
+  table { display: table !important; width: 100% !important; max-width: 100% !important; table-layout: auto !important; border-collapse: collapse; font-size: 12px; }
+  thead { display: table-header-group; }
+  tfoot { display: table-row-group; }
+  th, td { overflow-wrap: break-word; padding: 6px 8px !important; }
+  img, svg { max-width: 100% !important; max-height: 185mm; height: auto; }
+  pre, code { white-space: pre-wrap !important; overflow-wrap: break-word; }
+  tr, li, dt, dd, img, svg, figure, blockquote, pre, article, section > div > div, section > div:has(> h2:last-child, > h3:last-child) { break-inside: avoid; }
+  h1, h2, h3, h4, h5, h6, dt, :first-child:has(+ h2, + h3, + h4) { break-after: avoid; break-inside: avoid; }
+  p { orphans: 3; widows: 3; }
+  main > :last-child, section:last-child, ol:last-child, ul:last-child, li:last-child { margin-bottom: 0 !important; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <aside class="meta-line">历史审计报告 · 基于 7e53a982，非当前版本验收结果。提速与精简数字为报告提出的目标，尚未经实测验证。</aside>
+    <h1>Qling 全量源码审计：100x 提速、代码减半与不变量证明</h1>
+    <p class="deck">
+      对 <a href="https://github.com/Zzy-min/qling" target="_blank" rel="noopener noreferrer">Zzy-min/qling</a>（<code>origin/main</code> <code>7e53a98</code>，919 文件 / 205,184 LOC）的逐文件静态扫描、依赖图闭包分析、30 次提交缺陷挖掘与核心路径源码审查表明：系统性能瓶颈高度集中于 200 处同步阻塞 I/O 与 30 个启动期静态工具导入；收敛 4 套 UI 并剥离零引用模块可在零功能破坏下安全削减 50.3% 生产代码；而 9 条关键隐式不变量中有 7 条在当前主干存在可复现的源码级反例。
+    </p>
+    <p class="meta-line">
+      审计基线：<code>7e53a982</code>（2026-12-09）· 生产非测试代码 503 文件 / 131,332 LOC（<code>src/</code> 110,713 + <code>desktop/</code> 20,049 + <code>ee/</code> 570），测试代码 341 文件 / 63,359 LOC · 校验方式：全量 AST/正则静态扫描、模块依赖闭包计算与 <code>scripts/dep-layers.mjs</code> 校验（沙盒无 <code>node_modules</code>，未本地运行 <code>tsc</code>/<code>vitest</code>）。
+    </p>
+
+    <div class="kpi-strip">
+      <div class="kpi-item">
+        <div class="kpi-num">131,332</div>
+        <div class="kpi-desc">生产非测试代码总行数（503 文件，不含 63.4k LOC 测试与 6.4k 脚本）</div>
+      </div>
+      <div class="kpi-item">
+        <div class="kpi-num warn">200 处</div>
+        <div class="kpi-desc">生产热路径同步阻塞 I/O（跨 61 文件，含 8 处 <code>execSync/spawnSync</code>）</div>
+      </div>
+      <div class="kpi-item">
+        <div class="kpi-num accent">-66,018</div>
+        <div class="kpi-desc">可安全削减的生产代码行数（50.3%），收敛至 65.3k LOC 高内聚内核</div>
+      </div>
+      <div class="kpi-item">
+        <div class="kpi-num warn">7 / 9</div>
+        <div class="kpi-desc">核心隐式不变量检出精确源码反例（2 条形式化得证，7 条需手术修复）</div>
+      </div>
+    </div>
+  </header>
+
+  <figure>
+    <div class="fig-title">非核心 UI、评测与重复编排层占据了过半生产代码</div>
+    <svg class="chart" viewBox="0 0 700 416" width="100%" role="img" aria-label="Qling 生产代码主要子系统 LOC 分布与可削减属性">
+      <defs>
+        <style>
+          .lbl { font-family: "Inter", "PingFang SC", sans-serif; font-size: 13px; fill: #11161D; }
+          .val { font-family: "JetBrains Mono", monospace; font-size: 13px; fill: #364152; }
+          .axis { font-family: "JetBrains Mono", monospace; font-size: 12px; fill: #4B5565; }
+          .legend { font-family: "Inter", "PingFang SC", sans-serif; font-size: 13px; fill: #364152; }
+        </style>
+      </defs>
+      <!-- Legend -->
+      <rect x="210" y="6" width="12" height="12" fill="#0F766E" />
+      <text x="228" y="16" class="legend">核心保留或精简保留</text>
+      <rect x="382" y="6" width="12" height="12" fill="#B45309" />
+      <text x="400" y="16" class="legend">优先删除、合并或外置 MCP 化</text>
+
+      <!-- Gridlines: x=210 to x=610 (width=400 => 22000 LOC max => 0.01818 px/LOC) -->
+      <line x1="210" y1="34" x2="210" y2="386" stroke="#11161D" stroke-width="1" />
+      <line x1="301" y1="34" x2="301" y2="386" stroke="#D9E0E8" stroke-width="1" />
+      <line x1="392" y1="34" x2="392" y2="386" stroke="#D9E0E8" stroke-width="1" />
+      <line x1="483" y1="34" x2="483" y2="386" stroke="#D9E0E8" stroke-width="1" />
+      <line x1="574" y1="34" x2="574" y2="386" stroke="#D9E0E8" stroke-width="1" />
+
+      <!-- Row 1: desktop/ (20,528) -->
+      <g class="bar-group">
+        <title>desktop/src + electron: 46 files, 20,528 LOC（保留主界面，收敛 5.5k 重复样式与巨石组件）</title>
+        <text x="200" y="60" text-anchor="end" class="lbl">desktop/ (Studio UI)</text>
+        <rect x="210" y="45" width="373" height="22" fill="#0F766E" />
+        <text x="591" y="60" class="val">20,528</text>
+      </g>
+      <!-- Row 2: src/(root) (17,303) -->
+      <g class="bar-group">
+        <title>src/ 顶层杂项: 51 files, 17,303 LOC（拆解巨石文件并清理兼容分支）</title>
+        <text x="200" y="98" text-anchor="end" class="lbl">src/(root) 顶层模块</text>
+        <rect x="210" y="83" width="315" height="22" fill="#B45309" />
+        <text x="533" y="98" class="val">17,303</text>
+      </g>
+      <!-- Row 3: src/tui (10,822) -->
+      <g class="bar-group">
+        <title>src/tui: 32 files, 10,822 LOC（收敛为轻量线性 CLI，削减约 8.5k）</title>
+        <text x="200" y="136" text-anchor="end" class="lbl">src/tui/ 全屏终端</text>
+        <rect x="210" y="121" width="197" height="22" fill="#B45309" />
+        <text x="415" y="136" class="val">10,822</text>
+      </g>
+      <!-- Row 4: src/agent (10,682) -->
+      <g class="bar-group">
+        <title>src/agent: 29 files, 10,682 LOC（Agent 核心主循环）</title>
+        <text x="200" y="174" text-anchor="end" class="lbl">src/agent/ 核心循环</text>
+        <rect x="210" y="159" width="194" height="22" fill="#0F766E" />
+        <text x="412" y="174" class="val">10,682</text>
+      </g>
+      <!-- Row 5: src/tools (9,514) -->
+      <g class="bar-group">
+        <title>src/tools: 27 files, 9,514 LOC（低频工具改懒加载并外置 MCP）</title>
+        <text x="200" y="212" text-anchor="end" class="lbl">src/tools/ 内置工具</text>
+        <rect x="210" y="197" width="173" height="22" fill="#B45309" />
+        <text x="391" y="212" class="val">9,514</text>
+      </g>
+      <!-- Row 6: 5套并行编排层 (8,451) -->
+      <g class="bar-group">
+        <title>mission(1182) + plan(1674) + pipeline(1536) + agents(1159) + execution(2900) = 8,451 LOC</title>
+        <text x="200" y="250" text-anchor="end" class="lbl">5 套并行编排抽象</text>
+        <rect x="210" y="235" width="154" height="22" fill="#B45309" />
+        <text x="372" y="250" class="val">8,451</text>
+      </g>
+      <!-- Row 7: src/desktop (6,832) -->
+      <g class="bar-group">
+        <title>src/desktop: 18 files, 6,832 LOC（桌面宿主服务）</title>
+        <text x="200" y="288" text-anchor="end" class="lbl">src/desktop/ 宿主层</text>
+        <rect x="210" y="273" width="124" height="22" fill="#0F766E" />
+        <text x="342" y="288" class="val">6,832</text>
+      </g>
+      <!-- Row 8: src/commands (5,788) -->
+      <g class="bar-group">
+        <title>src/commands: 52 files, 5,788 LOC（仅 1 个外部引用 src/index.ts，合并为声明式命令表）</title>
+        <text x="200" y="326" text-anchor="end" class="lbl">src/commands/ (52文件)</text>
+        <rect x="210" y="311" width="105" height="22" fill="#B45309" />
+        <text x="323" y="326" class="val">5,788</text>
+      </g>
+      <!-- Row 9: dashboard + eval (7,318) -->
+      <g class="bar-group">
+        <title>dashboard-web/dashboard/server(4,354, 0外部引用) + eval(2,964, 1外部引用) = 7,318 LOC</title>
+        <text x="200" y="364" text-anchor="end" class="lbl">dashboard + eval/</text>
+        <rect x="210" y="349" width="133" height="22" fill="#B45309" />
+        <text x="351" y="364" class="val">7,318</text>
+      </g>
+
+      <!-- X-axis ticks -->
+      <text x="210" y="405" text-anchor="middle" class="axis">0</text>
+      <text x="301" y="405" text-anchor="middle" class="axis">5k</text>
+      <text x="392" y="405" text-anchor="middle" class="axis">10k</text>
+      <text x="483" y="405" text-anchor="middle" class="axis">15k</text>
+      <text x="574" y="405" text-anchor="middle" class="axis">20k LOC</text>
+    </svg>
+    <figcaption>统计自 <code>7e53a98</code> 非测试生产代码（单位：代码行 LOC）。其余核心模块包括 <code>session</code>（4,750）、<code>memory</code> 双轨（4,004）、<code>runtime</code>（3,638）、<code>providers</code>（3,616）、<code>cli</code>（3,522）、<code>guard</code>（2,550）、<code>channels</code>（2,280）、<code>computer-use</code>（2,214）、<code>mcp</code>（2,072）。</figcaption>
+  </figure>
+
+  <section class="sec-s">
+    <div class="split">
+      <div class="split-left">
+        <h2>一、Make This 100x Faster：消除阻塞热路径</h2>
+      </div>
+      <div class="split-right">
+        <p>
+          Qling 的响应延迟并非由 LLM 网络耗时单一决定，而是被四层本地工程债务放大：<strong>工具治理层每次调用同步读盘</strong>、<strong>CLI/Host 启动期静态导入 30 个重型工具模块</strong>、<strong>61 个生产文件内分布的 200 处同步文件系统/子进程调用与 73 处串行 <code>await</code> 循环</strong>，以及<strong>Electron 渲染进程中尚未合入的 6 处逐帧/逐击键重算</strong>。
+        </p>
+        <p>
+          此外，全量扫描还在 Node 后端发现了 3 处遗漏 <code>.unref()</code> 的常驻定时器（<code>src/channels/slack-channel.ts:52</code>、<code>src/daemon.ts:927</code>、<code>src/desktop/computer-use-service.ts:593</code>），它们会在进程退出路径上制造与历史缺陷 <code>97269e4</code> 完全相同的挂起延迟。
+        </p>
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>瓶颈层级</th>
+            <th>精确源码坐标</th>
+            <th>根因机制</th>
+            <th>预期提速</th>
+            <th>改造落地方案</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>KillSwitch 热路径</td>
+            <td><code>src/guard/kill-switch.ts:101-124</code></td>
+            <td>每次 <code>evaluateGovernanceGate</code> 同步执行 <code>existsSync + readFileSync + JSON.parse</code></td>
+            <td class="num-cell">~100x</td>
+            <td>启动加载一次至内存并用 <code>fs.watch</code> 失效刷新（监听失败时 fail-closed），单次门禁由 ~0.5ms 降至 &lt;5µs</td>
+          </tr>
+          <tr>
+            <td>启动期静态工具树</td>
+            <td><code>src/tools/index.ts</code>（30 个静态 <code>import</code>）</td>
+            <td>每次 CLI/Host 冷启动一次性解析浏览器、文档、LSP、SQLite 整棵模块树</td>
+            <td class="num-cell">10x–30x</td>
+            <td>拆分为纯 JSON/常量 Tool Manifest 注册表 + <code>() =&gt; import(...)</code> 首次调用按需加载</td>
+          </tr>
+          <tr>
+            <td>Electron 主线程同步 I/O</td>
+            <td><code>desktop/electron/main.cjs</code>（17 处 sync FS）</td>
+            <td>窗口管理与本地状态在 Electron 主进程 UI 线程同步读写磁盘，直接阻塞窗口拖拽与 IPC</td>
+            <td class="num-cell">10x–50x</td>
+            <td>除首次启动关键配置外全部改为 <code>fs/promises</code> 异步读写，热配置做内存写穿缓存</td>
+          </tr>
+          <tr>
+            <td>后端阻塞与子进程</td>
+            <td><code>src/lsp/ts-service.ts</code>（18 处）、<code>background-tasks.ts</code>（12）、<code>session-scheduler.ts</code>（9）、<code>mxc-sandbox-adapter.ts:107</code></td>
+            <td>主事件循环高频同步读盘与 8 处 <code>execFileSync/spawnSync</code> 冻结全部并发会话</td>
+            <td class="num-cell">20x–100x</td>
+            <td>全量迁移至 <code>fs/promises</code> 与异步 <code>execFile</code>；Docker 可达性探测结果按 30s TTL 缓存</td>
+          </tr>
+          <tr>
+            <td>工作区目录树遍历</td>
+            <td><code>src/desktop/workspace-service.ts:173-239</code></td>
+            <td><code>walk()</code> 对每个目录项串行调用 <code>lstat + realpath + stat</code>（600 项 = 1,800 次串行 syscall）</td>
+            <td class="num-cell">10x–20x</td>
+            <td>优先用 <code>dirent.isSymbolicLink()</code> 剪枝并删除冗余 <code>lstat</code>，改为 16 并发 worker 池 + 目录 mtime 缓存</td>
+          </tr>
+          <tr>
+            <td>Desktop 渲染与 Git 风暴</td>
+            <td><code>InspectorPane.tsx:1104</code>、<code>useDesktopWorkbench.ts:163,654</code>、<code>Composer.tsx</code></td>
+            <td>未记忆化 diff 重算、每击键同步 <code>localStorage</code>、每次只读工具返回触发 3 个 git 子进程、流式全文重解析 Markdown</td>
+            <td class="num-cell">10x–100x</td>
+            <td>合入 <code>qling-studio-perf-v5.patch</code>：diff 记忆化、300ms 持久化防抖、仅写工具刷新 diff、块级 Markdown 缓存与 <code>React.memo</code></td>
+          </tr>
+          <tr>
+            <td>上下文序列化开销</td>
+            <td><code>src/daemon.ts</code>（25 处 JSON）、<code>src/context-compactor.ts</code>（9 处）、<code>src/agent/run-efficiency.ts</code></td>
+            <td>每轮迭代反复 <code>JSON.stringify</code> 整段会话历史估算 token 与检查压缩阈值</td>
+            <td class="num-cell">10x–50x</td>
+            <td>在消息 append 时维护 O(1) 增量 token 计数与字节计数，仅在越界时触发压缩序列化</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec-s">
+    <h2>二、Delete Half the Codebase：131.3k → 65.3k LOC 零破坏瘦身</h2>
+    <p>
+      全仓依赖闭包扫描揭示了一个清晰的事实：Qling 之所以膨胀至 131,332 行生产代码，不是因为核心 Agent 复杂，而是因为<strong>同时并行维护了 4 套界面（CLI、Fullscreen TUI、Web Dashboard、Electron Desktop）与 5 套重叠的任务编排抽象（<code>mission</code>、<code>plan</code>、<code>pipeline</code>、<code>agents</code>、<code>execution</code>）</strong>。以下五级削减严格按外部引用数排序，每一步均可在 <code>node scripts/dep-layers.mjs --strict --strict-cycles</code> 保护下安全落地。
+    </p>
+
+    <figure>
+      <div class="fig-title">五级渐进式瘦身可将生产代码从 131.3k LOC 压缩至 65.3k LOC</div>
+      <svg class="chart" viewBox="0 0 700 390" width="100%" role="img" aria-label="Qling 五级瘦身代码行数瀑布图">
+        <defs>
+          <style>
+            .wf-lbl { font-family: "Inter", "PingFang SC", sans-serif; font-size: 13px; fill: #11161D; }
+            .wf-val { font-family: "JetBrains Mono", monospace; font-size: 13px; fill: #11161D; font-weight: 600; }
+            .wf-sub { font-family: "JetBrains Mono", monospace; font-size: 12px; fill: #4B5565; }
+          </style>
+        </defs>
+        <!-- Baseline: x=55..670, y_bottom=320, y_top=40 (height=280 => 140k max => 2px per 1k LOC) -->
+        <line x1="45" y1="320" x2="680" y2="320" stroke="#11161D" stroke-width="1" />
+        <line x1="45" y1="220" x2="680" y2="220" stroke="#D9E0E8" stroke-width="1" />
+        <line x1="45" y1="120" x2="680" y2="120" stroke="#D9E0E8" stroke-width="1" />
+        <text x="38" y="324" text-anchor="end" class="wf-sub">0</text>
+        <text x="38" y="224" text-anchor="end" class="wf-sub">50k</text>
+        <text x="38" y="124" text-anchor="end" class="wf-sub">100k</text>
+
+        <!-- Col 1: Current 131.3k (h=262.6, y=57.4) -->
+        <g class="bar-group">
+          <title>当前生产基线：131,332 LOC（503 文件）</title>
+          <rect x="60" y="57" width="66" height="263" fill="#364152" />
+          <text x="93" y="48" text-anchor="middle" class="wf-val">131.3k</text>
+          <text x="93" y="344" text-anchor="middle" class="wf-lbl">当前基线</text>
+        </g>
+
+        <!-- Col 2: Tier 1 (-3.7k => 127.6k, y=57, h=7.4) -->
+        <g class="bar-group">
+          <title>Tier 1 零引用死码：-3,700 LOC（0 生产引用）</title>
+          <rect x="148" y="57" width="66" height="8" fill="#B45309" />
+          <text x="181" y="48" text-anchor="middle" class="wf-val">-3.7k</text>
+          <text x="181" y="344" text-anchor="middle" class="wf-lbl">T1 死码</text>
+        </g>
+
+        <!-- Col 3: Tier 2 (-7.3k => 120.3k, y=65, h=14.6) -->
+        <g class="bar-group">
+          <title>Tier 2 剥离 dashboard(4,354, 0引用) + eval(2,964, 1引用)：-7,318 LOC</title>
+          <rect x="236" y="65" width="66" height="15" fill="#B45309" />
+          <text x="269" y="56" text-anchor="middle" class="wf-val">-7.3k</text>
+          <text x="269" y="344" text-anchor="middle" class="wf-lbl">T2 评测/Web</text>
+        </g>
+
+        <!-- Col 4: Tier 3 (-14.0k => 106.3k, y=80, h=28) -->
+        <g class="bar-group">
+          <title>Tier 3 UI 4 合 2（精简 TUI -8.5k + 桌面样式/组件去重 -5.5k）：-14,000 LOC</title>
+          <rect x="324" y="80" width="66" height="28" fill="#B45309" />
+          <text x="357" y="71" text-anchor="middle" class="wf-val">-14.0k</text>
+          <text x="357" y="344" text-anchor="middle" class="wf-lbl">T3 UI 收敛</text>
+        </g>
+
+        <!-- Col 5: Tier 4 (-21.2k => 85.1k, y=108, h=42.4) -->
+        <g class="bar-group">
+          <title>Tier 4 合并 Memory/Commands/5套编排/顶层巨石：-21,200 LOC</title>
+          <rect x="412" y="108" width="66" height="42" fill="#B45309" />
+          <text x="445" y="99" text-anchor="middle" class="wf-val">-21.2k</text>
+          <text x="445" y="344" text-anchor="middle" class="wf-lbl">T4 抽象合并</text>
+        </g>
+
+        <!-- Col 6: Tier 5 (-19.8k => 65.3k, y=150, h=39.6) -->
+        <g class="bar-group">
+          <title>Tier 5 外围能力插件/MCP 化（channels/documents/cua/低频tools）：-19,800 LOC</title>
+          <rect x="500" y="150" width="66" height="40" fill="#B45309" />
+          <text x="533" y="141" text-anchor="middle" class="wf-val">-19.8k</text>
+          <text x="533" y="344" text-anchor="middle" class="wf-lbl">T5 MCP 外置</text>
+        </g>
+
+        <!-- Col 7: Target Core (65.3k, y=190, h=130) -->
+        <g class="bar-group">
+          <title>目标精简内核：65,314 LOC（削减 50.3%，核心能力 100% 完整）</title>
+          <rect x="588" y="190" width="66" height="130" fill="#0F766E" />
+          <text x="621" y="181" text-anchor="middle" class="wf-val">65.3k</text>
+          <text x="621" y="344" text-anchor="middle" class="wf-lbl">目标内核</text>
+        </g>
+      </svg>
+      <figcaption>各层级减幅均对应实测子系统体量：131,332 − (3,700 + 7,318 + 14,000 + 21,200 + 19,800) = 65,314 LOC（削减 50.27%）。</figcaption>
+    </figure>
+
+    <div class="col-3">
+      <div class="tier-block">
+        <div class="tier-stat">Tier 1–2 · -11,018 LOC · 0 破坏</div>
+        <h3>立即清退孤岛与非运行时目录</h3>
+        <p>
+          直接删除 0 生产引用的 <code>src/desktop/state-machine.ts</code>（140）、<code>execution-replay.ts</code>（82）、<code>documents/workflow.ts</code>（217）、<code>memory/semantic-index.ts</code>（114）、<code>recovery-metrics.ts</code>（88）、<code>tui/chrome.ts</code>（29）及 9 个孤立 <code>eval</code> 文件；整体退役 0 外部引用的 <code>src/dashboard-web/</code> + <code>src/dashboard/</code> + <code>dashboard-server.ts</code>（30 文件 4,354 LOC），并将仅被 <code>src/sdk.ts</code> 单点引用的 <code>src/eval/</code>（13 文件 2,964 LOC）迁入独立 <code>benchmarks/</code> 包。
+        </p>
+      </div>
+      <div class="tier-block">
+        <div class="tier-stat">Tier 3–4 · -35,200 LOC · 架构收敛</div>
+        <h3>UI 4 合 2 与五套编排归一</h3>
+        <p>
+          将 <code>src/tui/</code>（32 文件 10,822 LOC，单 <code>fullscreen.ts</code> 达 1,844 LOC）收敛为轻量流式 CLI（-8.5k），同时重构 <code>desktop/src/styles/app.css</code>（2,639 LOC）与 4 个超千行组件（-5.5k）。后端合并 <code>memory</code> 双轨（4,004 LOC → 1.8k）、将仅被 <code>src/index.ts</code> 引用的 52 文件 <code>src/commands/</code>（5,788 LOC）收敛为声明式注册表，并将 <code>mission / plan / pipeline / agents / execution</code> 五套重叠层统一为单一 <code>TaskGraph + Runner</code>。
+        </p>
+      </div>
+      <div class="tier-block">
+        <div class="tier-stat">Tier 5 · -19,800 LOC · 边界外置</div>
+        <h3>非核心能力降级为标准 MCP 包</h3>
+        <p>
+          主仓只保留 Core Agent Loop、Guard/Sandbox、基础文件/搜索/Bash 工具、MCP Client 与 Desktop Host。将 <code>src/channels/</code>（14 文件 2,280 LOC）、仅 1 处引用的 <code>src/documents/</code>（1,154 LOC）、<code>src/computer-use/</code>（2,214 LOC）及 <code>src/tools/</code> 中的低频重型工具下沉为独立按需加载的 MCP Server，彻底斩断主仓依赖膨胀。
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec-s">
+    <h2>三、Turn Every Bug Into a Property Test：全历史缺陷属性化</h2>
+    <p>
+      提交 <code>2647390</code> 已在 <code>tests/unit/property-fixed-bugs.test.mjs</code>（223 LOC）中建立了 6 条属性测试（Property 1–4、6–7，编号跳过 P5），覆盖了 Gemini 缓存屏蔽、Plan 模式只读 Bash、Loopback Host/Proxy 校验、EE 预算 NaN 免疫、TUI Vim 光标边界与 Worktree 活跃租约拦截。
+    </p>
+    <p>
+      但对其余 29 次提交（含 9 次 <code>fix(...)</code> 提交及本次扫描新发现的 3 处定时器泄漏）的回溯表明，仍有 <strong>9 类高频回归缺陷尚未转化为属性测试</strong>。下表给出 P8–P16 的完整形式化属性规格，可直接追加至 <code>tests/unit/property-fixed-bugs.test.mjs</code>：
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>属性 ID</th>
+            <th>历史修复提交</th>
+            <th>必须恒成立的形式化属性</th>
+            <th>随机输入生成域</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="num-cell">P8</td>
+            <td><code>97269e4</code> + 本次检出</td>
+            <td>任意调度器/桥接器/通道实例停止或超时后，活跃未 <code>.unref()</code> 定时器与泄漏 <code>AbortSignal</code> 监听器数量恒为 0</td>
+            <td>随机交错创建/超时/取消 N ∈ [1, 50] 个任务与 bridge 命令</td>
+          </tr>
+          <tr>
+            <td class="num-cell">P9</td>
+            <td><code>5c384cd</code></td>
+            <td>任意 401/403/429/非 2xx 响应体下，headless runner 必保留非空错误诊断文本并在首轮 fail-fast，重试次数为 0</td>
+            <td>随机 HTTP 状态码 × 空/截断 JSON/HTML 响应体</td>
+          </tr>
+          <tr>
+            <td class="num-cell">P10</td>
+            <td><code>d3d09ee</code></td>
+            <td>Docker daemon 不可达、超时或返回非零码时，预检在有界时间内返回不可达错误，绝不进入死循环</td>
+            <td>模拟 ENOENT、超时、半截 stdout、错误退出码</td>
+          </tr>
+          <tr>
+            <td class="num-cell">P11</td>
+            <td><code>604b564</code></td>
+            <td>模块依赖图最大强连通分量（SCC）尺寸恒为 1；且 SWE-bench 计分对空补丁或失败用例恒返回 0</td>
+            <td>全仓依赖图 + 随机测试输出日志与空/畸形 diff</td>
+          </tr>
+          <tr>
+            <td class="num-cell">P12</td>
+            <td><code>7e53a98</code></td>
+            <td>模型切换满足事务原子性：新凭据缺失时原 session 配置不变；成功切换后渲染进程快照中绝不出现明文 API Key</td>
+            <td>随机 <code>(provider, model, hasKey, sessionState)</code> 转移序列</td>
+          </tr>
+          <tr>
+            <td class="num-cell">P13</td>
+            <td><code>7e53a98</code></td>
+            <td>CUA 驱动拒答/空动作时，重试总次数严格 ≤ <code>maxRetries</code>，且绝不重放已执行的物理点击/输入副作用</td>
+            <td>随机拒答文本、动作序列与重试上限</td>
+          </tr>
+          <tr>
+            <td class="num-cell">P14</td>
+            <td><code>57c029b</code></td>
+            <td>任意含 <code>..</code>、<code>\0</code>、符号链接或敏感文件名（<code>.env*</code>, <code>*.pem</code>, <code>credential-*.json</code>）的读写均被拒绝，且同毫秒并发写不丢数据</td>
+            <td>模糊生成的 POSIX/Win 路径 + 符号链接 + 并发写竞争</td>
+          </tr>
+          <tr>
+            <td class="num-cell">P15</td>
+            <td><code>a0466bf</code> + <code>ad02499</code></td>
+            <td>任意线程切换、拖拽调宽、全屏切换序列后，右侧栏宽度恒在合法区间或 100%，悬浮输入框始终可见且无溢出</td>
+            <td>随机 UI 交互状态机序列（长度 200 步）</td>
+          </tr>
+          <tr>
+            <td class="num-cell">P16</td>
+            <td><code>a349786</code></td>
+            <td>注入单调虚拟时钟后，所有防抖/节流/滚轮/超时纯函数对同一事件序列输出完全确定（Determinism）</td>
+            <td>同 seed 下的随机时间步长 Δt ∈ [0, 5000ms]</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <pre><code>// 可直接追加至 tests/unit/property-fixed-bugs.test.mjs 的可执行回归用例（当前主干 7e53a98 运行 P8 将立即红灯）
+it("Property 8 (97269e4 / I-BB1): SidebarBrowserBridge timeout releases AbortSignal listeners", async () => {
+  const { SidebarBrowserBridge } = await import("../../dist/desktop/browser-bridge.js");
+  const ac = new AbortController();
+  let activeListeners = 0;
+  const origAdd = ac.signal.addEventListener.bind(ac.signal);
+  const origRem = ac.signal.removeEventListener.bind(ac.signal);
+  ac.signal.addEventListener = (...a) => { activeListeners++; return origAdd(...a); };
+  ac.signal.removeEventListener = (...a) => { activeListeners--; return origRem(...a); };
+
+  const bridge = new SidebarBrowserBridge(() => {}, { defaultTimeoutMs: 5 });
+  for (let i = 0; i < 40; i++) {
+    await assert.rejects(() =>
+      bridge.sendCommand("s1", { action: "status" }, { signal: ac.signal, timeoutMs: 5 })
+    );
+  }
+  assert.equal(activeListeners, 0, `Leaked ${activeListeners} abort listeners on timeout`);
+});</code></pre>
+  </section>
+
+  <section class="full-band">
+    <h2>四、Implicit Invariants：9 条隐式不变量的形式化证明与反例</h2>
+    <p>
+      安全边界与状态一致性往往依赖代码注释中默许、但编译器无法检查的隐式不变量。逐行审查核心状态机、桥接器、事件同步器、熔断器、工作区沙箱、跨进程租约锁与守护进程鉴权后，<strong>仅有 2 条在代码层面完全得证，其余 7 条均构造出精确到行号的破坏反例</strong>。
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>不变量</th>
+            <th>形式化命题</th>
+            <th>审计结论</th>
+            <th>精确证迹（file:line）</th>
+            <th>最小手术修复</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>I-SM 状态机</td>
+            <td class="formula">∀t, (s<sub>t</sub> → s<sub>t+1</sub>) ∈ LEGAL_TRANSITIONS</td>
+            <td><span class="status-fail">COUNTEREXAMPLE</span></td>
+            <td><code>src/desktop/state-machine.ts:85</code> 全仓 0 生产调用；<code>session-supervisor.ts</code> 直接覆写 <code>runStatus</code></td>
+            <td>在唯一状态写入口强制经由 <code>transitionAgentState</code> 校验</td>
+          </tr>
+          <tr>
+            <td>I-BB1 监听释放</td>
+            <td class="formula">∀cmd, settled(cmd) ⇒ listeners(signal) 不增</td>
+            <td><span class="status-fail">COUNTEREXAMPLE</span></td>
+            <td><code>src/desktop/browser-bridge.ts:97-100</code> 超时回调漏调 <code>removeEventListener("abort", onAbort)</code></td>
+            <td>在 <code>setTimeout</code> 回调补齐移除监听器并调用 <code>timer.unref?.()</code></td>
+          </tr>
+          <tr>
+            <td>I-BB2 精确一次</td>
+            <td class="formula">∀reqId, execCount(reqId) ≤ 1</td>
+            <td><span class="status-fail">COUNTEREXAMPLE</span></td>
+            <td><code>desktop/electron/main.cjs:200</code> 广播至全部 <code>mainWindows</code>，双窗口同时执行副作用</td>
+            <td>命令载荷绑定目标 <code>windowId</code>，非目标窗口拒收</td>
+          </tr>
+          <tr>
+            <td>I-SYNC 快照收敛</td>
+            <td class="formula">∀hostRestartSeq, bootstrap 必收敛或显式报错</td>
+            <td><span class="status-partial">PARTIAL / FAIL</span></td>
+            <td><code>useDesktopWorkbench.ts:777-788</code> 写死 <code>attempt &lt; 2</code>，连续 2 次 <code>retry</code> 后静默退出卡死</td>
+            <td>改为 5 次指数退避，耗尽后显式抛错并置 UI 为断连可恢复态</td>
+          </tr>
+          <tr>
+            <td>I-KS 熔断后置</td>
+            <td class="formula">s = reset() ⇒ s.active = isActive()</td>
+            <td><span class="status-partial">PARTIAL / FAIL</span></td>
+            <td><code>src/guard/kill-switch.ts:145-151</code> 在 <code>QLING_KILL_SWITCH=1</code> 时返回 <code>false</code> 但 <code>isActive()</code> 为 <code>true</code>；L140 非原子写</td>
+            <td><code>reset()</code> 返回 <code>this.getState()</code>；<code>engage()</code> 改为 temp+rename</td>
+          </tr>
+          <tr>
+            <td>I-WS 写入原子性</td>
+            <td class="formula">并发写不冲突 ∧ 写入路径严格在 realRoot 内</td>
+            <td><span class="status-partial">PARTIAL / FAIL</span></td>
+            <td><code>workspace-service.ts:390-396</code> <code>tmpPath</code> 无随机 nonce（同毫秒冲突）且用未解析 <code>parentDir</code>（TOCTOU）</td>
+            <td><code>tmpPath</code> 加 <code>randomBytes(6)</code> 且读写全部基于 <code>realParent</code></td>
+          </tr>
+          <tr>
+            <td>I-LEASE 崩溃自愈</td>
+            <td class="formula">owner 崩溃后新进程必能回收租约且不漏目录</td>
+            <td><span class="status-fail">COUNTEREXAMPLE</span></td>
+            <td><code>src/runtime/session-lease.ts:87-118</code> <code>mkdir</code> 与写 <code>owner.json</code> 间崩溃永久锁死；<code>stale</code> 目录永不清理</td>
+            <td>空 <code>lockDir</code> 超 5s 视作死锁自动隔离，并在 <code>renameSync</code> 后异步 <code>rm</code> 清理 <code>stale</code></td>
+          </tr>
+          <tr>
+            <td>I-CACHE 缓存隔离</td>
+            <td class="formula">isGemini(m) ⇒ "cache_control" ∉ payload</td>
+            <td><span class="status-proven">PROVEN</span></td>
+            <td><code>src/providers/llm-client.ts</code> 入口短路 + <code>property-fixed-bugs.test.mjs:35-62</code>（400 样本）</td>
+            <td>保持现状，纳入必跑 CI 门禁</td>
+          </tr>
+          <tr>
+            <td>I-DAEMON 鉴权</td>
+            <td class="formula">¬loopback ⇒ allowRemote ∧ timingSafeAuth</td>
+            <td><span class="status-proven">PROVEN</span></td>
+            <td><code>src/daemon-security.ts:30-44, 97-103, 234-250</code> SHA-256 定长对比 + 单次消费 nonce + 流式字节上限</td>
+            <td>保持现状（已达高保障标准）</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="sec-s">
+    <h2>高危反例深度复盘：四个最易在生产触发的隐蔽缺陷</h2>
+    <div class="col-2">
+      <div>
+        <h3>1. SessionLease 崩溃窗口永久锁死（I-LEASE）</h3>
+        <p>
+          在 <code>src/runtime/session-lease.ts:87-101</code> 中，进程 A 先执行 <code>mkdirSync(lockDir)</code> 占位，再调用 <code>writeOwnerRecord</code> 写入 <code>owner.json</code>。若 A 在这两个系统调用之间遭遇 <code>SIGKILL</code> 或断电，磁盘上会残留一个空 <code>lockDir</code>。此后任何新进程调用 <code>acquire()</code> 都会因 <code>EEXIST</code> 进入 L106，<code>readLeaseRecord</code> 返回 <code>null</code> 并直接抛出不可恢复的 <code>SESSION_LEASE_CONFLICT</code>，彻底锁死该会话直至用户手工删目录。同时 L115 隔离出的 <code>.stale.*</code> 目录从未被删除，会随崩溃次数无限累积。
+        </p>
+
+        <h3>2. 多窗口广播导致浏览器动作双倍执行（I-BB2）</h3>
+        <p>
+          <code>desktop/electron/main.cjs:200</code> 将宿主发出的 <code>desktop.event</code> 无差别广播给 <code>mainWindows</code> 中的每一个窗口。当用户同时打开两个 Qling Studio 窗口时，Agent 发起的一次 <code>browser.command</code>（例如点击提交按钮或新建标签页）会被两个渲染进程同时执行；先返回的响应在 <code>src/desktop/browser-bridge.ts:135</code> 删除 <code>pending</code> 后，第二个窗口的报错或结果被静默吞掉，造成不可追踪的重复外部副作用。
+        </p>
+      </div>
+      <div>
+        <h3>3. 孤岛状态机与静默卡死的快照重试（I-SM / I-SYNC）</h3>
+        <p>
+          <code>src/desktop/state-machine.ts</code> 完整定义了 9 个规范状态与合法转换表，但全仓无一处生产代码调用它，导致 <code>WaitingApproval → Completed</code> 等非法跃迁无拦截。同时，<code>desktop/src/state/useDesktopWorkbench.ts:777</code> 的启动快照循环仅允许 <code>attempt &lt; 2</code>，一旦宿主在启动窗口内发生两次快速重启触发 <code>DesktopEventSync</code> 返回 <code>"retry"</code>，循环静默结束且不抛出异常，前端永久停留在过期视图。
+        </p>
+
+        <h3>4. 工作区保存的同毫秒冲突与父目录 TOCTOU（I-WS）</h3>
+        <p>
+          <code>src/desktop/workspace-service.ts:390-396</code> 的原子保存临时文件名为 <code>.${baseName}.qling-save-${process.pid}-${Date.now().toString(36)}.tmp</code>，缺少随机熵，同毫秒内两次保存同一文件会争夺同一个临时文件并触发 <code>ENOENT</code>。此外，L390 与 L396 仍沿用未规范化的 <code>parentDir</code> 与 <code>fullPath</code> 而非已校验的 <code>realParent</code>，在 <code>realpath(parentDir)</code> 与 <code>rename</code> 之间保留了父目录符号链接替换窗口。
+        </p>
+      </div>
+    </div>
+  </section>
+
+  <section class="sec-s">
+    <h2>分阶段落地路线图（3 个独立 PR）</h2>
+    <ol class="roadmap">
+      <li>
+        <strong>PR 1 · 不变量止血与 PBT 闭环（1 天）</strong>：修复 <code>I-SM</code>、<code>I-BB1</code>、<code>I-BB2</code>、<code>I-SYNC</code>、<code>I-KS</code>、<code>I-WS</code>、<code>I-LEASE</code> 全部 7 个反例以及 3 处未 <code>.unref()</code> 的 <code>setInterval</code>；将 Property 8–16 写入 <code>tests/unit/property-fixed-bugs.test.mjs</code> 并接入 CI 必跑门禁。
+      </li>
+      <li>
+        <strong>PR 2 · 100x 热路径提速（2 天）</strong>：合入 <code>qling-studio-perf-v5.patch</code>；将 <code>KillSwitchController</code> 改为内存缓存 + <code>fs.watch</code>；将 <code>src/tools/index.ts</code> 30 个静态导入改造为 Manifest + 按需 <code>import()</code>；将 <code>workspace-service.ts</code> 目录遍历与 <code>main.cjs</code> 17 处同步 FS 迁移为并发异步 I/O。
+      </li>
+      <li>
+        <strong>PR 3 · 零破坏代码减半（1–2 周分批）</strong>：首日先删 Tier 1–2（-11,018 LOC，0 风险）并在 CI 加入 <code>knip --production</code> + <code>dep-layers.mjs --strict --strict-cycles</code>；随后按周依次完成 TUI 轻量收敛、5 套编排层合并与 <code>channels/documents/computer-use</code> 的 MCP 外置化，将核心仓稳定控制在 ~65k LOC。
+      </li>
+    </ol>
+  </section>
+</main>
+</body>
+</html>

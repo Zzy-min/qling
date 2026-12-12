@@ -146,11 +146,23 @@ function splitTableRow(line: string): string[] {
   return trimmed.split("|").map((c) => c.trim());
 }
 
+interface MarkdownPrefix extends MarkdownRendererProps {
+  blocks: React.ReactNode[];
+  line: number;
+}
+
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
   ({ content, onOpenExternal, onOpenFile }) => {
-    if (!content) return null;
-    const lines = content.replace(/\r\n?/g, "\n").split("\n");
-    const blocks: React.ReactNode[] = [];
+    const cache = React.useRef<MarkdownPrefix | null>(null);
+    const normalized = content.replace(/\r\n?/g, "\n");
+    const prior = cache.current;
+    const prefix = prior && prior.onOpenFile === onOpenFile && prior.onOpenExternal === onOpenExternal
+      && normalized.startsWith(prior.content) ? prior : null;
+    const offset = prefix?.line ?? 0;
+    const lines = normalized.slice(prefix?.content.length ?? 0).split("\n");
+    const blocks = prefix?.blocks.slice() ?? [];
+    let boundary = 0;
+    let stableCount = blocks.length;
     let i = 0;
 
     while (i < lines.length) {
@@ -159,6 +171,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
       // Fenced code block
       const fence = /^```([a-zA-Z0-9._+-]*)\s*$/.exec(line.trim());
       if (fence) {
+        const start = offset + i;
         const lang = fence[1] || "";
         const codeLines: string[] = [];
         i++;
@@ -167,13 +180,13 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
           i++;
         }
         if (i < lines.length) i++;
-        blocks.push(<CodeBlock key={`code-${i}`} lang={lang} code={codeLines.join("\n")} />);
+        blocks.push(<CodeBlock key={`code-${start}`} lang={lang} code={codeLines.join("\n")} />);
         continue;
       }
 
       // Block math ($$...$$)
       if (line.trim().startsWith("$$")) {
-        const startIdx = i;
+        const startIdx = offset + i;
         const mathLines: string[] = [];
         const single = /^\$\$(.+)\$\$$/.exec(line.trim());
         if (single) {
@@ -198,6 +211,11 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
       // Blank line
       if (!line.trim()) {
         i++;
+        // Only commit a complete blank line consumed outside a fence/table/math block.
+        if (i < lines.length) {
+          boundary = i;
+          stableCount = blocks.length;
+        }
         continue;
       }
 
@@ -205,18 +223,18 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
       const heading = /^(#{1,4})\s+(.+)$/.exec(line);
       if (heading) {
         const level = heading[1].length;
-        const inner = renderInline(heading[2], onOpenExternal, onOpenFile, `h-${i}`);
-        if (level === 1) blocks.push(<h1 key={`h-${i}`}>{inner}</h1>);
-        else if (level === 2) blocks.push(<h2 key={`h-${i}`}>{inner}</h2>);
-        else if (level === 3) blocks.push(<h3 key={`h-${i}`}>{inner}</h3>);
-        else blocks.push(<h4 key={`h-${i}`}>{inner}</h4>);
+        const inner = renderInline(heading[2], onOpenExternal, onOpenFile, `h-${offset + i}`);
+        if (level === 1) blocks.push(<h1 key={`h-${offset + i}`}>{inner}</h1>);
+        else if (level === 2) blocks.push(<h2 key={`h-${offset + i}`}>{inner}</h2>);
+        else if (level === 3) blocks.push(<h3 key={`h-${offset + i}`}>{inner}</h3>);
+        else blocks.push(<h4 key={`h-${offset + i}`}>{inner}</h4>);
         i++;
         continue;
       }
 
       // Horizontal rule
       if (/^(\s*[-*_]\s*){3,}$/.test(line)) {
-        blocks.push(<hr key={`hr-${i}`} style={{ border: "none", borderTop: "1px solid var(--border-subtle)", margin: "12px 0" }} />);
+        blocks.push(<hr key={`hr-${offset + i}`} style={{ border: "none", borderTop: "1px solid var(--border-subtle)", margin: "12px 0" }} />);
         i++;
         continue;
       }
@@ -225,7 +243,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
       if (line.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
         const headerCells = splitTableRow(line);
         const bodyRows: string[][] = [];
-        const startIdx = i;
+        const startIdx = offset + i;
         i += 2;
         while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
           bodyRows.push(splitTableRow(lines[i]));
@@ -261,7 +279,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
       // Blockquote
       if (line.trimStart().startsWith(">")) {
         const quoteLines: string[] = [];
-        const startIdx = i;
+        const startIdx = offset + i;
         while (i < lines.length && lines[i].trimStart().startsWith(">")) {
           quoteLines.push(lines[i].replace(/^\s*>\s?/, ""));
           i++;
@@ -277,7 +295,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
       // Unordered list
       if (/^\s*[-*+]\s+/.test(line)) {
         const items: string[] = [];
-        const startIdx = i;
+        const startIdx = offset + i;
         while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
           items.push(lines[i].replace(/^\s*[-*+]\s+/, ""));
           i++;
@@ -295,7 +313,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
       // Ordered list
       if (/^\s*\d+\.\s+/.test(line)) {
         const items: string[] = [];
-        const startIdx = i;
+        const startIdx = offset + i;
         while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
           items.push(lines[i].replace(/^\s*\d+\.\s+/, ""));
           i++;
@@ -312,7 +330,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
 
       // Paragraph
       const paraLines: string[] = [];
-      const startIdx = i;
+      const startIdx = offset + i;
       while (
         i < lines.length &&
         lines[i].trim() &&
@@ -326,6 +344,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
         paraLines.push(lines[i]);
         i++;
       }
+      // Partial headings and unsupported fence info must still advance the parser.
+      if (!paraLines.length) paraLines.push(lines[i++]);
       blocks.push(
         <p key={`p-${startIdx}`}>
           {renderInline(paraLines.join("\n"), onOpenExternal, onOpenFile, `p-${startIdx}`)}
@@ -333,6 +353,12 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
       );
     }
 
-    return <div className="md-content">{blocks}</div>;
+    React.useLayoutEffect(() => {
+      cache.current = boundary ? {
+        content: (prefix?.content ?? "") + lines.slice(0, boundary).join("\n") + "\n",
+        blocks: blocks.slice(0, stableCount), line: offset + boundary, onOpenExternal, onOpenFile,
+      } : prefix;
+    });
+    return content ? <div className="md-content">{blocks}</div> : null;
   }
 );

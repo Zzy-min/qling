@@ -1,7 +1,4 @@
-const graphemeSegmenter =
-  typeof Intl !== "undefined" && typeof Intl.Segmenter === "function"
-    ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
-    : null;
+import { segmenter } from "./terminal-cells.js";
 
 /**
  * 對標 grok-build `xai-ratatui-textarea/src/textarea.rs`:
@@ -23,42 +20,12 @@ export function isInsertableInputChar(ch: string): boolean {
  */
 export function prevAtomicBoundary(value: string, index: number): number {
   const clamped = Math.max(0, Math.min(index, value.length));
-  if (clamped <= 0) return 0;
-  if (graphemeSegmenter) {
-    let prev = 0;
-    for (const seg of graphemeSegmenter.segment(value)) {
-      if (seg.index >= clamped) break;
-      prev = seg.index;
-    }
-    return prev;
-  }
-  const low = value.charCodeAt(clamped - 1);
-  if (low >= 0xdc00 && low <= 0xdfff && clamped >= 2) {
-    const high = value.charCodeAt(clamped - 2);
-    if (high >= 0xd800 && high <= 0xdbff) {
-      return clamped - 2;
-    }
-  }
-  return clamped - 1;
+  return segmenter.segment(value).containing(clamped - 1)?.index ?? 0;
 }
 
-/**
- * 對標 grok-build `next_atomic_boundary`: 按完整字素簇 / Code Point 向右前進一個原子字符邊界。
- */
 export function nextAtomicBoundary(value: string, index: number): number {
-  const clamped = Math.max(0, Math.min(index, value.length));
-  if (clamped >= value.length) return value.length;
-  if (graphemeSegmenter) {
-    for (const seg of graphemeSegmenter.segment(value)) {
-      const segEnd = seg.index + seg.segment.length;
-      if (segEnd > clamped) {
-        return segEnd;
-      }
-    }
-    return value.length;
-  }
-  const code = value.codePointAt(clamped);
-  return Math.min(value.length, clamped + (code !== undefined && code > 0xffff ? 2 : 1));
+  const part = segmenter.segment(value).containing(Math.max(0, index));
+  return part ? part.index + part.segment.length : value.length;
 }
 
 export class InputBuffer {

@@ -473,15 +473,6 @@ export function formatTurnBrowsePanel(
   );
 }
 
-export function paintTurnBrowsePanel(
-  lines: string[],
-  _selected: number
-): string {
-  return paintPickerLines(lines, {
-    isSelected: (line) => line.includes("▸"),
-  });
-}
-
 export function formatScrollbackViewportPanel(
   snapshot: ScrollbackViewportPanelSnapshot,
   width = 80

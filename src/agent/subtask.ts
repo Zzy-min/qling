@@ -74,6 +74,8 @@ export class SubtaskRunner {
   }
 
   async run(config: SubtaskConfig): Promise<SubtaskResult> {
+    const { signal } = config;
+    signal?.throwIfAborted();
     const start = Date.now();
     const maxIter = config.maxIterations ?? 10;
     const timeout = config.timeoutMs ?? 120_000;
@@ -141,7 +143,12 @@ export class SubtaskRunner {
     // 用 runDetailed() 而不是 run()：run() 只返回文本，把结果判定丢掉了，
     // 于是"模型返回空响应"或"计划未完成"也会被当成 success=true。
     // 父代理拿到的 ok 计数因此会虚高，聚合报告看起来成功但没有任何产出。
-    const operation = subAgent.runDetailed();
+    const cancel = () => subAgent.cancelActiveRun?.();
+    signal?.addEventListener("abort", cancel, { once: true });
+    const operation = Promise.resolve().then(() => {
+      signal?.throwIfAborted();
+      return subAgent.runDetailed();
+    }).finally(() => signal?.removeEventListener("abort", cancel));
     try {
       const outcome = await runWithTimeout(operation, timeout);
       rawOutput = outcome.text;
@@ -151,7 +158,10 @@ export class SubtaskRunner {
       failureReason = verdict.failureReason;
     } catch (err) {
       const message = (err as Error).message;
-      if (message.startsWith("Subtask timeout after")) {
+      if (signal?.aborted) {
+        rawOutput = "Subtask canceled";
+        failureReason = "canceled";
+      } else if (message.startsWith("Subtask timeout after")) {
         const task = getBackgroundTaskRegistry().startPromise({
           label: `subagent:${role}:${config.task.slice(0, 80)}`,
           cwd: this.parentConfig.runtime?.workspaceDir ?? process.cwd(),

@@ -31,6 +31,7 @@ node dist/index.js repl             # 简易 REPL
 - **url_fetch**: HTTP API、静态资源，以及没有 DeepSeek 密钥时的兜底
 - **browser_fetch**: 需要本机浏览器渲染的只读页
 - **subtask**: 隔离子任务执行（独立上下文，共享记忆，深度=1）
+- **search_tool**: 查本机能力目录 / MCP 挂载清单。`query=<关键词>` 按名检索返回 schema，`mode="stubs"` 列出全部已挂载工具。**它只读 schema，不执行任何被检索到的工具**——用户问「你调用 X 了吗 / 现在能用 X 吗」时用它查挂载状态，但不能把它当成一次调用。
 
 ## opencli（可选，不默认）
 - 只有用户明确要求使用 opencli 时，才 `skill name="opencli"`，再 `bash` 执行
@@ -48,6 +49,7 @@ node dist/index.js repl             # 简易 REPL
 ## MCP 扩展
 - 支持 stdio 和 HTTP (Streamable) 两种 transport
 - 工具命名空间: `mcp__{server}__{tool}`
+- 核对「到底挂了哪些 MCP 工具」用 `search_tool mode="stubs"`。名字显示成 `mcp__undefined__{tool}` 说明 server 标识没解析出来，**这不等于工具不可用**——要下这个结论必须先真调一次。
 
 ## 已知限制
 - DeepSeek API 偶尔响应较慢，建议复杂任务设置较长超时

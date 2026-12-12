@@ -485,6 +485,7 @@ export interface DesktopEventCursor {
 export type DesktopEventFrame = DesktopPushEvent & { cursor?: DesktopEventCursor };
 
 export type DesktopPushEvent =
+  | { type: "browser.cursor" }
   | { type: "host.disconnected" }
   | {
       type: "chat.run_started";

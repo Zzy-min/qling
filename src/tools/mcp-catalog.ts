@@ -1,39 +1,12 @@
-import type { ToolDefinition, ToolResult } from "../types.js";
+import type { ToolResult } from "../types.js";
 import type { MCPRegistry } from "../mcp/registry.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 
-export const searchToolCatalogTool: ToolDefinition = {
-  name: "search_tool",
-  description: "Search the connected local MCP tool catalog. Returns callable names and schemas without injecting every MCP schema into the prompt, or compact stubs when mode='stubs'.",
-  parameters: {
-    type: "object",
-    properties: {
-      query: { type: "string", description: "Capability or tool name to search for (optional when mode='stubs')" },
-      limit: { type: "number", description: "Maximum matches, default 5" },
-      mode: { type: "string", enum: ["hydrate", "stubs"], description: "hydrate returns full schemas; stubs returns compact catalog summaries" },
-    },
-    required: [],
-  },
-  readOnly: true,
-  scenes: ["mcp"],
-  priority: 8,
-};
+import { searchToolCatalogTool } from "./manifest.js";
+export { searchToolCatalogTool };
 
-export const useCatalogTool: ToolDefinition = {
-  name: "use_tool",
-  description: "Call a tool returned by search_tool. The name must be a visible mcp__server__tool catalog result.",
-  parameters: {
-    type: "object",
-    properties: {
-      name: { type: "string", description: "Qualified name returned by search_tool" },
-      arguments: { type: "object", description: "Arguments matching the returned schema" },
-    },
-    required: ["name", "arguments"],
-  },
-  readOnly: false,
-  scenes: ["mcp"],
-  priority: 8,
-};
+import { useCatalogTool } from "./manifest.js";
+export { useCatalogTool };
 
 export const MCP_CATALOG_TOOLS = [searchToolCatalogTool, useCatalogTool];
 
@@ -56,7 +29,8 @@ export async function runSearchToolCatalog(
 
 export async function runUseCatalogTool(
   args: Record<string, unknown>,
-  registry: Pick<MCPRegistry, "getCatalogTool" | "callTool"> | null = null
+  registry: Pick<MCPRegistry, "getCatalogTool" | "callTool"> | null = null,
+  signal?: AbortSignal
 ): Promise<ToolResult> {
   if (!registry) return toolError("MCP_CATALOG_UNAVAILABLE", "MCP registry is not initialized");
   const name = String(args.name ?? "").trim();
@@ -68,5 +42,5 @@ export async function runUseCatalogTool(
   if (!toolArgs || typeof toolArgs !== "object" || Array.isArray(toolArgs)) {
     return toolError("MCP_CATALOG_INVALID_ARGUMENTS", "arguments must be an object");
   }
-  return registry.callTool(found.serverName, found.name, toolArgs as Record<string, unknown>);
+  return registry.callTool(found.serverName, found.name, toolArgs as Record<string, unknown>, signal);
 }

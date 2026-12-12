@@ -6,6 +6,7 @@
 import * as http from "http";
 import { fileURLToPath } from "url";
 import { MissionManager } from "./mission/manager.js";
+import { TaskRunner } from "./utils/task-graph.js";
 import type { Mission, MissionPriority } from "./mission/types.js";
 import { AgentLoop } from "./agent-loop.js";
 import { loadQlingConfig, applyConfigToProcessEnv } from "./config.js";
@@ -30,7 +31,7 @@ import {
   type DurableExecutionBackend,
 } from "./session/durable-temporal-adapter.js";
 import { HeartbeatRunner } from "./session/heartbeat-runner.js";
-import { ChannelRegistry } from "./channels/registry.js";
+import { ChannelRegistry } from "./channels/channel-store.js";
 import {
   CardCallbackStore,
   verifyAndConsumeCardCallback,
@@ -380,7 +381,6 @@ export class DaemonMissionScheduler {
   private readonly maxConcurrent: number;
   private readonly executeMission: (mission: Mission, payload: Record<string, unknown>) => Promise<void>;
   private readonly pendingPayloads = new Map<string, Record<string, unknown>>();
-  private readonly inFlight = new Set<string>();
   private readonly activePromises = new Map<string, Promise<void>>();
 
   constructor(options: DaemonMissionSchedulerOptions) {
@@ -401,47 +401,39 @@ export class DaemonMissionScheduler {
   }
 
   schedule(): Mission[] {
-    const runningInManager = this.manager
-      .listMissions()
-      .filter((m) => m.status === "running")
-      .map((m) => m.id);
-    const occupied = new Set<string>([...runningInManager, ...this.inFlight]);
-    const availableSlots = Math.max(0, this.maxConcurrent - occupied.size);
-    if (availableSlots === 0) return [];
+    const occupied = new Set(this.activePromises.keys());
+    for (const mission of this.manager.listMissions()) {
+      if (mission.status === "running") occupied.add(mission.id);
+    }
+    const slots = this.maxConcurrent - occupied.size;
+    if (slots <= 0) return [];
+    const runnable = this.manager.getRunnableMissions({ maxConcurrent: this.maxConcurrent })
+      .filter(m => !occupied.has(m.id)).slice(0, slots);
 
-    const runnable = this.manager
-      .getRunnableMissions({ maxConcurrent: this.maxConcurrent })
-      .filter((m) => !this.inFlight.has(m.id))
-      .slice(0, availableSlots);
-
-    for (const mission of runnable) {
-      this.inFlight.add(mission.id);
-      const payload = this.pendingPayloads.get(mission.id) ?? {
-        name: mission.name,
-        description: mission.description,
-        sessionId: mission.sessionId,
-      };
-      this.pendingPayloads.delete(mission.id);
-      const runPromise = Promise.resolve()
-        .then(() => this.executeMission(mission, payload))
-        .catch((err) => {
-          console.error(
-            `[qlingd] scheduler runner error for ${mission.id}: ${err instanceof Error ? err.message : String(err)}`
-          );
-        })
-        .finally(() => {
-          this.inFlight.delete(mission.id);
-          this.activePromises.delete(mission.id);
+    // The daemon returns the admitted jobs synchronously, then refills each freed slot.
+    void TaskRunner.bounded(runnable, {
+      limit: slots, stop: () => false, reserve: () => true, unavailable: () => {},
+      execute: mission => {
+        const { id, name, description, sessionId } = mission;
+        const payload = this.pendingPayloads.get(id) ?? { name, description, sessionId };
+        this.pendingPayloads.delete(id);
+        const task = Promise.resolve().then(() => {
+          if (this.manager.getMission(id)?.status === "queued") return this.executeMission(mission, payload);
+        }).catch(error => {
+          console.error(`[qlingd] scheduler runner error for ${id}: ${error instanceof Error ? error.message : String(error)}`);
+        }).finally(() => {
+          this.activePromises.delete(id);
           this.schedule();
         });
-      this.activePromises.set(mission.id, runPromise);
-    }
-
+        this.activePromises.set(id, task);
+        return task;
+      },
+    }).catch(error => console.error("[qlingd] dispatch failed", error));
     return runnable;
   }
 
   getInFlightIds(): string[] {
-    return [...this.inFlight];
+    return [...this.activePromises.keys()];
   }
 
   async waitForIdle(): Promise<void> {

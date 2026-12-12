@@ -11,6 +11,7 @@
     "test": "vitest run --config vitest.config.ts",
     "start": "electron .",
     "smoke": "electron . --smoke",
+    "smoke:routing": "electron . --smoke --smoke-multi-window",
     "dev": "vite --config vite.config.ts --port 5179"
   },
   "devDependencies": {

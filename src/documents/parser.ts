@@ -17,9 +17,8 @@ const PARSER_CACHE_VERSION = "doc-ast-v1";
 
 function resolveDocEngineScript(): string {
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const candidateFromDist = path.resolve(here, "../../scripts/doc_engine.py");
-  if (existsSync(candidateFromDist)) return candidateFromDist;
-  return path.resolve(process.cwd(), "scripts/doc_engine.py");
+  // Only run the engine shipped with this package, never a workspace lookalike.
+  return path.resolve(here, "../../scripts/doc_engine.py");
 }
 
 function resolvePythonExecutable(): string {

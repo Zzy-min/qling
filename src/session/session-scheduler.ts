@@ -1,5 +1,6 @@
 import * as fs from "fs/promises";
-import { existsSync, mkdirSync, readFileSync, openSync, writeFileSync, fsyncSync, closeSync, renameSync, rmSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, openSync, writeFileSync, fsyncSync, closeSync, rmSync } from "fs";
+import { atomicWriteTextSync } from "../persistence/atomic-json.js";
 import Database from "better-sqlite3";
 import * as path from "path";
 import { randomUUID } from "node:crypto";
@@ -177,8 +178,11 @@ export class SessionScheduler {
   }
 
   async runDueTasksOnce(): Promise<DueRunResult> {
-    const ids = this.withTaskState(() => Array.from(this.tasks.values())
-      .sort((a, b) => a.nextRunAt - b.nextRunAt).map((task) => task.id));
+    const ids = this.withTaskState(() => {
+      const now = this.clock();
+      return Array.from(this.tasks.values()).filter(task => this.needsAttempt(task, now))
+        .sort((a, b) => a.nextRunAt - b.nextRunAt).map(task => task.id);
+    });
     let triggered = 0;
     for (const id of ids) {
       const task = this.withTaskState(() => this.prepareAttempt(id));
@@ -230,19 +234,23 @@ export class SessionScheduler {
     return { triggered };
   }
 
-  /** Runs only inside withTaskState; no await may split claim and state publication. */
+  private needsAttempt(task: SessionTask, now: number): boolean {
+    if (task.runner !== this.runner) return false;
+    if (task.status === "running") {
+      return !this.inFlight.has(task.id) && now - (task.attempt?.claimedAt ?? task.updatedAt) >= this.leaseFor(task);
+    }
+    return task.status === "active" && (task.pending || (task.nextRunAt <= now && (task.backoffUntil ?? 0) <= now));
+  }
+
+  /** Recheck after locking: another instance may have claimed or canceled the candidate. */
   private prepareAttempt(id: string): SessionTask | null {
     const task = this.tasks.get(id);
-    if (!task || ["canceled", "completed", "failed", "blocked"].includes(task.status) ||
-        (task.runner ?? "session") !== this.runner) return null;
     const now = this.clock();
+    if (!task || !this.needsAttempt(task, now)) return null;
     if (task.status === "running") {
-      if (this.inFlight.has(id)) return null;
-      if (now - (task.attempt?.claimedAt ?? task.updatedAt) < this.leaseFor(task)) return null;
       this.blockTask(task, now);
       return null;
     }
-    if (!(task.pending || (task.nextRunAt <= now && (task.backoffUntil ?? 0) <= now))) return null;
     if (this.busy) {
       if (!task.pending) {
         task.pending = true;
@@ -392,19 +400,7 @@ export class SessionScheduler {
 
   private saveTasks(): void {
     const payload = Array.from(this.tasks.values()).sort((a, b) => a.createdAt - b.createdAt).map(cloneTask);
-    const tempFile = `${this.stateFile}.${process.pid}.${randomUUID()}.tmp`;
-    try {
-      const fd = openSync(tempFile, "wx", 0o600);
-      try {
-        writeFileSync(fd, JSON.stringify(payload, null, 2), "utf8");
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-      renameSync(tempFile, this.stateFile);
-    } finally {
-      rmSync(tempFile, { force: true });
-    }
+    atomicWriteTextSync(this.stateFile, JSON.stringify(payload, null, 2));
   }
 
 }

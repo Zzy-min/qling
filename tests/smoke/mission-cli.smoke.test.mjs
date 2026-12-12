@@ -75,6 +75,33 @@ async function waitForMissionLog(baseUrl, missionId, regex, headers, timeoutMs =
 }
 
 
+test("mission submission with lost acknowledgement is never repeated or run locally", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "qling-mission-ack-"));
+  const requests = [];
+  const server = createServer(req => {
+    requests.push(req.url);
+    req.socket.destroy();
+  });
+  t.after(async () => {
+    server.close();
+    await fs.rm(root, {recursive:true, force:true});
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const child = spawn(process.execPath, [path.resolve("dist/index.js"), "mission", "retry", "sample"], {
+    cwd: root, timeout: 15000, env: {
+      PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: root, USERPROFILE: root,
+      QLING_DAEMON_PORT: String(server.address().port), QLING_FILE_STATE_DIR: root,
+      QLING_WORKSPACE_DIR: root, QLING_LLM_ENDPOINT: "http://127.0.0.1:1", QLING_LLM_API_KEY: "fake",
+    },
+  });
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+  const code = await new Promise(resolve => child.on("close", resolve));
+  assert.deepEqual(requests, ["/missions/sample/retry"], stderr);
+  assert.equal(code, 1);
+  assert.match(stderr, /MISSION_OUTCOME_UNKNOWN/);
+});
+
 test("mission daemon smoke: detail, logs, control endpoints and retry work end to end", async () => {
   const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-daemon-"));
   const daemonPort = await getFreePort();

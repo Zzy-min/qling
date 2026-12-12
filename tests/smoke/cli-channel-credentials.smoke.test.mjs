@@ -43,7 +43,21 @@ test("cli run smoke: telegram default without token fails fast with coded error"
         "--api-key",
         "test-key",
       ],
-      { encoding: "utf-8" }
+      {
+        encoding: "utf-8",
+        cwd: dir,
+        timeout: 15000,
+        env: {
+          PATH: process.env.PATH,
+          SystemRoot: process.env.SystemRoot,
+          HOME: dir,
+          USERPROFILE: dir,
+          QLING_FILE_STATE_DIR: join(dir, ".qling"),
+          QLING_FILE_CACHE_DIR: join(dir, ".qling", "cache"),
+          QLING_WORKSPACE_DIR: dir,
+          QLING_LLM_ENDPOINT: "http://127.0.0.1:1",
+        },
+      }
     );
 
     assert.notEqual(result.status, 0);

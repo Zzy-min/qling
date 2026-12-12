@@ -8,6 +8,7 @@ import { extractProviderUsage, type ChatUsage } from "../token-usage.js";
 import type { Message, PromptCacheEnvelope, RawToolCall, ToolDefinition } from "../types.js";
 import { toAnthropicUserBlocks } from "./multimodal.js";
 import type { LlmChatOverrides, LlmChatResponse, LlmStreamCallbacks } from "./llm-types.js";
+import { readNextStreamChunk } from "./stream-reader.js";
 import { resolveStreamIdleMs } from "./model-retry.js";
 
 export function shouldUseAnthropicMessagesWire(provider?: string, endpoint?: string): boolean {
@@ -278,38 +279,7 @@ export async function streamAnthropicMessages(
   const iterator = stream[Symbol.asyncIterator]();
   try {
     while (true) {
-      const next = await new Promise<IteratorResult<Uint8Array>>((resolve, reject) => {
-        let done = false;
-        const finish = (fn: () => void) => {
-          if (done) return;
-          done = true;
-          clearTimeout(timer);
-          input.signal?.removeEventListener("abort", onAbort);
-          fn();
-        };
-        const onAbort = () =>
-          finish(() => {
-            stream.destroy?.();
-            reject(Object.assign(new Error("LLM request canceled"), { name: "AgentRunCanceledError" }));
-          });
-        if (input.signal?.aborted) {
-          onAbort();
-          return;
-        }
-        input.signal?.addEventListener("abort", onAbort, { once: true });
-        const timer = setTimeout(
-          () =>
-            finish(() => {
-              stream.destroy?.();
-              reject(Object.assign(new Error("Anthropic stream idle timeout"), { code: "stream_interrupted" }));
-            }),
-          idleMs
-        );
-        iterator.next().then(
-          (res) => finish(() => resolve(res)),
-          (err) => finish(() => reject(err))
-        );
-      });
+      const next = await readNextStreamChunk(iterator, idleMs, input.signal, stream, "Anthropic");
       if (next.done) break;
       buffer += decoder.decode(next.value, { stream: true }).replace(/\r\n/g, "\n");
       let boundary: number;

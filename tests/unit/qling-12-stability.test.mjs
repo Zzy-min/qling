@@ -1322,6 +1322,7 @@ test("Regression: non-project deliverable mutations skip host verification gate 
       activeRunId: "run-ppt-skip",
       compactor: new ContextCompactor(1_000_000, "test"),
       pipeline: {
+        isPlanMode: () => false,
         execute: async (call) => {
           await fs.writeFile(path.join(ws1, "pptwork", "build_ppt.py"), "print('ok')\n", "utf8");
           return { tool_call_id: call.id, output: "written", is_error: false };
@@ -1398,6 +1399,7 @@ test("Regression: non-project deliverable mutations skip host verification gate 
       activeRunId: "run-node-cap",
       compactor: new ContextCompactor(1_000_000, "test"),
       pipeline: {
+        isPlanMode: () => false,
         execute: async (call) => {
           await fs.writeFile(path.join(ws2, "src", "app.ts"), "export const v = 2;\n", "utf8");
           return { tool_call_id: call.id, output: "written", is_error: false };

@@ -51,12 +51,6 @@ const FILE_CREATED_PATTERNS = [
   /created:\s*(.+)/i,
 ];
 
-const FILE_MODIFIED_PATTERNS = [
-  /修改了\s*(.+)/,
-  /updated:\s*(.+)/i,
-  /patched:\s*(.+)/i,
-];
-
 // --- 错误模式 ---
 const ERROR_PATTERNS = [
   { pattern: /Error:\s*(.+)/i, tag: "generic-error" },

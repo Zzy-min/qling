@@ -1,4 +1,5 @@
-import { default as stringWidth } from "string-width";
+import { padVisible, truncateVisible, visibleWidth } from "./terminal-cells.js";
+export { padVisible, truncateVisible, visibleWidth };
 import { getLocalizedText } from "../i18n/index.js";
 import {
   modeBadgeLabel,
@@ -47,34 +48,6 @@ export interface InputFrameOptions {
   border?: TuiBorderStyle;
 }
 
-const sw = (value: string): number => stringWidth(value);
-
-function stripAnsi(value: string): string {
-  return value.replace(/\x1b\[[0-9;]*m/g, "");
-}
-
-export function visibleWidth(value: string): number {
-  return sw(stripAnsi(value));
-}
-
-export function padVisible(value: string, width: number): string {
-  const padding = Math.max(0, width - visibleWidth(value));
-  return value + " ".repeat(padding);
-}
-
-export function truncateVisible(value: string, maxWidth: number): string {
-  if (maxWidth <= 0) return "";
-  if (visibleWidth(value) <= maxWidth) return value;
-  let width = 0;
-  let index = 0;
-  for (const char of value) {
-    const nextWidth = sw(char);
-    if (width + nextWidth > maxWidth - 1) break;
-    width += nextWidth;
-    index += char.length;
-  }
-  return value.slice(0, index) + "…";
-}
 
 function normalizeLabel(value: string | null | undefined, fallback = "-"): string {
   const text = String(value ?? "").trim();
@@ -269,15 +242,6 @@ export interface ResultHighlightOptions {
   border?: TuiBorderStyle;
 }
 
-/**
- * 将可见宽度限制在 maxWidth 内。
- * 含 ANSI 且超宽时去掉颜色再截断，保证右框能稳定闭合对齐。
- */
-function fitVisible(value: string, maxWidth: number): string {
-  if (maxWidth <= 0) return "";
-  if (visibleWidth(value) <= maxWidth) return value;
-  return truncateVisible(stripAnsi(value), maxWidth);
-}
 
 /**
  * 任务最终结果高亮框（纯函数，便于单测）。
@@ -296,7 +260,7 @@ export function formatResultHighlight(options: ResultHighlightOptions): string[]
   const top = `${b.tl}${b.h}${title}${b.h.repeat(dashAfter)}${b.tr}`;
   const bodyLines = options.lines.length > 0 ? options.lines : [""];
   const body = bodyLines.map((line) => {
-    const text = fitVisible(line, contentWidth);
+    const text = truncateVisible(line, contentWidth);
     return `${b.v} ${padVisible(text, contentWidth)} ${b.v}`;
   });
   const bottom = `${b.bl}${b.h.repeat(frameInner)}${b.br}`;

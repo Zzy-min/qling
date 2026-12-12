@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { DesktopGitDiffPayload, DesktopSessionDetail } from "@protocol";
 import { InspectorPane } from "./InspectorPane";
+import * as diff from "../lib/diff";
+import { MarkdownRenderer } from "../lib/markdown";
 
 afterEach(cleanup);
 
@@ -72,6 +74,29 @@ function renderPane(overrides: Partial<React.ComponentProps<typeof InspectorPane
 }
 
 describe("Inspector diff annotation and side-by-side mode", () => {
+  it("does not parse unchanged diffs when switching views", () => {
+    const parse = vi.spyOn(diff, "parseUnifiedDiff");
+    try {
+      renderPane({ width: 900 });
+      fireEvent.click(screen.getByTestId("diff-view-side"));
+      expect(screen.getByTestId("inspector-diff-view")).toHaveTextContent("const b = 3;");
+      expect(parse).toHaveBeenCalledTimes(1);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("keeps a streamed code block mounted as lines arrive and handles blank lines inside fences", () => {
+    const start = "intro\n\n```ts\nconst a=1;";
+    const { rerender, container } = render(<MarkdownRenderer content={start} />);
+    const block = container.querySelector("pre");
+    rerender(<MarkdownRenderer content={start + "\n\nconst b=2;\n```\n\n**done**"} />);
+    expect(container.querySelector("pre")).toBe(block);
+    expect(block?.textContent).toBe("const a=1;\n\nconst b=2;");
+    expect(container.querySelector("strong")).toHaveTextContent("done");
+    rerender(<MarkdownRenderer content="replacement" />);
+    expect(container.textContent).toBe("replacement");
+  });
   it("sends the annotated hunk with path and line range to the composer", () => {
     const onAnnotateDiffHunk = vi.fn();
     renderPane({ onAnnotateDiffHunk });

@@ -2,7 +2,7 @@
 // 轻灵 - Subtask 工具定义（Phase 3.2 角色化 + 并行 explore）
 // ============================================================
 
-import type { ToolDefinition, ToolResult } from "../types.js";
+import type { ToolResult } from "../types.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 import { bashTool } from "./bash.js";
 import { readTool } from "./read.js";
@@ -15,7 +15,7 @@ import { urlFetchTool } from "./url-fetch.js";
 import { patchTool } from "./patch.js";
 import { codeSymbolsTool } from "./code-symbols.js";
 import { lspTool } from "./lsp.js";
-import { getRuntimeRootsFromEnv } from "../runtime-paths.js";
+import { getRuntimeExecutionIdentity, getRuntimeRootsFromEnv } from "../runtime-paths.js";
 import { resolveActiveLlm } from "../providers/resolve-llm.js";
 import {
   filterToolsForRole,
@@ -31,7 +31,8 @@ import {
 } from "../agent/subtask-parallel.js";
 import { loadRoleCatalog } from "../agents/role-loader.js";
 import { UsageLedger, type UsageLedgerSnapshot } from "../usage-ledger.js";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import path from "node:path";
 import { getSubagentCoordinator, type SubtaskSpec } from "../agents/coordinator.js";
 import { SubagentWorktreeManager } from "../agents/worktree-manager.js";
 import { isRelativePathOwned, normalizeOwnedPaths } from "../agents/ownership.js";
@@ -65,62 +66,7 @@ export function subtaskErrorWithUsage(
   };
 }
 
-export const subtaskTool: ToolDefinition = {
-  name: "subtask",
-  description:
-    "Spawn isolated sub-agent(s). role=explore|implement|review. Optional tasks[] runs parallel read-only explores when QLING_SUBTASK_PARALLEL=1.",
-  longDescription: `派生子代理执行独立子任务。
-
-**角色 role**:
-- explore — 只读探索
-- implement — 实现（可写）
-- review — 只读审查
-
-**并行**（默认关）:
-- 设 QLING_SUBTASK_PARALLEL=1
-- 传 tasks=["任务A","任务B"]（2–3 个，仅 explore/review）
-- 写操作禁止并行
-
-**回传**: 【子代理回传契约】；并行时为【并行探索回传】汇总。
-**禁止嵌套**: 子代理不可再 subtask。`,
-  parameters: {
-    type: "object",
-    properties: {
-      task: {
-        type: "string",
-        description: "Single subtask (required unless tasks[] is set)",
-      },
-      tasks: {
-        type: "array",
-        description:
-          "Parallel explore/review task list (requires QLING_SUBTASK_PARALLEL=1). Max 3 by default.",
-        items: { type: "string" },
-      },
-      context: {
-        type: "string",
-        description: "Additional context to pass to the sub-agent",
-      },
-      role: {
-        type: "string",
-        description: "explore | implement | review (default implement; parallel defaults explore)",
-      },
-      max_iterations: {
-        type: "number",
-        description: "Max iterations (default 10)",
-      },
-      owned_paths: {
-        type: "array",
-        description: "Files or directories exclusively owned by an implement subtask in controlled mode",
-        items: { type: "string" },
-      },
-    },
-    required: [],
-  },
-  readOnly: false,
-  destructive: false,
-  scenes: ["planning"],
-  effortHint: "high",
-};
+export { subtaskTool } from "./manifest.js";
 
 function buildRunnerConfig(
   role: SubAgentRole,
@@ -175,7 +121,8 @@ export async function runSubtask(args: {
   max_iterations?: number;
   timeout_ms?: number;
   owned_paths?: unknown;
-}): Promise<ToolResult> {
+}, { signal, callId }: { signal?: AbortSignal; callId?: string } = {}): Promise<ToolResult> {
+  signal?.throwIfAborted();
   if (Array.isArray(args.swarm_nodes) && args.swarm_nodes.length > 0) {
     const roots = getRuntimeRootsFromEnv();
     const killSwitch = new KillSwitchController({ stateDir: roots.fileStateDir });
@@ -185,8 +132,16 @@ export async function runSubtask(args: {
       { id: "swarm-implement", role: "implement", capabilities: [], maxConcurrency: 2, costTier: "balanced" },
       { id: "swarm-review", role: "review", capabilities: [], maxConcurrency: 4, costTier: "balanced" },
     ];
+    const { sessionId, runId } = getRuntimeExecutionIdentity();
+    const scoped = sessionId && runId && callId && process.env.QLING_DURABLE_EVENT_LOG === "1";
+    const key = scoped ? createHash("sha256")
+      .update(JSON.stringify([roots.workspaceDir, sessionId, runId, callId, args])).digest("hex") : randomUUID();
+    const durableLog = scoped
+      ? new (await import("../session/durable-event-log.js")).DurableEventLog(path.join(roots.fileStateDir, "agent-durable.sqlite"))
+      : undefined;
     const executor = new SwarmWaveExecutor({
-      runId: `subtask-swarm-${randomUUID().slice(0, 8)}`,
+      signal, sessionId, durableLog,
+      runId: `subtask-swarm-${key}`,
       killSwitch,
       failurePolicy: "continue-independent",
       executeNode: async ({ node, dependencyOutputs }) => {
@@ -200,14 +155,14 @@ export async function runSubtask(args: {
           max_iterations: args.max_iterations,
           timeout_ms: args.timeout_ms,
           owned_paths: node.ownedPaths,
-        });
+        }, { signal });
         if (single.is_error) {
           throw new Error(single.output);
         }
         return single.output;
       },
     });
-    const report = await executor.execute(swarmNodes, defaultProfiles);
+    const report = await executor.execute(swarmNodes, defaultProfiles).finally(() => durableLog?.close());
     return {
       ...toolSuccess(JSON.stringify(report, null, 2)),
       is_error: report.status !== "succeeded",
@@ -279,6 +234,7 @@ export async function runSubtask(args: {
         gate.tasks.map(async (task) => {
           const runner = new SubtaskRunner(parent);
           const result = await runner.run({
+            signal,
             task,
             parentContext: args.context,
             maxIterations,
@@ -394,6 +350,7 @@ export async function runSubtask(args: {
 
   try {
     const result = await runner.run({
+      signal,
       task: singleTask,
       parentContext: [loadedRole?.prompt, args.context].filter(Boolean).join("\n\n") || undefined,
       maxIterations,
@@ -434,6 +391,7 @@ export async function runSubtask(args: {
         };
       }
       if (process.env.QLING_SUBTASK_AUTO_INTEGRATE === "true") {
+        signal?.throwIfAborted();
         integratedFiles = await manager.integrateOwnedChanges({
           worktreePath,
           workspaceDir: getRuntimeRootsFromEnv().workspaceDir ?? process.cwd(),

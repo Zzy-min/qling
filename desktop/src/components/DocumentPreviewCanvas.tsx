@@ -3,82 +3,8 @@ import { formatBytes } from "../lib/format";
 import { MarkdownRenderer } from "../lib/markdown";
 import { IconCopy, IconExternal, IconFile } from "./Icons";
 
-export type DesktopDocumentFormat =
-  | "markdown"
-  | "code"
-  | "text"
-  | "json"
-  | "csv"
-  | "image"
-  | "pdf"
-  | "docx"
-  | "pptx"
-  | "xlsx"
-  | "binary";
-
-export interface DesktopDocumentHeading {
-  id: string;
-  level: number;
-  text: string;
-  line?: number;
-  page?: number | null;
-}
-
-export interface DesktopDocumentBlock {
-  id: string;
-  type: "heading" | "paragraph" | "table" | "figure" | "page_break";
-  text: string;
-  level?: number;
-  page?: number | null;
-  sectionPath?: string[];
-  rows?: string[][];
-}
-
-export interface DesktopSlidePreview {
-  slideNumber: number;
-  title: string;
-  blocks: DesktopDocumentBlock[];
-  imageCount: number;
-  tableCount: number;
-}
-
-export interface DesktopSheetPreview {
-  name: string;
-  rows: string[][];
-  totalRows: number;
-  totalCols: number;
-  truncated: boolean;
-}
-
-export interface DesktopDocumentPreview {
-  relativePath: string;
-  fullPath: string;
-  fileName: string;
-  extension: string;
-  format: DesktopDocumentFormat;
-  language: string;
-  size: number;
-  modifiedAt?: string;
-  truncated: boolean;
-  content?: string;
-  dataUrl?: string;
-  pageCount?: number | null;
-  headings?: DesktopDocumentHeading[];
-  blocks?: DesktopDocumentBlock[];
-  slides?: DesktopSlidePreview[];
-  sheets?: DesktopSheetPreview[];
-  warnings?: string[];
-  previewDegradedReason?: string;
-}
-
-export interface DesktopPdfPageRenderResult {
-  page: number;
-  pageCount: number;
-  width: number;
-  height: number;
-  scale: number;
-  dataUrl: string;
-}
+import type { DesktopDocumentFormat, DesktopDocumentBlock, DesktopDocumentPreview, DesktopPdfPageRenderResult } from "@protocol";
+export type { DesktopDocumentFormat, DesktopDocumentHeading, DesktopDocumentBlock, DesktopSlidePreview, DesktopSheetPreview, DesktopDocumentPreview, DesktopPdfPageRenderResult } from "@protocol";
 
 export interface DocumentPreviewCanvasProps {
   doc: DesktopDocumentPreview;

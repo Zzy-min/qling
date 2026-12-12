@@ -226,6 +226,8 @@ class QlingHostBridge {
           reject(err);
         }
         this.rejectAll(err);
+        for (const route of browserRoutes.values()) clearTimeout(route.timer);
+        browserRoutes.clear();
         this.child = null;
         this.rl = null;
         this.readyPromise = null;
@@ -295,31 +297,63 @@ function broadcastToWindows(channel, payload) {
   }
 }
 
-/**
- * webContents id of the renderer that currently owns the sidebar browser bridge.
- * Agent-driven `browser.command` frames must reach exactly one renderer: broadcasting them made two
- * open windows both perform the click/tab side effect (I-BB2).
- */
-let browserCommandOwnerId = null;
+// Latest attached workbench receives new commands. In-flight replies belong to the
+// original recipient even if a second workbench attaches before the reply arrives.
+const browserClients = new Map();
+const browserRoutes = new Map();
 
-function setBrowserCommandOwner(id) {
-  browserCommandOwnerId = id;
+function attachBrowser(sender) {
+  if (browserClients.has(sender)) return;
+  const closed = () => {
+    detachBrowser(sender);
+    if (!browserClients.size && hostBridge.child && !isQuitting) {
+      void hostBridge.rpc("browser.detach").catch(() => {});
+    }
+  };
+  browserClients.set(sender, closed);
+  sender.once("destroyed", closed);
+}
+
+function detachBrowser(sender) {
+  const closed = browserClients.get(sender);
+  if (!closed) return;
+  sender.removeListener("destroyed", closed);
+  browserClients.delete(sender);
+  for (const [id, route] of browserRoutes) {
+    if (route.sender !== sender) continue;
+    clearTimeout(route.timer);
+    browserRoutes.delete(id);
+    if (hostBridge.child && !isQuitting) {
+      void hostBridge.rpc("browser.commandResult", {
+        requestId: id, ok: false, error: "执行窗口已断开，动作结果未知",
+      }).catch(() => {});
+    }
+  }
 }
 
 function sendBrowserCommand(payload) {
-  const owner = browserCommandOwnerId === null ? null : webContents.fromId(browserCommandOwnerId);
-  if (owner && !owner.isDestroyed()) {
-    owner.send("qling:event", payload);
-    return true;
+  const { requestId, cursor, timeoutMs } = payload;
+  if (browserRoutes.has(requestId)) return;
+  const sender = [...browserClients.keys()].reverse().find(client =>
+    !client.isDestroyed() && !requiresReconnect.has(client));
+  // All windows consume the same host sequence. Withholding the cursor would force
+  // a full bootstrap in every other window after every browser action.
+  for (const win of mainWindows) {
+    if (win.isDestroyed() || win.webContents.isDestroyed()) continue;
+    if (win.webContents !== sender && cursor) {
+      win.webContents.send("qling:event", { type: "browser.cursor", cursor });
+    }
   }
-  const focused = BrowserWindow.getFocusedWindow();
-  if (focused && !focused.isDestroyed() && !focused.webContents.isDestroyed()) {
-    focused.webContents.send("qling:event", payload);
-    return true;
+  if (!sender) {
+    void hostBridge.rpc("browser.commandResult", {
+      requestId, ok: false, error: "没有已连接的侧边栏窗口",
+    }).catch(() => {});
+    return;
   }
-  // No owner yet and no focused window: let every window answer, the host keeps only the first reply.
-  broadcastToWindows("qling:event", payload);
-  return false;
+  const timer = setTimeout(() => browserRoutes.delete(requestId), timeoutMs);
+  timer.unref();
+  browserRoutes.set(requestId, { sender, timer });
+  sender.send("qling:event", payload);
 }
 
 async function pathExists(target) {
@@ -335,11 +369,15 @@ function windowStatePath() {
   return path.join(app.getPath("userData"), "qling-window-state.json");
 }
 
+let cachedWindowState;
+let pendingWindowSave;
+
 function loadWindowState() {
+  if (cachedWindowState) return cachedWindowState;
   try {
     const raw = fs.readFileSync(windowStatePath(), "utf8");
     const parsed = JSON.parse(raw);
-    return {
+    cachedWindowState = {
       width: Math.max(960, Math.min(2400, Number(parsed.width) || 1380)),
       height: Math.max(640, Math.min(1600, Number(parsed.height) || 880)),
       x: typeof parsed.x === "number" ? parsed.x : undefined,
@@ -347,8 +385,9 @@ function loadWindowState() {
       maximized: Boolean(parsed.maximized),
     };
   } catch {
-    return { width: 1380, height: 880, maximized: false };
+    cachedWindowState = { width: 1380, height: 880, maximized: false };
   }
+  return cachedWindowState;
 }
 
 function saveWindowState(win) {
@@ -359,8 +398,18 @@ function saveWindowState(win) {
       ...bounds,
       maximized: win.isMaximized(),
     };
-    fs.mkdirSync(path.dirname(windowStatePath()), { recursive: true });
-    fs.writeFileSync(windowStatePath(), JSON.stringify(state, null, 2), "utf8");
+    const file = windowStatePath();
+    cachedWindowState = state;
+    const save = Promise.resolve(pendingWindowSave).then(async () => {
+      await fsp.mkdir(path.dirname(file), { recursive: true });
+      await fsp.writeFile(file, JSON.stringify(state, null, 2), "utf8");
+    }).catch(() => {
+      // Window preferences are optional; a failed write must not poison the queue.
+    }).finally(() => {
+      if (pendingWindowSave === save) pendingWindowSave = undefined;
+    });
+    pendingWindowSave = save;
+    return save;
   } catch {
     // ignore persistence errors
   }
@@ -654,26 +703,24 @@ function setupIpcHandlers() {
     const params = payload?.params && typeof payload.params === "object" ? payload.params : {};
     if (method === "app.bootstrap") {
       const snapshot = await hostBridge.rpc(method, params);
-      requiresReconnect.delete(event.sender);
+      if (requiresReconnect.delete(event.sender) && browserClients.has(event.sender)) {
+        await hostBridge.rpc("browser.attach");
+      }
       return snapshot;
     }
     if (requiresReconnect.has(event.sender)) {
       throw new Error("请先重新连接本地 Agent。");
     }
     if (method === "browser.attach") {
-      setBrowserCommandOwner(event.sender.id);
-      event.sender.once("destroyed", () => {
-        if (browserCommandOwnerId === event.sender.id) setBrowserCommandOwner(null);
-      });
-    } else if (method === "browser.detach" && browserCommandOwnerId === event.sender.id) {
-      setBrowserCommandOwner(null);
-    } else if (
-      method === "browser.commandResult" &&
-      browserCommandOwnerId !== null &&
-      browserCommandOwnerId !== event.sender.id
-    ) {
-      // A non-owner window has no business answering a command routed elsewhere (I-BB2).
-      return { delivered: false };
+      attachBrowser(event.sender);
+    } else if (method === "browser.detach") {
+      detachBrowser(event.sender);
+      if (browserClients.size) return { attached: true };
+    } else if (method === "browser.commandResult") {
+      const route = browserRoutes.get(params.requestId);
+      if (route?.sender !== event.sender) return { delivered: false };
+      clearTimeout(route.timer);
+      browserRoutes.delete(params.requestId);
     }
     if (method === "chat.send" && params.attachments !== undefined) {
       const selected = pickedAttachments.get(event.sender);
@@ -1041,10 +1088,13 @@ async function runSmokeCheck(win) {
     await new Promise((r) => setTimeout(r, 250));
   }
 
+  if (process.argv.includes("--smoke-multi-window")) {
+    probe.routing = await require("./smoke-routing.cjs")(win, createMainWindow, sendBrowserCommand, browserRoutes);
+  }
   if (SCREENSHOT_PATH) {
     const img = await win.webContents.capturePage();
-    fs.mkdirSync(path.dirname(path.resolve(SCREENSHOT_PATH)), { recursive: true });
-    fs.writeFileSync(path.resolve(SCREENSHOT_PATH), img.toPNG());
+    await fsp.mkdir(path.dirname(path.resolve(SCREENSHOT_PATH)), { recursive: true });
+    await fsp.writeFile(path.resolve(SCREENSHOT_PATH), img.toPNG());
   }
 
   const ok =
@@ -1105,6 +1155,12 @@ app.on("before-quit", () => {
   if (SMOKE_TEMP_STATE_DIR && INITIAL_STATE_DIR === path.resolve(SMOKE_TEMP_STATE_DIR)) {
     try { fs.rmSync(SMOKE_TEMP_STATE_DIR, { recursive: true, force: true }); } catch {}
   }
+});
+
+app.on("will-quit", (event) => {
+  if (!pendingWindowSave) return;
+  event.preventDefault();
+  void pendingWindowSave.then(() => app.quit());
 });
 
 app.on("window-all-closed", () => {

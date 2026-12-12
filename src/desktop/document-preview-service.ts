@@ -6,86 +6,11 @@
 
 import { open, readFile, realpath, stat } from "node:fs/promises";
 import * as path from "node:path";
-import { parseDocument, runDocEngineCommand } from "../documents/parser.js";
 import type { DocumentAST, DocumentNode } from "../documents/types.js";
 import { isSensitiveWorkspaceFile } from "./workspace-service.js";
 
-export type DesktopDocumentFormat =
-  | "markdown"
-  | "code"
-  | "text"
-  | "json"
-  | "csv"
-  | "image"
-  | "pdf"
-  | "docx"
-  | "pptx"
-  | "xlsx"
-  | "binary";
-
-export interface DesktopDocumentHeading {
-  id: string;
-  level: number;
-  text: string;
-  line?: number;
-  page?: number | null;
-}
-
-export interface DesktopDocumentBlock {
-  id: string;
-  type: "heading" | "paragraph" | "table" | "figure" | "page_break";
-  text: string;
-  level?: number;
-  page?: number | null;
-  sectionPath?: string[];
-  rows?: string[][];
-}
-
-export interface DesktopSlidePreview {
-  slideNumber: number;
-  title: string;
-  blocks: DesktopDocumentBlock[];
-  imageCount: number;
-  tableCount: number;
-}
-
-export interface DesktopSheetPreview {
-  name: string;
-  rows: string[][];
-  totalRows: number;
-  totalCols: number;
-  truncated: boolean;
-}
-
-export interface DesktopDocumentPreview {
-  relativePath: string;
-  fullPath: string;
-  fileName: string;
-  extension: string;
-  format: DesktopDocumentFormat;
-  language: string;
-  size: number;
-  modifiedAt?: string;
-  truncated: boolean;
-  content?: string;
-  dataUrl?: string;
-  pageCount?: number | null;
-  headings?: DesktopDocumentHeading[];
-  blocks?: DesktopDocumentBlock[];
-  slides?: DesktopSlidePreview[];
-  sheets?: DesktopSheetPreview[];
-  warnings?: string[];
-  previewDegradedReason?: string;
-}
-
-export interface DesktopPdfPageRenderResult {
-  page: number;
-  pageCount: number;
-  width: number;
-  height: number;
-  scale: number;
-  dataUrl: string;
-}
+import type { DesktopDocumentHeading, DesktopDocumentBlock, DesktopSlidePreview, DesktopSheetPreview, DesktopDocumentPreview, DesktopPdfPageRenderResult } from "./protocol.js";
+export type { DesktopDocumentFormat, DesktopDocumentHeading, DesktopDocumentBlock, DesktopSlidePreview, DesktopSheetPreview, DesktopDocumentPreview, DesktopPdfPageRenderResult } from "./protocol.js";
 
 const IMAGE_MIME: Record<string, string> = {
   ".png": "image/png",
@@ -509,6 +434,7 @@ export async function previewDesktopDocument(
   if (extension === ".pdf" || extension === ".docx" || extension === ".pptx" || extension === ".xlsx") {
     const fmt = extension.slice(1) as "pdf" | "docx" | "pptx" | "xlsx";
     try {
+      const { parseDocument } = await import("../documents/parser.js");
       const ast = await parseDocument(realTarget, { cacheDir: stateDir });
       if (fmt === "pptx") {
         const slides = buildPptxSlides(ast);
@@ -647,6 +573,7 @@ export async function renderDesktopPdfPage(
     return cached;
   }
 
+  const { runDocEngineCommand } = await import("../documents/parser.js");
   const rendered = await runDocEngineCommand<DesktopPdfPageRenderResult & { ok?: boolean; error?: string }>(
     ["render-pdf-page", realTarget, String(clampedPage), String(clampedScale)],
     15_000

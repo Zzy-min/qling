@@ -3,15 +3,6 @@
 // ============================================================
 
 import type { Message, RawToolCall, ToolCall, ToolDefinition } from "../types.js";
-import type { ToolPipeline } from "../pipeline/hooks.js";
-import type { GuardConfig } from "../config.js";
-import type { Channel } from "../channels/types.js";
-import type { ApprovalGate } from "../guard/approval.js";
-import type { KnowledgeAgentAdapter } from "../knowledge-agent.js";
-import type { MemoryStore } from "../memory.js";
-import type { WorkflowRuntime } from "../workflow-runtime.js";
-import type { ContextCompactor } from "../context-compactor.js";
-import type { VerificationAgent } from "../pipeline/verification.js";
 import type { ExecutionEventBus } from "../execution/event-bus.js";
 import type { RecoveryController } from "../execution/recovery-controller.js";
 import type {
@@ -24,14 +15,8 @@ import type {
 } from "../execution/types.js";
 import { classifyFailure } from "../execution/failure-classifier.js";
 import { formatModelCallFailure, isModelRetryTerminal } from "../providers/model-retry.js";
-import type { ReflectionDecision } from "./tool-orchestrator.js";
-import type { LlmChatResponse } from "../providers/llm-client.js";
 import { findLastUserMessageContent } from "./system-prompt.js";
-import type { UsageLedger } from "../usage-ledger.js";
-import type { RunCheckpointStore } from "../runtime/run-checkpoint.js";
-import type { ToolDispatcher } from "../tools/index.js";
-import { RunEfficiencyGuard, type ProgressState, type RunEfficiencyOptions } from "./run-efficiency.js";
-import type { ProjectProfile } from "../runtime/project-profile.js";
+import { RunEfficiencyGuard } from "./run-efficiency.js";
 import { removeSyntheticMessage, upsertSyntheticMessage } from "./synthetic-messages.js";
 import { repairHistory } from "../context-history-repair.js";
 import { supersedeStaleObservations } from "../context-tool-hygiene.js";
@@ -44,14 +29,7 @@ import {
 import { assessTaskComplexity, DecisionLedger } from "./decision-engine.js";
 import type { ToolExecutionEvidenceItem } from "../session/outcome-evidence.js";
 import { formatTaskPlanMarkdown, isPlanRelevantToPrompt, loadWorkspaceTaskPlan } from "../plan/task-plan.js";
-import {
-  applyProviderUsage,
-  distillSuccessfulBashPractices,
-  isEmptyAssistantTurn,
-  logTurnTelemetry,
-  type TokenCounters,
-  type TurnTelemetry,
-} from "./loop-telemetry.js";
+import { applyProviderUsage, isEmptyAssistantTurn } from "./loop-telemetry.js";
 import {
   canWriteMidTurnCheckpoint,
   createThrottledSessionCheckpoint,

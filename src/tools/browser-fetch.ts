@@ -3,63 +3,13 @@
 // 基于 Playwright 的文档抓取工具，支持 JS 渲染与分页摘要
 // ============================================================
 
-import { ToolDefinition, ToolResult } from "../types.js";
+import { ToolResult } from "../types.js";
 import type * as PlaywrightModule from "playwright";
 import { appendGuardAudit, checkUrlFetchPolicy } from "../guard.js";
 import { guardConfigFromEnv } from "../config.js";
 import { toolError } from "./error-utils.js";
 
-export const browserFetchTool: ToolDefinition = {
-  name: "browser_fetch",
-  description: "Fetch and summarize content from JavaScript-heavy websites using a real browser.",
-  longDescription: `高级网页抓取工具。使用 Chromium 内核加载页面，支持单页应用 (SPA) 与 JS 动态渲染。
-
-**使用场景**:
-- 抓取现代技术文档（如 React, Next.js 官网）
-- 提取需要等待加载的动态数据
-- 获取网页的清晰文本摘要（自动过滤广告与杂质）
-
-**约束**:
-- 仅限文档检索与公开信息获取。
-- 网络检查覆盖主文档与页面资源；不运行 iframe、弹出窗口或后台 Worker。
-- 不支持登录、表单提交或任何交互式自动化。`,
-  parameters: {
-    type: "object",
-    properties: {
-      url: {
-        type: "string",
-        description: "The URL of the website to fetch",
-      },
-      wait_for: {
-        type: "string",
-        description: "Optional CSS selector to wait for before extracting content",
-      }
-    },
-    required: ["url"],
-  },
-  paramSchema: {
-    url: {
-      type: "string",
-      description: "要访问的网页 URL。",
-      pattern: "^https?://",
-      required: true,
-    },
-    wait_for: {
-      type: "string",
-      description: "可选的 CSS 选择器。等待该元素出现后再提取内容，适用于异步加载页面。",
-    }
-  },
-  examples: [
-    'browser_fetch url="https://playwright.dev/docs/intro"',
-    'browser_fetch url="https://nextjs.org/docs" wait_for=".prose"',
-  ],
-  scenes: ["web", "research", "documentation"],
-  priority: 8,
-  readOnly: true,
-  destructive: false,
-  concurrencySafe: false, // 浏览器操作较重，建议顺序执行
-  effortHint: "high",
-};
+export { browserFetchTool } from "./manifest.js";
 
 export async function runBrowserFetch(args: {
   url: string;

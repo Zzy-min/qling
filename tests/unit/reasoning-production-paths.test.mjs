@@ -29,7 +29,7 @@ function fixture(t) {
 async function execute(workspaceDir, roots, calls, overrides = {}) {
   const messages = [{ role: "user", content: "Modify report.md and run the requested local checks." }];
   const result = await runWithRuntimeRoots(roots, () => executePreparedTools({
-    pipeline: { execute: async (call, dispatch) => dispatch(call) },
+    pipeline: { isPlanMode: () => false, execute: async (call, dispatch) => dispatch(call) },
     tools: [], guardConfig: { enabled: false }, channel: null, approvalGate: {},
     knowledgeAdapter: { onToolCall() {}, onToolResult() {} }, memoryStore: { link() {} },
     workspaceDir, fileStateDir: roots.fileStateDir, workflowRuntime: {},

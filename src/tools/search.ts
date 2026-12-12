@@ -8,7 +8,7 @@ import { readdir, readFile, stat } from "fs/promises";
 import { existsSync, Dirent } from "fs";
 import { basename, join, relative } from "path";
 import { execFile } from "child_process";
-import { ToolDefinition, ToolResult } from "../types.js";
+import { ToolResult } from "../types.js";
 import { getErrorMessage, toolError, toolSuccess } from "./error-utils.js";
 import { getRuntimeRootsFromEnv, isWithinAllowedRoots, resolveToolPath } from "../runtime-paths.js";
 
@@ -34,103 +34,7 @@ const DEFAULT_IGNORES = new Set([
   "obj",
 ]);
 
-export const searchTool: ToolDefinition = {
-  name: "search",
-  description:
-    "Search file contents (grep) or find files by name (glob). Returns matching lines with file paths and line numbers, or file paths only.",
-  longDescription: `搜索文件内容或按名称查找文件。**不会修改任何文件**。
-
-**两种模式**:
-
-1. **内容搜索**（target="content"，默认）:
-   - 用正则表达式在文件中搜索
-   - 返回匹配的行号和内容
-   - 支持文件类型过滤（file_glob）
-   - 支持上下文行（context）
-
-2. **文件搜索**（target="files"）:
-   - 用 glob 模式查找文件名
-   - 返回匹配的文件路径列表`,
-  parameters: {
-    type: "object",
-    properties: {
-      pattern: {
-        type: "string",
-        description: "Regex pattern for content search, or glob pattern for file search",
-      },
-      path: {
-        type: "string",
-        description: "Directory or file to search in (default: current directory)",
-      },
-      target: {
-        type: "string",
-        enum: ["content", "files"],
-        description: "Search target: 'content' for grep, 'files' for file name search",
-      },
-      file_glob: {
-        type: "string",
-        description: "Filter files by glob pattern (e.g. '*.ts', '*.json')",
-      },
-      context: {
-        type: "number",
-        description: "Context lines around matches (default: 0)",
-      },
-      limit: {
-        type: "number",
-        description: "Max results to return (default: 50)",
-      },
-    },
-    required: ["pattern"],
-  },
-  paramSchema: {
-    pattern: {
-      type: "string",
-      description: "搜索模式。内容搜索用正则表达式，文件搜索用 glob 模式。",
-      minLength: 1,
-    },
-    path: {
-      type: "string",
-      description: "搜索路径。默认当前目录。",
-    },
-    target: {
-      type: "string",
-      description: "搜索目标：content=内容搜索（grep），files=文件名搜索（find）",
-      enum: ["content", "files"],
-      default: "content",
-    },
-    file_glob: {
-      type: "string",
-      description: "文件类型过滤，如 *.ts, *.json",
-    },
-    context: {
-      type: "number",
-      description: "匹配行的上下文行数。默认 0。",
-      minimum: 0,
-      maximum: 10,
-      default: 0,
-    },
-    limit: {
-      type: "number",
-      description: "最大返回结果数。默认 50。",
-      minimum: 1,
-      maximum: 200,
-      default: 50,
-    },
-  },
-  examples: [
-    'search pattern="TODO" file_glob="*.ts"',
-    'search pattern="export.*function" path="src/"',
-    'search pattern="*.json" target="files"',
-    'search pattern="error" context=2 limit=20',
-  ],
-  seeAlso: ["read", "bash"],
-  scenes: ["coding", "data"],
-  priority: 8,
-  readOnly: true,
-  destructive: false,
-  concurrencySafe: true,
-  effortHint: "low",
-};
+export { searchTool } from "./manifest.js";
 
 export async function runSearch(args: {
   pattern: string;
@@ -192,6 +96,67 @@ export async function runSearch(args: {
   }
 }
 
+// rg separates file names with NUL; git --heading prints the path once.
+function formatGrep(stdout: string, context: number, limit: number, gitRoot?: string, glob?: string): ToolResult {
+  const matcher = glob ? globToRegExp(glob, process.platform === "win32" ? "i" : "") : null;
+  const blocks: string[][] = [];
+  let file = "";
+  const recent: string[] = [];
+  let previous = 0;
+  let active: Array<{ until: number; block: string[] }> = [];
+  let truncated = false;
+  for (const raw of stdout.split(/\r?\n/)) {
+    if (!raw) {
+      if (gitRoot) file = "";
+      continue;
+    }
+    if (gitRoot && !file) {
+      file = join(gitRoot, raw);
+      previous = 0;
+      continue;
+    }
+    if (raw === "--") continue;
+    const separator = gitRoot ? -1 : raw.indexOf("\0");
+    const match = /^(\d+)([:-])(.*)$/.exec(raw.slice(separator + 1));
+    if (!match || (!gitRoot && separator < 0)) continue;
+    if (!gitRoot) {
+      const path = raw.slice(0, separator);
+      if (file !== path) previous = 0;
+      file = path;
+    }
+    if (!file || (matcher && !matcher.test(basename(file)))) continue;
+    const line = Number(match[1]);
+    if (!previous || line !== previous + 1) {
+      recent.length = 0;
+      active = [];
+    }
+    previous = line;
+    const content = match[3];
+    const plain = truncateSearchLine(`    ${line}: ${content}`);
+    if (context) {
+      active = active.filter(item => item.until >= line);
+      for (const item of active) item.block.push(plain);
+    }
+    if (match[2] === ":") {
+      if (blocks.length >= limit) truncated = true;
+      else if (!context) blocks.push([truncateSearchLine(`${file}:${line}:${content}`)]);
+      else {
+        const block = [`${file}:${line}:`, ...recent, truncateSearchLine(`  > ${line}: ${content}`)];
+        blocks.push(block);
+        active.push({ block, until: line + context });
+      }
+    }
+    if (truncated && !active.length) break;
+    if (context) {
+      recent.push(plain);
+      if (recent.length > context) recent.shift();
+    }
+  }
+  if (!blocks.length) return toolSuccess("No matches found.");
+  const suffix = truncated ? `\n... (truncated at ${limit} results)` : "";
+  return toolSuccess(`${blocks.length}${truncated ? "+" : ""} match(es):\n${blocks.flat().join("\n")}${suffix}`);
+}
+
 async function searchWithRipgrep(
   absPath: string,
   pattern: string,
@@ -220,7 +185,7 @@ async function searchWithRipgrep(
         args.push("--glob", fileGlob);
       }
     } else {
-      args.push("--line-number", "--with-filename");
+      args.push("--line-number", "--with-filename", "--null");
       if (context > 0) {
         args.push("-C", String(context));
       }
@@ -238,6 +203,7 @@ async function searchWithRipgrep(
         return;
       }
 
+      if (target === "content") return resolve(formatGrep(stdout, context, limit));
       const rawLines = stdout.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
       if (rawLines.length === 0) {
         resolve(toolSuccess("No matches found."));
@@ -259,72 +225,6 @@ async function searchWithRipgrep(
         return;
       }
 
-      // Parse and format content matches uniformly to match Node fallback
-      const parsedLines: { file: string; line: number; isMatch: boolean; content: string }[] = [];
-      for (const line of rawLines) {
-        const m = line.match(/^(.*?)([:-])(\d+)\2(.*)$/);
-        if (m) {
-          parsedLines.push({
-            file: m[1],
-            isMatch: m[2] === ":",
-            line: parseInt(m[3], 10),
-            content: m[4],
-          });
-        }
-      }
-
-      if (context <= 0) {
-        const truncated = parsedLines.length > limit;
-        const sliced = parsedLines.slice(0, limit);
-        const suffix = truncated ? `\n... (truncated at ${limit} results)` : "";
-        const formatted = sliced
-          .map((pl) => truncateSearchLine(`${pl.file}:${pl.line}:${pl.content}`))
-          .join("\n");
-        resolve(toolSuccess(`${truncated ? `${limit}+` : parsedLines.length} match(es):\n${formatted}${suffix}`));
-        return;
-      }
-
-      // Group context blocks
-      const fileGroups = new Map<string, typeof parsedLines>();
-      for (const pl of parsedLines) {
-        if (!fileGroups.has(pl.file)) {
-          fileGroups.set(pl.file, []);
-        }
-        fileGroups.get(pl.file)!.push(pl);
-      }
-
-      const formattedBlocks: string[] = [];
-      let matchCount = 0;
-      let truncated = false;
-
-      for (const [file, fileLines] of fileGroups.entries()) {
-        fileLines.sort((a, b) => a.line - b.line);
-        const matchesInFile = fileLines.filter(l => l.isMatch);
-
-        for (const matchLine of matchesInFile) {
-          matchCount++;
-          if (matchCount > limit) {
-            truncated = true;
-            break;
-          }
-
-          const start = matchLine.line - context;
-          const end = matchLine.line + context;
-          const blockLines = fileLines.filter(l => l.line >= start && l.line <= end);
-
-          const block: string[] = [`${file}:${matchLine.line}:`];
-          for (const bl of blockLines) {
-            const marker = bl.line === matchLine.line ? ">" : " ";
-            block.push(`  ${marker} ${bl.line}: ${bl.content}`);
-          }
-          formattedBlocks.push(block.join("\n"));
-        }
-
-        if (truncated) break;
-      }
-
-      const suffix = truncated ? `\n... (truncated at ${limit} results)` : "";
-      resolve(toolSuccess(`${truncated ? `${limit}+` : matchCount} match(es):\n${formattedBlocks.join("\n")}${suffix}`));
     });
   });
 }
@@ -412,7 +312,7 @@ async function searchWithGitGrep(
         resolve(toolSuccess(`Found ${truncated ? `${limit}+` : matched.length} file(s):\n${sliced.join("\n")}${suffix}`));
       });
     } else {
-      args = ["grep", "-n", "-I", "--no-color"];
+      args = ["-c", "core.quotePath=false", "grep", "--heading", "--break", "-n", "-I", "--no-color"];
       if (context > 0) {
         args.push("-C", String(context));
       }
@@ -424,90 +324,7 @@ async function searchWithGitGrep(
           return;
         }
 
-        const rawLines = stdout.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-        if (rawLines.length === 0) {
-          resolve(toolSuccess("No matches found."));
-          return;
-        }
-
-        const parsedLines: { file: string; line: number; isMatch: boolean; content: string }[] = [];
-        const flags = process.platform === "win32" ? "i" : "";
-        const fileMatcher = fileGlob ? globToRegExp(fileGlob, flags) : null;
-
-        for (const line of rawLines) {
-          const m = line.match(/^(.*?)([:-])(\d+)\2(.*)$/);
-          if (m) {
-            const relativeFile = m[1];
-            const absFile = join(absPath, relativeFile);
-            if (fileMatcher && !fileMatcher.test(basename(absFile))) {
-              continue;
-            }
-            parsedLines.push({
-              file: absFile,
-              isMatch: m[2] === ":",
-              line: parseInt(m[3], 10),
-              content: m[4],
-            });
-          }
-        }
-
-        if (parsedLines.length === 0) {
-          resolve(toolSuccess("No matches found."));
-          return;
-        }
-
-        if (context <= 0) {
-          const truncated = parsedLines.length > limit;
-          const sliced = parsedLines.slice(0, limit);
-          const suffix = truncated ? `\n... (truncated at ${limit} results)` : "";
-          const formatted = sliced
-            .map((pl) => truncateSearchLine(`${pl.file}:${pl.line}:${pl.content}`))
-            .join("\n");
-          resolve(toolSuccess(`${truncated ? `${limit}+` : parsedLines.length} match(es):\n${formatted}${suffix}`));
-          return;
-        }
-
-        // Group context blocks
-        const fileGroups = new Map<string, typeof parsedLines>();
-        for (const pl of parsedLines) {
-          if (!fileGroups.has(pl.file)) {
-            fileGroups.set(pl.file, []);
-          }
-          fileGroups.get(pl.file)!.push(pl);
-        }
-
-        const formattedBlocks: string[] = [];
-        let matchCount = 0;
-        let truncated = false;
-
-        for (const [file, fileLines] of fileGroups.entries()) {
-          fileLines.sort((a, b) => a.line - b.line);
-          const matchesInFile = fileLines.filter(l => l.isMatch);
-
-          for (const matchLine of matchesInFile) {
-            matchCount++;
-            if (matchCount > limit) {
-              truncated = true;
-              break;
-            }
-
-            const start = matchLine.line - context;
-            const end = matchLine.line + context;
-            const blockLines = fileLines.filter(l => l.line >= start && l.line <= end);
-
-            const block: string[] = [`${file}:${matchLine.line}:`];
-            for (const bl of blockLines) {
-              const marker = bl.line === matchLine.line ? ">" : " ";
-              block.push(`  ${marker} ${bl.line}: ${bl.content}`);
-            }
-            formattedBlocks.push(block.join("\n"));
-          }
-
-          if (truncated) break;
-        }
-
-        const suffix = truncated ? `\n... (truncated at ${limit} results)` : "";
-        resolve(toolSuccess(`${truncated ? `${limit}+` : matchCount} match(es):\n${formattedBlocks.join("\n")}${suffix}`));
+        resolve(formatGrep(stdout, context, limit, absPath, fileGlob));
       });
     }
   });
@@ -623,7 +440,7 @@ async function searchContentNative(
 
 function formatMatch(filePath: string, lines: string[], matchIndex: number, context: number): string {
   if (context <= 0) {
-    return `${filePath}:${matchIndex + 1}:${lines[matchIndex]}`;
+    return truncateSearchLine(`${filePath}:${matchIndex + 1}:${lines[matchIndex]}`);
   }
 
   const start = Math.max(0, matchIndex - context);
@@ -631,7 +448,7 @@ function formatMatch(filePath: string, lines: string[], matchIndex: number, cont
   const block: string[] = [`${filePath}:${matchIndex + 1}:`];
   for (let i = start; i <= end; i++) {
     const marker = i === matchIndex ? ">" : " ";
-    block.push(`  ${marker} ${i + 1}: ${lines[i]}`);
+    block.push(truncateSearchLine(`  ${marker} ${i + 1}: ${lines[i]}`));
   }
   return block.join("\n");
 }

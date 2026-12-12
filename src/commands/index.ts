@@ -376,15 +376,6 @@ export function findSlashCompletion(prefix: string, limit = 5): SlashCommandCata
   return matched.slice(0, Math.max(0, limit));
 }
 
-export function formatSlashCompletionHint(prefix: string, width = 80): string[] {
-  const matches = findSlashCompletion(prefix, 5);
-  if (matches.length === 0) return [];
-  const commandList = matches.map((item) => item.name).join("  ");
-  const line = `补全    : ${commandList}    Tab 补全`;
-  const safeWidth = Math.max(30, Math.floor(Number(width) || 80));
-  return [line.length > safeWidth ? line.slice(0, safeWidth - 1) + "…" : line];
-}
-
 export function formatSlashCommandPanel(prefix: string, selectedIndex = 0, width = 80, limit = 8): string[] {
   const t = getLocalizedText();
   const matches = findSlashCompletion(prefix, limit);

@@ -156,54 +156,39 @@ export function hydrateDesktopMessagesFromRaw(rawMessages: Message[]): DesktopCh
 }
 
 export function hydrateTimelineFromTrace(sessionId: string, events: ExecutionEvent[]): DesktopTimelineNode[] {
-  return events.slice(-MAX_TIMELINE_NODES).map((ev, idx) => {
-    const status = mapExecutionEventToTimelineStatus(ev);
-    const kind: DesktopTimelineNode["kind"] = ev.tool
-      ? "tool"
-      : ev.category
-        ? "error"
-        : ev.decisionStage
-          ? "plan"
-          : ev.recoveryAction
-            ? "retry"
-            : ev.completionStatus
-              ? "verdict"
-              : "run";
-    return {
-      id: ev.eventId || `trace-${idx}`,
-      sessionId,
-      runId: ev.runId || "trace",
-      title: timelineTitleForEvent(ev),
-      status,
-      kind,
-      toolName: ev.tool,
-      toolCallId: ev.toolCallId,
-      inputSummary: ev.toolTarget,
-      errorReason: ev.category,
-      stage: ev.decisionStage ?? ev.stage,
-      startedAt: ev.timestamp || Date.now(),
-      durationMs: ev.durationMs,
-      rawEvent: ev,
-    };
-  });
+  return events.slice(-MAX_TIMELINE_NODES).map((ev, idx) =>
+    timelineNodeForEvent(sessionId, ev, ev.runId || "trace", `trace-${idx}`));
 }
 
-export function parseToolResultPayload(name: string, output: string): {
-  toolName: string;
-  text: string;
-  durationMs: number;
-} {
-  try {
-    const parsed = JSON.parse(output) as Record<string, unknown>;
-    if (parsed && typeof parsed === "object" && "output" in parsed) {
-      return {
-        toolName: typeof parsed.tool === "string" ? parsed.tool : name,
-        text: String(parsed.output ?? output),
-        durationMs: typeof parsed.duration === "number" ? parsed.duration : 0,
-      };
-    }
-  } catch {
-    // plain text output
-  }
-  return { toolName: name, text: output, durationMs: 0 };
+export function timelineNodeForEvent(
+  sessionId: string, ev: ExecutionEvent, runId: string, fallbackId: string,
+): DesktopTimelineNode {
+  const status = mapExecutionEventToTimelineStatus(ev);
+  const kind: DesktopTimelineNode["kind"] = ev.tool
+    ? "tool"
+    : ev.category
+      ? "error"
+      : ev.decisionStage
+        ? "plan"
+        : ev.recoveryAction
+          ? "retry"
+          : ev.completionStatus
+            ? "verdict"
+            : "run";
+  return {
+    id: ev.eventId || fallbackId,
+    sessionId,
+    runId,
+    title: timelineTitleForEvent(ev),
+    status,
+    kind,
+    toolName: ev.tool,
+    toolCallId: ev.toolCallId,
+    inputSummary: ev.toolTarget,
+    errorReason: ev.category,
+    stage: ev.decisionStage ?? ev.stage,
+    startedAt: ev.timestamp || Date.now(),
+    durationMs: ev.durationMs,
+    rawEvent: ev,
+  };
 }

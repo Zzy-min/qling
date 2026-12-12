@@ -1,12 +1,71 @@
 import test from "node:test";
+
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
+import syncFs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
 import { ALL_TOOLS, buildToolRegistry, createToolDispatcher } from "../../dist/tools/index.js";
 import { runWithRuntimeRoots } from "../../dist/runtime-paths.js";
 import { selectToolsForRequest } from "../../dist/harness/tool-capability.js";
+
+test("already canceled calls never reach controllers, catalog calls receive the combined signal", async () => {
+  const parent = new AbortController(), call = new AbortController();
+  let received, ran = false;
+  const dispatch = createToolDispatcher({
+    signal: () => parent.signal,
+    computerUse: { execute: async () => { ran = true; return { output: "" }; } },
+    mcpRegistry: {
+      getCatalogTool: () => ({ serverName: "demo", name: "list" }),
+      callTool: async (_server, _tool, _args, signal) => { received = signal; return { output: "ok" }; },
+    },
+  });
+  await dispatch({ id: "a", name: "use_tool", arguments: { name: "demo", arguments: {} } }, call.signal);
+  parent.abort();
+  assert.equal(received?.aborted, true);
+  const canceled = await dispatch({ id: "b", name: "computer_use", arguments: {} }, call.signal);
+  assert.equal(ran, false);
+  assert.equal(canceled.error.code, "TOOL_CANCELED");
+});
+
+test("dispatcher does not search PATH for desktop drivers on unrelated requests", async (t) => {
+  const original = syncFs.existsSync;
+  const probes = [];
+  const spy = t.mock.method(syncFs, "existsSync", file => {
+    if (/cua-driver(?:\.exe)?$/i.test(String(file))) probes.push(file);
+    return original(file);
+  });
+  syncBuiltinESMExports();
+  try {
+    const dispatch = createToolDispatcher({ allowedNames: new Set(["read"]) });
+    const reply = await dispatch({ name: "computer_use", id: "deny", arguments: {} });
+    assert.equal(reply.error.code, "TOOL_NOT_ALLOWED");
+    await dispatch.close();
+    assert.equal(probes.length, 0);
+  } finally {
+    spy.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
+test("closing an idle dispatcher prevents later desktop startup", async () => {
+  const dispatch = createToolDispatcher({
+    computerUseConfig: { enabled: true, driverPath: "", stateDir: os.tmpdir() },
+  });
+  await dispatch.close();
+  const response = await dispatch({ name: "computer_use", id: "late", arguments: { action: "invalid" } });
+  assert.match(response.output, /COMPUTER_USE_CLOSED/);
+});
+
+test("only registered names resolve to built-in handlers", async () => {
+  const dispatch = createToolDispatcher();
+  for (const name of ["constructor", "toString", "__proto__"]) {
+    const reply = await dispatch({ name, id: name, arguments: {} });
+    assert.equal(reply.error?.code, "TOOL_NOT_FOUND");
+  }
+});
 
 test("tool registry: static disable takes effect", () => {
   const tools = buildToolRegistry({

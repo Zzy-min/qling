@@ -3,6 +3,7 @@ import type { Message, PromptCacheEnvelope, ToolDefinition, RawToolCall } from '
 import { toResponsesUserContent } from '../providers/multimodal.js';
 import { extractProviderUsage } from '../token-usage.js';
 import type { LlmChatResponse, LlmStreamCallbacks } from './llm-types.js';
+import { readNextStreamChunk } from "./stream-reader.js";
 import { resolveStreamIdleMs } from './model-retry.js';
 
 export function responsesPayload(input: { model: string; systemPrompt: string; messages: Message[]; tools: ToolDefinition[]; promptCache?: PromptCacheEnvelope }): Record<string, unknown> {
@@ -66,7 +67,7 @@ export async function streamResponses(client: AxiosInstance, payload: Record<str
   const idleMs = resolveStreamIdleMs();
   try {
     while (true) {
-      const next = await nextChunk(iterator, stream, input.signal, idleMs);
+      const next = await readNextStreamChunk(iterator, idleMs, input.signal, stream, "Responses");
       if (next.done) break;
       buffer += decoder.decode(next.value, { stream: true });
       if (buffer.length > 8 * 1024 * 1024 || content.length > 16 * 1024 * 1024 || [...calls.values()].reduce((n, c) => n + (c.arguments?.length ?? 0), 0) > 8 * 1024 * 1024) throw Error('Responses stream exceeds limit');
@@ -95,15 +96,4 @@ export async function streamResponses(client: AxiosInstance, payload: Record<str
     // An accepted account SSE turn must never be replayed by the outer retry loop.
     throw Object.assign(error instanceof Error ? error : Error('Responses stream failed'), { nonReplayable: true });
   } finally { stream.destroy?.(); }
-}
-function nextChunk(iterator: AsyncIterator<Uint8Array>, stream: { destroy?: () => void }, signal: AbortSignal | undefined, idleMs: number): Promise<IteratorResult<Uint8Array>> {
-  return new Promise((resolve, reject) => {
-    let done = false; let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (fn: () => void) => { if (done) return; done = true; if (timer) clearTimeout(timer); signal?.removeEventListener('abort', abort); fn(); };
-    const abort = () => finish(() => { stream.destroy?.(); reject(Object.assign(Error('LLM request canceled'), { name: 'AgentRunCanceledError' })); });
-    if (signal?.aborted) { abort(); return; }
-    signal?.addEventListener('abort', abort, { once: true });
-    if (idleMs) timer = setTimeout(() => finish(() => { stream.destroy?.(); reject(Object.assign(Error('Responses stream idle timeout'), { code: 'stream_interrupted' })); }), idleMs);
-    iterator.next().then(v => finish(() => resolve(v)), e => finish(() => reject(e)));
-  });
 }

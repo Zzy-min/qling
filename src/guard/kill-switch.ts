@@ -3,7 +3,8 @@
 // 独立于 LLM 循环，支持内存锁定、环境变量与持久化 kill-switch.json 控制。
 // ============================================================
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -89,8 +90,7 @@ function isTruthyEnv(value: string | undefined): boolean {
 
 interface CachedDiskState {
   state: KillSwitchState | null;
-  mtimeMs: number;
-  size: number;
+  stats: ReturnType<typeof statSync>;
 }
 
 export class KillSwitchController {
@@ -123,10 +123,10 @@ export class KillSwitchController {
       };
     }
     if (this.latchedState?.active) {
-      return this.latchedState;
+      return { ...this.latchedState };
     }
     const fromDisk = this.readStateFile();
-    return fromDisk ?? { active: false };
+    return fromDisk ? { ...fromDisk } : { active: false };
   }
 
   /** Reads (and caches) the persisted latch; a corrupt file fails closed and is cached as such. */
@@ -135,13 +135,16 @@ export class KillSwitchController {
     let stats: ReturnType<typeof statSync>;
     try {
       stats = statSync(this.stateFilePath);
-    } catch {
-      // Missing file (or an unreadable path) means "not engaged"; drop any stale cache.
+    } catch (error) {
       this.diskCache = null;
-      return null;
+      return (error as NodeJS.ErrnoException).code === "ENOENT"
+        ? null
+        : { active: true, reason: "unreadable_kill_switch_file", triggeredBy: "disk" };
     }
     const cached = this.diskCache;
-    if (cached && cached.mtimeMs === stats.mtimeMs && cached.size === stats.size) {
+    const prev = cached?.stats;
+    if (cached && prev && prev.dev === stats.dev && prev.ino === stats.ino &&
+        prev.ctimeMs === stats.ctimeMs && prev.mtimeMs === stats.mtimeMs && prev.size === stats.size) {
       return cached.state;
     }
     let state: KillSwitchState | null;
@@ -151,7 +154,7 @@ export class KillSwitchController {
     } catch {
       state = { active: true, reason: "corrupt_kill_switch_file", triggeredBy: "disk" };
     }
-    this.diskCache = { state, mtimeMs: stats.mtimeMs, size: stats.size };
+    this.diskCache = { state, stats };
     return state;
   }
 
@@ -166,14 +169,14 @@ export class KillSwitchController {
       triggeredAt: new Date().toISOString(),
       triggeredBy,
     };
-    this.latchedState = next;
+    this.latchedState = { ...next };
     this.diskCache = null;
     if (this.stateFilePath) {
       // Temp file + rename: a crash mid-write must never leave a half-written latch that later
       // reads back as "kill switch off" (I-KS).
       const dir = path.dirname(this.stateFilePath);
       await mkdir(dir, { recursive: true });
-      const tmpPath = path.join(dir, `.kill-switch-${process.pid}-${Date.now().toString(36)}.tmp`);
+      const tmpPath = path.join(dir, `.kill-switch-${randomUUID()}.tmp`);
       try {
         await writeFile(tmpPath, JSON.stringify(next, null, 2) + "\n", "utf8");
         await rename(tmpPath, this.stateFilePath);
@@ -188,7 +191,7 @@ export class KillSwitchController {
   async reset(): Promise<KillSwitchState> {
     this.latchedState = null;
     this.diskCache = null;
-    if (this.stateFilePath && existsSync(this.stateFilePath)) {
+    if (this.stateFilePath) {
       await rm(this.stateFilePath, { force: true });
     }
     // Report what the gate will actually do: with QLING_KILL_SWITCH=1 the switch stays engaged

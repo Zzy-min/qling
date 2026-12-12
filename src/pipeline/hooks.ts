@@ -2,6 +2,8 @@
 // 轻灵 - Pipeline Hook 系统（参考 Claude Code 5.x Hook 架构）
 // ============================================================
 
+import { TaskRunner } from "../utils/task-graph.js";
+import { assertActive } from "../utils/task-lifecycle.js";
 import {
   ToolCall,
   ToolResult,
@@ -31,81 +33,6 @@ import { getPermissionGrantStore } from "../guard/permission-grants.js";
 import { splitShell, unwrap } from "../guard/shell-split.js";
 import { fingerprintToolArguments } from "../guard/approval-fingerprint.js";
 import { computerActionSchema, isComputerObservation, isBlockedComputerKey, normalizeComputerKeys } from "../computer-use/schema.js";
-
-// --- 0. 动态工具选择器（<30 工具限制 + 场景路由）---
-
-const MAX_TOOLS_DEFAULT = 30;
-
-export class DynamicToolSelector {
-  constructor(
-    private allTools: ToolDefinition[],
-    private maxTools: number = MAX_TOOLS_DEFAULT
-  ) {}
-
-  /**
-   * 根据场景选择工具子集。
-   * 策略：
-   * 1. activeScene 中声明的工具优先
-   * 2. 未声明场景的工具（通用工具如 read/write）始终保留
-   * 3. 按 priority 排序后截断到 maxTools
-   */
-  selectForScene(activeScene: string): ToolDefinition[] {
-    if (this.allTools.length <= this.maxTools) {
-      return this.allTools;
-    }
-
-    const scored = this.allTools.map((tool) => {
-      let score = tool.priority ?? 5;
-
-      // 场景匹配加 20 分
-      if (tool.scenes?.includes(activeScene)) {
-        score += 20;
-      }
-
-      // 核心工具（read/write/bash）不受场景限制
-      const coreTools = ["read", "write", "bash"];
-      if (coreTools.includes(tool.name)) {
-        score += 50;
-      }
-
-      return { tool, score };
-    });
-
-    scored.sort((a, b) => b.score - a.score);
-    return scored.slice(0, this.maxTools).map((s) => s.tool);
-  }
-
-  /**
-   * 根据任务类型关键词选择工具。
-   * 关键词匹配 scenes 或 name。
-   */
-  selectByKeywords(keywords: string[]): ToolDefinition[] {
-    if (this.allTools.length <= this.maxTools) {
-      return this.allTools;
-    }
-
-    const scored = this.allTools.map((tool) => {
-      let score = tool.priority ?? 5;
-      for (const kw of keywords) {
-        if (tool.name.includes(kw)) score += 10;
-        if (tool.scenes?.some((s) => s.includes(kw))) score += 5;
-        if (tool.description.toLowerCase().includes(kw.toLowerCase())) score += 2;
-      }
-      return { tool, score };
-    });
-
-    scored.sort((a, b) => b.score - a.score);
-    return scored.slice(0, this.maxTools).map((s) => s.tool);
-  }
-
-  getAll(): ToolDefinition[] {
-    return this.allTools;
-  }
-
-  getCount(): number {
-    return this.allTools.length;
-  }
-}
 
 // --- 1. Dangerous Pattern Registry ---
 
@@ -404,7 +331,7 @@ export class HookManager {
     else if (name === "PostToolUseFailure") this.failureHooks.push(handler as FailureHandler);
   }
 
-  async runPreHook(ctx: ToolHookContext, sessionId?: string): Promise<HookResult> {
+  async runPreHook(ctx: ToolHookContext, sessionId?: string, signal?: AbortSignal): Promise<HookResult> {
     // 一次性审批凭据只覆盖 ask，不允许绕过 deny / rate limit / 危险分类。
     const approved =
       Boolean(ctx.approvedToolCallId) &&
@@ -586,39 +513,27 @@ export class HookManager {
     }
 
     // 4. Custom pre-hooks
-    for (const handler of this.preHooks) {
+    const stop = await TaskRunner.serial(this.preHooks, async handler => {
       const result = await handler(ctx);
       if (result.decision === "deny") return result;
-      if (result.decision === "ask") {
-        if (approved) continue;
-        if (ctx.toolName !== "bg_reconcile" && getPermissionGrantStore().hasAllow(ctx.toolName, ctx.arguments, sessionId)) continue;
+      if (result.decision === "ask" && !approved &&
+          (ctx.toolName === "bg_reconcile" || !getPermissionGrantStore().hasAllow(ctx.toolName, ctx.arguments, sessionId))) {
         return result;
       }
-    }
-
-    return { decision: "allow" };
+    }, signal);
+    return stop ?? { decision: "allow" };
   }
 
   async runPostHook(ctx: ToolHookContext, result: ToolResult): Promise<void> {
-    for (const handler of this.postHooks) {
-      await handler(ctx, result);
-    }
+    await TaskRunner.serial(this.postHooks, async handler => { await handler(ctx, result); });
   }
 
   async runFailureHook(ctx: ToolHookContext, error: Error): Promise<void> {
-    for (const handler of this.failureHooks) {
-      await handler(ctx, error);
-    }
+    await TaskRunner.serial(this.failureHooks, async handler => { await handler(ctx, error); });
   }
 }
 
 // --- 4. Tool Pipeline Orchestrator（3.3 节）---
-
-export interface PipelineContext {
-  toolCall: ToolCall;
-  toolDef: ToolDefinition | undefined;
-  hookCtx: ToolHookContext;
-}
 
 export class ToolPipeline {
   private sessionId: string | null = null;
@@ -645,6 +560,7 @@ export class ToolPipeline {
     runner: (tc: ToolCall, signal?: AbortSignal) => Promise<ToolResult>,
     options: { approvedToolCallId?: string; approvedArgsHash?: string; signal?: AbortSignal } = {}
   ): Promise<ToolResult> {
+    assertActive(undefined, options.signal);
     const def = this.toolDefs.find((t) => t.name === toolCall.name);
     const governance = evaluateGovernanceGate(toolCall.name, toolCall.arguments);
     if (!governance.allowed) {
@@ -662,7 +578,8 @@ export class ToolPipeline {
     const hookCtx = this.buildHookContext(toolCall, def, options.approvedToolCallId, options.approvedArgsHash);
 
     // 1. PreHook（含 Permission Matrix + Rate Limiter + Speculative Classifier）
-    const preResult = await this.hookManager.runPreHook(hookCtx, this.sessionId ?? undefined);
+    const preResult = await this.hookManager.runPreHook(hookCtx, this.sessionId ?? undefined, options.signal);
+    assertActive(undefined, options.signal);
 
     if (preResult.decision === "deny") {
       console.error(`🚫 [Pipeline] 工具 ${toolCall.name} 被 Hook 拦截: ${preResult.blockingError}`);

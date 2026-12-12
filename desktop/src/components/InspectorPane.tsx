@@ -216,6 +216,16 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   const visibleTimeline = filteredTimeline.slice(start, end);
 
   const diffFiles = gitDiff?.files ?? [];
+  const getDiff = useMemo(() => {
+    const cache = new Map<string, ReturnType<typeof parseFileDiff>>();
+    return (path: string) => {
+      const hit = cache.get(path);
+      if (hit) return hit;
+      const result = parseFileDiff(gitDiff?.diffByPath[path] ?? "");
+      cache.set(path, result);
+      return result;
+    };
+  }, [gitDiff]);
   const filteredDiffFiles = useMemo(() => {
     const q = diffQuery.trim().toLowerCase();
     if (!q) return diffFiles;
@@ -808,9 +818,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
                   const expanded = isFileExpanded(file.relativePath, idx);
                   const { fileName, dirName } = splitRelativePath(file.relativePath);
                   const badge = fileStatusBadge(file.status);
-                  const rawDiff = gitDiff?.diffByPath[file.relativePath] ?? "";
-                  const parsed = useMemoSafeDiff(rawDiff);
-                  const hunks = parseDiffHunks(rawDiff);
+                  const { parsed, hunks } = expanded ? getDiff(file.relativePath) : { parsed: [], hunks: [] };
                   let hunkCursor = -1;
                   let sbsHunkCursor = -1;
                   const showAllLines = Boolean(expandedDiffLines[file.relativePath]);
@@ -1101,6 +1109,6 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
   );
 };
 
-function useMemoSafeDiff(rawDiff: string) {
-  return parseUnifiedDiff(rawDiff).filter((line) => !line.isMeta);
+function parseFileDiff(rawDiff: string) {
+  return { parsed: parseUnifiedDiff(rawDiff).filter(line => !line.isMeta), hunks: parseDiffHunks(rawDiff) };
 }

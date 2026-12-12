@@ -601,6 +601,7 @@ describe("Stage 5 & 7: Context Compaction Retention, Main-Loop Self-Check Interc
         loggingFormat: "json",
         compactor: new ContextCompactor(8000, "gpt-4o"),
         pipeline: {
+          isPlanMode: () => false,
           execute: async (call) => {
             if (call.name === "write") {
               await fs.writeFile(targetFile, String(call.arguments.content ?? ""), "utf8");

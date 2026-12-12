@@ -7,13 +7,16 @@ import { execFile } from "node:child_process";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { promisify } from "node:util";
 import { TaskCostLedger } from "../metrics/task-cost-ledger.js";
 import { startSweBenchContainer, stopSweBenchContainer } from "./swebench-container.js";
 
 const execFileAsync = promisify(execFile);
 const THIS_DIR = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_CLI_ENTRY = path.resolve(THIS_DIR, "../index.js");
+const DEFAULT_CLI_ENTRY = path.join(
+  path.dirname(createRequire(import.meta.url).resolve("@qlingzzy/qling/package.json")), "dist/index.js"
+);
 const DEFAULT_CONTAINER_EXEC_SCRIPT = path.resolve(
   THIS_DIR,
   "../../benchmarks/swebench/container_test_exec.mjs",

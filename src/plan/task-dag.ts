@@ -5,9 +5,12 @@
 // progress-preserving adaptive replanning, and side-effect reconciliation.
 // ============================================================
 
+import { TaskGraph, TaskRunner } from "../utils/task-graph.js";
+import { afterInterruption } from "../utils/task-lifecycle.js";
 import { existsSync } from "node:fs";
 import * as path from "node:path";
 import { atomicWriteJson, readJsonWithBackup } from "../persistence/atomic-json.js";
+import { checkpoint, withJournal } from "../persistence/task-journal.js";
 
 export type TaskNodeLevel = "mission" | "milestone" | "subtask" | "action";
 export type TaskNodeStatus = "pending" | "running" | "verified" | "failed" | "blocked" | "skipped";
@@ -35,6 +38,7 @@ export interface TaskDagNode {
   resourceKeys: string[];
   artifactRefs: string[];
   failureReason?: string;
+  blockedByDependency?: string;
   updatedAt: number;
 }
 
@@ -79,7 +83,18 @@ export interface RecoveryReconciliationReport {
   verifiedNodeIds: string[];
 }
 
+function copyNode(node: TaskDagNode): TaskDagNode {
+  return {
+    ...node,
+    preconditions: [...node.preconditions], dependsOn: [...node.dependsOn],
+    inputs: [...node.inputs], outputs: [...node.outputs],
+    resourceKeys: [...node.resourceKeys], artifactRefs: [...node.artifactRefs],
+  };
+}
+
 export class TaskDag {
+  private revision = 0;
+  private propagationOrder?: TaskDagNode[];
   private readonly nodes = new Map<string, TaskDagNode>();
   private readonly replanHistory: TaskDagReplanRecord[] = [];
   public readonly dagId: string;
@@ -97,16 +112,15 @@ export class TaskDag {
   static fromState(state: TaskDagState): TaskDag {
     const dag = new TaskDag(state.missionId, state.dagId, state.createdAt);
     dag.updatedAt = state.updatedAt;
+    let ordered = true;
     for (const node of state.nodes) {
-      dag.nodes.set(node.id, {
-        ...node,
-        preconditions: [...node.preconditions],
-        dependsOn: [...node.dependsOn],
-        inputs: [...node.inputs],
-        outputs: [...node.outputs],
-        resourceKeys: [...node.resourceKeys],
-        artifactRefs: [...node.artifactRefs],
-      });
+      if (!node.id?.trim()) throw Error("Step ID cannot be empty");
+      if (dag.nodes.has(node.id)) throw Error(`Duplicate step ID: ${node.id}`);
+      if (ordered && node.dependsOn.some(id => !dag.nodes.has(id))) ordered = false;
+      dag.nodes.set(node.id, copyNode(node));
+    }
+    if (!ordered) {
+      dag.propagationOrder = new TaskGraph([...dag.nodes.values()]).ordered();
     }
     dag.replanHistory.push(...state.replanHistory.map((r) => ({ ...r })));
     return dag;
@@ -145,17 +159,18 @@ export class TaskDag {
       updatedAt: Date.now(),
     };
     this.nodes.set(node.id, node);
+    this.propagationOrder?.push(node);
     this.updatedAt = Date.now();
-    return { ...node };
+    return copyNode(node);
   }
 
   getNode(id: string): TaskDagNode | undefined {
     const n = this.nodes.get(id);
-    return n ? { ...n } : undefined;
+    return n ? copyNode(n) : undefined;
   }
 
   listNodes(): TaskDagNode[] {
-    return Array.from(this.nodes.values()).map((n) => ({ ...n }));
+    return Array.from(this.nodes.values(), copyNode);
   }
 
   /**
@@ -163,37 +178,12 @@ export class TaskDag {
    * respecting maxConcurrent and avoiding conflicting write resourceKeys.
    */
   getRunnableNodes(maxConcurrent = 4): TaskDagNode[] {
-    const cap = Number.isFinite(maxConcurrent) ? Math.max(1, Math.floor(maxConcurrent)) : 4;
-    const runningNodes = Array.from(this.nodes.values()).filter((n) => n.status === "running");
-    const slots = Math.max(0, cap - runningNodes.length);
-    if (slots === 0) return [];
-
-    const lockedResources = new Set<string>();
-    for (const rn of runningNodes) {
-      if (rn.sideEffect !== "none") {
-        for (const rk of rn.resourceKeys) lockedResources.add(rk);
-      }
-    }
-
-    const selected: TaskDagNode[] = [];
-    for (const node of this.nodes.values()) {
-      if (selected.length >= slots) break;
-      if (node.status !== "pending") continue;
-      if (node.sideEffectStatus === "unknown" && !node.idempotent) continue;
-
-      const depsSatisfied = node.dependsOn.every((depId) => this.nodes.get(depId)?.status === "verified");
-      if (!depsSatisfied) continue;
-
-      // Resource conflict protection for mutating nodes
-      if (node.sideEffect !== "none" && node.resourceKeys.some((rk) => lockedResources.has(rk))) {
-        continue;
-      }
-      if (node.sideEffect !== "none") {
-        for (const rk of node.resourceKeys) lockedResources.add(rk);
-      }
-      selected.push({ ...node });
-    }
-    return selected;
+    return TaskRunner.ready(this.nodes, {
+      maxConcurrent,
+      pending: n => n.status === "pending" && (n.sideEffectStatus !== "unknown" || n.idempotent),
+      verified: "verified",
+      locks: n => n.sideEffect === "none" ? [] : n.resourceKeys,
+    }).map(copyNode);
   }
 
   markRunning(id: string): TaskDagNode {
@@ -204,14 +194,17 @@ export class TaskDag {
     if (node.sideEffectStatus === "unknown" && !node.idempotent) {
       throw new Error(`Refusing blind re-execution of node '${id}' with unknown non-idempotent side effect`);
     }
-    const unmet = node.dependsOn.filter((depId) => this.nodes.get(depId)?.status !== "verified");
+    const unmet = TaskRunner.unmet(node, this.nodes, "verified");
     if (unmet.length > 0) {
       throw new Error(`Cannot start node '${id}'; unmet dependencies: ${unmet.join(", ")}`);
     }
+    const retrying = node.status === "failed" || node.status === "blocked";
     node.status = "running";
+    delete node.blockedByDependency;
+    if (retrying) this.propagateDependencyFailures();
     node.updatedAt = Date.now();
     this.updatedAt = node.updatedAt;
-    return { ...node };
+    return copyNode(node);
   }
 
   markVerified(id: string, evidence: string, artifactRefs: string[] = []): TaskDagNode {
@@ -219,7 +212,10 @@ export class TaskDag {
     if (!evidence.trim()) {
       throw new Error(`markVerified('${id}') requires non-empty verification evidence`);
     }
+    const recovering = node.status === "blocked" || node.status === "failed";
     node.status = "verified";
+    delete node.blockedByDependency;
+    delete node.failureReason;
     node.verificationEvidence = evidence;
     node.sideEffectStatus = node.sideEffect === "none" ? "none" : "committed";
     if (artifactRefs.length > 0) {
@@ -227,7 +223,8 @@ export class TaskDag {
     }
     node.updatedAt = Date.now();
     this.updatedAt = node.updatedAt;
-    return { ...node };
+    if (recovering) this.propagateDependencyFailures();
+    return copyNode(node);
   }
 
   markFailed(
@@ -245,30 +242,29 @@ export class TaskDag {
     node.updatedAt = Date.now();
     this.updatedAt = node.updatedAt;
     const propagatedBlockedIds = this.propagateDependencyFailures();
-    return { node: { ...node }, propagatedBlockedIds };
+    return { node: copyNode(node), propagatedBlockedIds };
   }
 
   propagateDependencyFailures(): string[] {
     const newlyBlocked: string[] = [];
-    let changed = true;
-    while (changed) {
-      changed = false;
-      for (const node of this.nodes.values()) {
-        if (node.status !== "pending") continue;
-        const failedOrBlockedDep = node.dependsOn.find((depId) => {
-          const st = this.nodes.get(depId)?.status;
-          return st === "failed" || st === "blocked";
-        });
-        if (failedOrBlockedDep) {
-          node.status = "blocked";
-          node.failureReason = `blocked by upstream dependency '${failedOrBlockedDep}'`;
-          node.updatedAt = Date.now();
-          newlyBlocked.push(node.id);
-          changed = true;
-        }
-      }
+    for (const node of this.propagationOrder ?? this.nodes.values()) {
+      // Older v1 snapshots only recorded the generated reason. Never unblock
+      // independent policy holds or writes that still require reconciliation.
+      const inherited = node.status === "blocked" && node.sideEffectStatus !== "unknown" &&
+        (node.blockedByDependency !== undefined || node.failureReason?.startsWith("blocked by upstream dependency '"));
+      if (node.status !== "pending" && !inherited) continue;
+      const cause = node.dependsOn.find(id => {
+        const status = this.nodes.get(id)?.status;
+        return status === "failed" || status === "blocked";
+      });
+      if (!cause && !inherited) continue;
+      if (cause && inherited && cause === node.blockedByDependency) continue;
+      node.status = cause ? "blocked" : "pending";
+      node.blockedByDependency = cause;
+      node.failureReason = cause ? `blocked by upstream dependency '${cause}'` : undefined;
+      this.updatedAt = node.updatedAt = Date.now();
+      if (cause && !inherited) newlyBlocked.push(node.id);
     }
-    if (newlyBlocked.length > 0) this.updatedAt = Date.now();
     return newlyBlocked;
   }
 
@@ -286,6 +282,21 @@ export class TaskDag {
       if (node.sideEffectStatus === "unknown") preservedUnknownSideEffectIds.push(node.id);
     }
 
+    // Check the complete edit before mutating any node. New nodes still require
+    // their dependencies to exist when added, just as in addNode().
+    const proposed = new Map<string, Pick<TaskDagNode, "id" | "dependsOn">>(this.nodes);
+    for (const spec of replacements) {
+      const current = this.nodes.get(spec.id);
+      if (current?.status === "verified" || (current?.sideEffectStatus === "unknown" && !current.idempotent)) continue;
+      const previous = proposed.get(spec.id);
+      const dependsOn = spec.dependsOn ?? previous?.dependsOn ?? [];
+      if (!previous && dependsOn.some(id => !proposed.has(id))) {
+        throw Error(`Unknown dependency for new node '${spec.id}'`);
+      }
+      proposed.set(spec.id, { id: spec.id, dependsOn });
+    }
+    const order = new TaskGraph([...proposed.values()]).ordered().map(node => node.id);
+
     for (const spec of replacements) {
       const existing = this.nodes.get(spec.id);
       if (existing) {
@@ -298,6 +309,7 @@ export class TaskDag {
         existing.outputs = [...(spec.outputs ?? existing.outputs)];
         existing.verificationCriteria = spec.verificationCriteria ?? existing.verificationCriteria;
         existing.status = "pending";
+        delete existing.blockedByDependency;
         existing.failureReason = undefined;
         existing.updatedAt = Date.now();
         addedOrUpdatedIds.push(existing.id);
@@ -307,6 +319,8 @@ export class TaskDag {
       }
     }
 
+    this.propagationOrder = order.map(id => this.requireNode(id));
+    this.propagateDependencyFailures();
     const record: TaskDagReplanRecord = {
       timestamp: Date.now(),
       reason,
@@ -325,46 +339,29 @@ export class TaskDag {
    * - Running read-only/idempotent nodes reset to pending for safe resume.
    */
   reconcileAfterInterruption(): RecoveryReconciliationReport {
-    const safeToResumeNodeIds: string[] = [];
-    const requiresExternalReconciliationIds: string[] = [];
-    const blockedByDependencyIds: string[] = [];
-    const verifiedNodeIds: string[] = [];
-
+    // Settle interrupted work and propagate failures before classifying any node.
     for (const node of this.nodes.values()) {
-      if (node.status === "verified") {
-        verifiedNodeIds.push(node.id);
-      } else if (node.status === "running") {
-        if (node.sideEffect !== "none" && !node.idempotent) {
-          node.status = "blocked";
-          node.sideEffectStatus = "unknown";
-          node.failureReason = "interrupted_with_unknown_side_effect";
-          node.updatedAt = Date.now();
-          requiresExternalReconciliationIds.push(node.id);
-        } else {
-          node.status = "pending";
-          node.updatedAt = Date.now();
-          safeToResumeNodeIds.push(node.id);
-        }
-      } else if (node.sideEffectStatus === "unknown" && !node.idempotent) {
-        requiresExternalReconciliationIds.push(node.id);
-      } else if (node.status === "pending") {
-        safeToResumeNodeIds.push(node.id);
-      } else if (node.status === "blocked") {
-        blockedByDependencyIds.push(node.id);
+      if (node.status !== "running") continue;
+      node.status = afterInterruption(node.sideEffect !== "none" && !node.idempotent, "pending");
+      if (node.status === "blocked") {
+        node.sideEffectStatus = "unknown";
+        node.failureReason = "interrupted_with_unknown_side_effect";
       }
+      this.updatedAt = node.updatedAt = Date.now();
     }
-
-    const extraBlocked = this.propagateDependencyFailures();
-    for (const id of extraBlocked) {
-      if (!blockedByDependencyIds.includes(id)) blockedByDependencyIds.push(id);
-    }
-
-    return {
-      safeToResumeNodeIds,
-      requiresExternalReconciliationIds,
-      blockedByDependencyIds,
-      verifiedNodeIds,
+    this.propagateDependencyFailures();
+    const report: RecoveryReconciliationReport = {
+      safeToResumeNodeIds: [], requiresExternalReconciliationIds: [],
+      blockedByDependencyIds: [], verifiedNodeIds: [],
     };
+    for (const node of this.nodes.values()) {
+      if (node.status === "verified") report.verifiedNodeIds.push(node.id);
+      else if (node.sideEffectStatus === "unknown" && !node.idempotent) {
+        report.requiresExternalReconciliationIds.push(node.id);
+      } else if (node.status === "pending") report.safeToResumeNodeIds.push(node.id);
+      else if (node.status === "blocked") report.blockedByDependencyIds.push(node.id);
+    }
+    return report;
   }
 
   acknowledgeReconciledNode(id: string, alreadyCommitted: boolean, evidence: string): TaskDagNode {
@@ -374,10 +371,12 @@ export class TaskDag {
     }
     node.sideEffectStatus = "none";
     node.status = "pending";
+    delete node.blockedByDependency;
     node.failureReason = undefined;
     node.updatedAt = Date.now();
     this.updatedAt = node.updatedAt;
-    return { ...node };
+    this.propagateDependencyFailures();
+    return copyNode(node);
   }
 
   toState(): TaskDagState {
@@ -393,17 +392,40 @@ export class TaskDag {
   }
 
   async save(stateDir: string): Promise<string> {
+    if (!/^[\w.-]+$/.test(this.missionId)) throw Error("Invalid DAG mission identifier");
     const filePath = path.join(stateDir, "dags", `${this.missionId}.dag.json`);
-    await atomicWriteJson(filePath, this.toState());
+    const state = this.toState();
+    this.revision = withJournal(path.join(stateDir, "tasks.sqlite"), journal =>
+      journal.saveSnapshot("dag:" + this.missionId, state, this.revision));
+    await atomicWriteJson(filePath, state, { backup: true });
     return filePath;
   }
 
   static async load(stateDir: string, missionId: string): Promise<TaskDag | null> {
+    if (!/^[\w.-]+$/.test(missionId)) return null;
+    const database = path.join(stateDir, "tasks.sqlite");
+    const row = existsSync(database) && withJournal(database, journal => journal.getRun("dag:" + missionId));
+    if (row) {
+      const saved = checkpoint<TaskDagState>(row);
+      if (saved.missionId !== missionId || saved.version !== 1) throw Error("Invalid DAG checkpoint");
+      const dag = TaskDag.fromState(saved);
+      dag.revision = row.lastSeq;
+      return dag;
+    }
     const filePath = path.join(stateDir, "dags", `${missionId}.dag.json`);
     if (!existsSync(filePath)) return null;
-    const state = (await readJsonWithBackup<TaskDagState>(filePath))?.value;
-    if (!state || state.version !== 1 || !Array.isArray(state.nodes)) return null;
-    return TaskDag.fromState(state);
+    const snapshot = await readJsonWithBackup<TaskDagState>(filePath);
+    const state = snapshot?.value;
+    if (!state || state.missionId !== missionId || state.version !== 1 || !Array.isArray(state.nodes)) return null;
+    const dag = TaskDag.fromState(state);
+    if (snapshot?.source === "backup") {
+      // The lost primary may have started a write after this snapshot.
+      for (const node of dag.nodes.values()) {
+        if (node.status === "pending" && node.sideEffect !== "none" && !node.idempotent) node.status = "running";
+      }
+      dag.reconcileAfterInterruption();
+    }
+    return dag;
   }
 
   private requireNode(id: string): TaskDagNode {

@@ -465,7 +465,7 @@ src/
   dashboard-web/         Dashboard 前端
   desktop/               桌面端桥接服务、文档预览服务、审批代理与 Computer Use 服务
   documents/             文档解析、OOXML/PDF 结构完整性校验与渲染支持
-  eval/                  评测运行器与判分逻辑
+  eval/                  评测运行器与判分逻辑（模块版为独立包）
   execution/             事件、失败分类、恢复与 RunOutcome
   git/                   Git 集成
   guard/                 权限、过滤、速率限制与审计
@@ -504,6 +504,8 @@ docs/superpowers/        设计规格、实施计划与评审记录
 ```bash
 npm install
 npm run build          # clean + tsc + dashboard:build
+npm run pack:modules   # 生成核心和五个可选 npm 包，见 docs/modules.md
+npm run pack:offline   # 同平台离线包，包含本机 ABI 对应的运行依赖
 npm test               # 全量单元测试
 npm run test:smoke     # 进程级冒烟
 npm run desktop:build  # 后端 + 桌面端渲染器
@@ -590,6 +592,7 @@ SDK 直接创建 Agent 和子代理仍默认使用固定 `maxIterations` 预算�
 - [Computer Use（实验，默认关闭）](docs/computer-use.md)
 - [OTEL 元数据边界](docs/otel.md)
 - [架构分层](docs/architecture-layers.md)
+- [源码审计与优化报告](docs/qling.html)（基于 `7e53a982` 的历史分析，下载后用浏览器离线打开；优化目标未经实测）
 - [1.5.0 源码状态与发布待办](docs/release-1.5.0.md)
 - [1.4.1 发布记录](docs/release-1.4.1.md)
 - [版本记录](CHANGELOG.md)

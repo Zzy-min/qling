@@ -6,7 +6,6 @@ import { readFile, writeFile, mkdir } from "fs/promises";
 import { existsSync } from "fs";
 import * as os from "os";
 import * as path from "path";
-import type { McpPreset } from "./presets.js";
 import { getMcpPreset } from "./presets.js";
 
 export interface StoredMcpServer {
@@ -167,13 +166,4 @@ export function mergeMcpServers(
   store: McpStoreFile
 ): Record<string, StoredMcpServer> {
   return { ...store.servers, ...base };
-}
-
-export function presetToStored(preset: McpPreset): StoredMcpServer {
-  return {
-    ...preset.server,
-    args: [...preset.server.args],
-    env: preset.server.env ? { ...preset.server.env } : undefined,
-    preset: preset.id,
-  };
 }

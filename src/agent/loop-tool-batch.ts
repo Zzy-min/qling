@@ -469,6 +469,7 @@ export async function executeToolBatchStep(ctx: ToolBatchStepContext): Promise<T
     workspaceDir: host.workspaceDir,
     observations,
     runCommand: host.runVerificationCommand,
+    signal: host.signal,
     recoveryController: host.recoveryController,
     executionEventBus: host.executionEventBus,
     emit: host.emit,

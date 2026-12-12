@@ -326,22 +326,6 @@ export function normalizeEvidenceOutput(value: string): string {
     .trim();
 }
 
-function isSingleNarrowBashCommand(args: Record<string, unknown>): boolean {
-  const rawCommand = String(args.command ?? args.cmd ?? "").trim();
-  const command = rawCommand.replace(
-    /\s+(?:2>&1\s*)?\|\s*(?:tail|head)\s+(?:-n\s+|-)?\d+\s*$/i,
-    ""
-  );
-  if (!command || /[\r\n;&|<>`]|\$\(/.test(command)) return false;
-  if (/(?:^|\s)(?:--fix(?:-dry-run)?|--write|--output(?:-file)?(?:=|\s)|--junitxml(?:=|\s)|-o(?:\s|$))/i.test(command)) {
-    return false;
-  }
-  if (/^tsc(?:\s|$)/i.test(command) && !/(?:^|\s)--noemit(?:\s|$)/i.test(command)) {
-    return false;
-  }
-  return /^(?:(?:python|python3)\s+-m\s+)?(?:pytest|py\.test)(?:\s|$)|^(?:npm|pnpm)\s+(?:run\s+)?test(?:\s|$)|^yarn\s+test(?:\s|$)|^(?:cargo|go)\s+test(?:\s|$)|^mvnw?\s+test(?:\s|$)|^gradlew?\s+test(?:\s|$)|^(?:tsc|eslint|ruff|mypy)(?:\s|$)|^git\s+(?:diff|status|grep|show|log)(?:\s|$)|^(?:rg|grep|findstr|select-string|get-content|where|which)(?:\s|$)|^(?:node|python|python3|npm|pnpm|yarn|cargo|go|java)\s+--?version(?:\s|$)/i.test(command);
-}
-
 function normalizeText(value: unknown): string {
   return String(value ?? "")
     .toLowerCase()

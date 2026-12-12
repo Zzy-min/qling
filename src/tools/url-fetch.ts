@@ -1,4 +1,4 @@
-import type { ToolDefinition, ToolResult } from "../types.js";
+import type { ToolResult } from "../types.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 import { appendGuardAudit, checkUrlFetchPolicy, redactText } from "../guard.js";
 import { guardConfigFromEnv } from "../config.js";
@@ -6,82 +6,7 @@ import { guardConfigFromEnv } from "../config.js";
 const MAX_BODY_CHARS = 200_000;
 const MAX_BODY_BYTES = MAX_BODY_CHARS * 4;
 
-export const urlFetchTool: ToolDefinition = {
-  name: "url_fetch",
-  description:
-    "Fetch HTTP/HTTPS resources with Guard policy (allowlist, private IP block, redirect policy, redaction).",
-  longDescription: `结构化网络请求工具，受 Guard 策略约束。
-
-**主要能力**:
-- 仅允许命中的 URL 前缀（默认 https://）
-- 可拦截私网/本地 IP
-- 默认跟随重定向（可用 follow_redirects=false 关闭）
-- 输出内容自动脱敏
-
-**注意**:
-- 不限定具体业务接口；由任务与用户指定 URL
-- 展示数据时写明来源与时间字段；多源冲突时说明差异，勿编造
-- 非 2xx 可换 URL 重试；HTML 大页优先找更干净的数据接口（若存在）`,
-  parameters: {
-    type: "object",
-    properties: {
-      url: { type: "string", description: "Target URL (http/https)" },
-      method: { type: "string", description: "HTTP method (GET/POST/PUT/PATCH/DELETE)" },
-      headers: { type: "object", description: "Request headers" },
-      body: { type: "string", description: "Request body text" },
-      timeout_seconds: { type: "number", description: "Request timeout in seconds (default: 30)" },
-      follow_redirects: {
-        type: "boolean",
-        description: "Follow HTTP redirects (default true when guard allows)",
-      },
-    },
-    required: ["url"],
-  },
-  paramSchema: {
-    url: {
-      type: "string",
-      description: "目标 URL（建议 https://）",
-      minLength: 8,
-    },
-    method: {
-      type: "string",
-      description: "HTTP 方法",
-      enum: ["GET", "POST", "PUT", "PATCH", "DELETE"],
-      default: "GET",
-    },
-    headers: {
-      type: "object",
-      description: "请求头对象",
-    },
-    body: {
-      type: "string",
-      description: "请求体文本",
-    },
-    timeout_seconds: {
-      type: "number",
-      description: "超时秒数，默认 30，最大 120",
-      minimum: 1,
-      maximum: 120,
-      default: 30,
-    },
-    follow_redirects: {
-      type: "boolean",
-      description: "是否跟随重定向（默认 true；仅当 guard 允许时生效）",
-      default: true,
-    },
-  },
-  examples: [
-    'url_fetch url="https://example.com"',
-    'url_fetch url="https://api.example.com/v1/data"',
-  ],
-  scenes: ["web", "data"],
-  seeAlso: ["search", "read"],
-  priority: 6,
-  readOnly: true,
-  destructive: false,
-  concurrencySafe: true,
-  effortHint: "low",
-};
+export { urlFetchTool } from "./manifest.js";
 
 export async function runUrlFetch(args: {
   url: string;

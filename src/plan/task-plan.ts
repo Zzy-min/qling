@@ -1,9 +1,12 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { TaskGraph, TaskRunner } from "../utils/task-graph.js";
+import { assertActive, canceled } from "../utils/task-lifecycle.js";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { getRuntimeRootsFromEnv, resolveEffectiveWorkspace, resolveWorkspaceStatePath } from "../runtime-paths.js";
 import type { ExecutionStrategyTier } from "../execution/types.js";
-import { enqueueFileOperation } from "../persistence/atomic-json.js";
+import { atomicWriteTextSync, enqueueFileOperation } from "../persistence/atomic-json.js";
+import { checkpoint, withJournal } from "../persistence/task-journal.js";
 
 export type TaskPlanStatus =
   | "pending"
@@ -110,77 +113,12 @@ export function hashPlanObjective(objective: string): string {
 export function validatePlanDependencies(
   steps: ReadonlyArray<Pick<TaskPlanStep, "id" | "dependsOn">>
 ): { ok: boolean; error?: string; topologicalOrder: string[] } {
-  const idSet = new Set<string>();
-  for (const step of steps) {
-    if (!step.id || !step.id.trim()) {
-      return { ok: false, error: "Step ID cannot be empty", topologicalOrder: [] };
-    }
-    if (idSet.has(step.id)) {
-      return { ok: false, error: `Duplicate step ID: ${step.id}`, topologicalOrder: [] };
-    }
-    idSet.add(step.id);
+  try {
+    const topologicalOrder = new TaskGraph(steps).ordered().map(step => step.id);
+    return { ok: true, topologicalOrder };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error), topologicalOrder: [] };
   }
-
-  for (const step of steps) {
-    for (const dep of step.dependsOn) {
-      if (!idSet.has(dep)) {
-        return {
-          ok: false,
-          error: `Step "${step.id}" depends on unknown step "${dep}"`,
-          topologicalOrder: [],
-        };
-      }
-      if (dep === step.id) {
-        return {
-          ok: false,
-          error: `Step "${step.id}" cannot depend on itself`,
-          topologicalOrder: [],
-        };
-      }
-    }
-  }
-
-  const inDegree = new Map<string, number>();
-  const adjacency = new Map<string, string[]>();
-  for (const step of steps) {
-    inDegree.set(step.id, step.dependsOn.length);
-    adjacency.set(step.id, []);
-  }
-  for (const step of steps) {
-    for (const dep of step.dependsOn) {
-      adjacency.get(dep)?.push(step.id);
-    }
-  }
-
-  const queue: string[] = [];
-  for (const step of steps) {
-    if ((inDegree.get(step.id) ?? 0) === 0) {
-      queue.push(step.id);
-    }
-  }
-
-  const topologicalOrder: string[] = [];
-  while (queue.length > 0) {
-    const current = queue.shift()!;
-    topologicalOrder.push(current);
-    for (const next of adjacency.get(current) ?? []) {
-      const nextDegree = (inDegree.get(next) ?? 1) - 1;
-      inDegree.set(next, nextDegree);
-      if (nextDegree === 0) {
-        queue.push(next);
-      }
-    }
-  }
-
-  if (topologicalOrder.length !== steps.length) {
-    return {
-      ok: false,
-      error: "Circular dependency detected in task plan steps",
-      topologicalOrder: [],
-    };
-  }
-
-  return { ok: true, topologicalOrder };
 }
 
 function normalizeSteps(inputs: (TaskPlanStepInput | string)[], now: number): TaskPlanStep[] {
@@ -210,21 +148,20 @@ function normalizeSteps(inputs: (TaskPlanStepInput | string)[], now: number): Ta
   });
 }
 
+const doneStatuses = ["completed", "skipped"] as const;
+
 /** Validate the whole proposed state, including dependents of a reopened prerequisite. */
 function assertPlanStepState(steps: ReadonlyArray<TaskPlanStep>): void {
   const validStatuses = new Set<TaskPlanStepStatus>([
     "pending", "in_progress", "verifying", "completed", "failed", "skipped", "blocked",
   ]);
-  const statusById = new Map(steps.map((step) => [step.id, step.status]));
+  const byId = new Map(steps.map(step => [step.id, step]));
   for (const step of steps) {
     if (!validStatuses.has(step.status)) {
       throw new Error(`Invalid plan step status for "${step.id}": ${String(step.status)}`);
     }
     if (step.status !== "in_progress" && step.status !== "verifying" && step.status !== "completed") continue;
-    const unmet = step.dependsOn.filter((id) => {
-      const status = statusById.get(id);
-      return status !== "completed" && status !== "skipped";
-    });
+    const unmet = TaskRunner.unmet(step, byId, doneStatuses);
     if (unmet.length > 0) {
       throw new Error(
         `Cannot set plan step "${step.id}" to ${step.status}: dependencies must be completed or explicitly skipped first: ${unmet.join(", ")}`,
@@ -233,51 +170,49 @@ function assertPlanStepState(steps: ReadonlyArray<TaskPlanStep>): void {
   }
 }
 
-export function derivePlanStatus(
-  steps: ReadonlyArray<TaskPlanStep>,
-  currentStatus: TaskPlanStatus = "pending"
-): TaskPlanStatus {
-  if (currentStatus === "canceled" || currentStatus === "waiting_approval") {
-    return currentStatus;
-  }
-  if (steps.length === 0) return "planning";
+function validateSteps(steps: TaskPlanStep[], replan = false) {
+  const validation = validatePlanDependencies(steps);
+  if (!validation.ok) throw new Error(`Invalid ${replan ? "replanned task" : "task plan"} dependencies: ${validation.error}`);
+  assertPlanStepState(steps);
+  return validation.topologicalOrder;
+}
 
-  const counts = {
-    completed: 0,
-    skipped: 0,
-    failed: 0,
-    blocked: 0,
-    verifying: 0,
-    inProgress: 0,
-    pending: 0,
+function orderSteps(steps: TaskPlanStep[], replan = false) {
+  const byId = new Map(steps.map(step => [step.id, step]));
+  return validateSteps(steps, replan).map((id, index) => {
+    const step = byId.get(id)!;
+    step.order = index + 1;
+    return step;
+  });
+}
+
+function cloneStep(step: TaskPlanStep) {
+  return { ...step, dependsOn: [...step.dependsOn], requiredTools: [...step.requiredTools] };
+}
+
+function planProgress(steps: readonly TaskPlanStep[]) {
+  const counts: Record<TaskPlanStepStatus, number> = {
+    completed: 0, skipped: 0, failed: 0, blocked: 0, verifying: 0, in_progress: 0, pending: 0,
   };
-  for (const step of steps) {
-    if (step.status === "completed") counts.completed++;
-    else if (step.status === "skipped") counts.skipped++;
-    else if (step.status === "failed") counts.failed++;
-    else if (step.status === "blocked") counts.blocked++;
-    else if (step.status === "verifying") counts.verifying++;
-    else if (step.status === "in_progress") counts.inProgress++;
-    else counts.pending++;
-  }
+  for (const step of steps) counts[step.status]++;
+  return { ...counts, done: counts.completed + counts.skipped, total: steps.length };
+}
 
-  const doneCount = counts.completed + counts.skipped;
-  if (doneCount === steps.length) {
-    return "completed";
+function statusFromProgress(p: ReturnType<typeof planProgress>, current: TaskPlanStatus): TaskPlanStatus {
+  if (current === "canceled" || current === "waiting_approval") return current;
+  if (!p.total) return "planning";
+  if (p.done === p.total) return "completed";
+  if (p.verifying) return "verifying";
+  if (!p.in_progress && !p.pending && (p.failed || p.blocked)) {
+    return p.done ? "partially_completed" : p.failed ? "failed" : "waiting_approval";
   }
-  if (counts.verifying > 0) {
-    return "verifying";
-  }
-  if (counts.failed > 0 && counts.inProgress === 0 && counts.pending === 0) {
-    return doneCount > 0 ? "partially_completed" : "failed";
-  }
-  if (counts.blocked > 0 && counts.inProgress === 0 && counts.pending === 0) {
-    return doneCount > 0 ? "partially_completed" : "waiting_approval";
-  }
-  if (counts.inProgress > 0 || doneCount > 0 || counts.failed > 0) {
-    return "running";
-  }
-  return "pending";
+  return p.in_progress || p.done || p.failed ? "running" : "pending";
+}
+
+export function derivePlanStatus(
+  steps: readonly TaskPlanStep[], currentStatus: TaskPlanStatus = "pending"
+): TaskPlanStatus {
+  return statusFromProgress(planProgress(steps), currentStatus);
 }
 
 export function createStructuredTaskPlan(input: {
@@ -293,17 +228,7 @@ export function createStructuredTaskPlan(input: {
   if (!objective) {
     throw new Error("Task plan objective cannot be empty");
   }
-  const steps = normalizeSteps(input.steps, now);
-  const validation = validatePlanDependencies(steps);
-  if (!validation.ok) {
-    throw new Error(`Invalid task plan dependencies: ${validation.error}`);
-  }
-  assertPlanStepState(steps);
-  const rankMap = new Map(validation.topologicalOrder.map((id, index) => [id, index + 1]));
-  for (const step of steps) {
-    step.order = rankMap.get(step.id) ?? step.order;
-  }
-  steps.sort((a, b) => a.order - b.order);
+  const steps = orderSteps(normalizeSteps(input.steps, now));
 
   const status = input.status ?? derivePlanStatus(steps, "pending");
   return {
@@ -321,15 +246,11 @@ export function createStructuredTaskPlan(input: {
 }
 
 export function getReadyPlanSteps(plan: StructuredTaskPlan): TaskPlanStep[] {
-  const statusById = new Map(plan.steps.map((s) => [s.id, s.status]));
-  return plan.steps.filter((step) => {
-    if (step.status !== "pending" && step.status !== "in_progress") {
-      return false;
-    }
-    return step.dependsOn.every((depId) => {
-      const depStatus = statusById.get(depId);
-      return depStatus === "completed" || depStatus === "skipped";
-    });
+  if (canceled(plan.status) || plan.status === "waiting_approval") return [];
+  return TaskRunner.ready(new Map(plan.steps.map(step => [step.id, step])), {
+    pending: step => step.status === "pending" || step.status === "in_progress",
+    maxConcurrent: plan.steps.length,
+    verified: doneStatuses,
   });
 }
 
@@ -346,42 +267,25 @@ export function updatePlanStepStatus(
   }
 ): StructuredTaskPlan {
   const now = update.now ?? Date.now();
+  assertActive(plan.status);
   const target = plan.steps.find((s) => s.id === stepId);
   if (!target) {
     throw new Error(`Plan step "${stepId}" not found in plan "${plan.planId}"`);
   }
-  const nextSteps = plan.steps.map((step) => {
-    if (step.id !== stepId) return { ...step, dependsOn: [...step.dependsOn], requiredTools: [...step.requiredTools] };
-    return {
-      ...step,
-      dependsOn: [...step.dependsOn],
-      requiredTools: [...step.requiredTools],
-      status: update.status,
-      ...(update.verificationEvidence !== undefined
-        ? { verificationEvidence: update.verificationEvidence }
-        : {}),
-      ...(update.failureReason !== undefined ? { failureReason: update.failureReason } : {}),
-      ...(update.expectedOutput !== undefined ? { expectedOutput: update.expectedOutput } : {}),
-      ...(update.acceptanceCriteria !== undefined
-        ? { acceptanceCriteria: update.acceptanceCriteria }
-        : {}),
-      updatedAt: now,
-    };
-  });
-
-  const validation = validatePlanDependencies(nextSteps);
-  if (!validation.ok) {
-    throw new Error(`Invalid task plan dependencies: ${validation.error}`);
+  const nextSteps = plan.steps.map(cloneStep);
+  const next = nextSteps[plan.steps.indexOf(target)];
+  next.status = update.status;
+  for (const key of ["verificationEvidence", "failureReason", "expectedOutput", "acceptanceCriteria"] as const) {
+    if (update[key] !== undefined) next[key] = update[key];
   }
-  assertPlanStepState(nextSteps);
+  validateSteps(nextSteps);
+  if (plan.status !== "waiting_approval" && next.status === target.status &&
+      next.verificationEvidence === target.verificationEvidence && next.failureReason === target.failureReason &&
+      next.expectedOutput === target.expectedOutput && next.acceptanceCriteria === target.acceptanceCriteria) return plan;
+  next.updatedAt = now;
 
   const nextStatus = derivePlanStatus(nextSteps, plan.status === "waiting_approval" ? "running" : plan.status);
-  return {
-    ...plan,
-    steps: nextSteps,
-    status: nextStatus,
-    updatedAt: now,
-  };
+  return derivePlan(plan, { steps: nextSteps, status: nextStatus, updatedAt: now });
 }
 
 /**
@@ -401,6 +305,7 @@ export function replanStructuredTaskPlan(
   }
 ): StructuredTaskPlan {
   const now = options.now ?? Date.now();
+  assertActive(plan.status);
   if (
     options.objective &&
     hashPlanObjective(options.objective) !== plan.baselineObjectiveHash &&
@@ -412,23 +317,17 @@ export function replanStructuredTaskPlan(
   }
 
   const oldPlanIds = new Set(plan.steps.map((s) => s.id));
-  const preservedSteps = plan.steps
-    .filter((step) => step.status === "completed")
-    .map((step) => ({
-      ...step,
-      dependsOn: [...step.dependsOn],
-      requiredTools: [...step.requiredTools],
-    }));
+  const preservedSteps = plan.steps.filter(step => step.status === "completed").map(cloneStep);
   const preservedIds = new Set(preservedSteps.map((s) => s.id));
 
   const candidateIncoming = normalizeSteps(options.newSteps, now).filter(
     (step) => !preservedIds.has(step.id)
   );
 
-  const combinedSteps: TaskPlanStep[] = [...preservedSteps, ...candidateIncoming];
-  const validIds = new Set(combinedSteps.map((s) => s.id));
+  const proposed = [...preservedSteps, ...candidateIncoming];
+  const validIds = new Set(proposed.map(s => s.id));
   const oldStatusById = new Map(plan.steps.map((step) => [step.id, step.status]));
-  for (const step of combinedSteps) {
+  for (const step of proposed) {
     // Pending replacements may drop old removed dependencies. Active/completed steps must
     // never become valid merely because an unresolved prerequisite was silently removed.
     step.dependsOn = step.dependsOn.filter((depId) => {
@@ -438,20 +337,10 @@ export function replanStructuredTaskPlan(
     });
   }
 
-  const validation = validatePlanDependencies(combinedSteps);
-  if (!validation.ok) {
-    throw new Error(`Invalid replanned task dependencies: ${validation.error}`);
-  }
-  assertPlanStepState(combinedSteps);
-  const rankMap = new Map(validation.topologicalOrder.map((id, index) => [id, index + 1]));
-  for (const step of combinedSteps) {
-    step.order = rankMap.get(step.id) ?? step.order;
-  }
-  combinedSteps.sort((a, b) => a.order - b.order);
+  const combinedSteps = orderSteps(proposed, true);
 
   const nextStatus = derivePlanStatus(combinedSteps, "running");
-  return {
-    ...plan,
+  return derivePlan(plan, {
     objective: options.allowObjectiveOverride && options.objective ? options.objective.trim() : plan.objective,
     steps: combinedSteps,
     status: nextStatus,
@@ -466,41 +355,15 @@ export function replanStructuredTaskPlan(
       },
     ],
     updatedAt: now,
-  };
+  });
 }
 
 export const replanTaskPlan = replanStructuredTaskPlan;
 
 export function summarizeTaskPlan(plan: StructuredTaskPlan): TaskPlanSummary {
-  let completedSteps = 0;
-  // No trusted per-step verifier is connected. Persisted/model-supplied strings,
-  // completed statuses and explicit skips are bookkeeping, not deterministic evidence.
-  const verifiedSteps = 0;
-  let pendingSteps = 0;
-  let inProgressSteps = 0;
-  let failedSteps = 0;
-  let blockedSteps = 0;
-  const unmetStepIds: string[] = [];
-
-  for (const step of plan.steps) {
-    if (step.status === "completed" || step.status === "skipped") {
-      completedSteps++;
-    } else if (step.status === "pending") {
-      pendingSteps++;
-      unmetStepIds.push(step.id);
-    } else if (step.status === "in_progress" || step.status === "verifying") {
-      inProgressSteps++;
-      unmetStepIds.push(step.id);
-    } else if (step.status === "failed") {
-      failedSteps++;
-      unmetStepIds.push(step.id);
-    } else if (step.status === "blocked") {
-      blockedSteps++;
-      unmetStepIds.push(step.id);
-    }
-  }
-
-  const totalSteps = plan.steps.length;
+  const progress = planProgress(plan.steps);
+  const { done: completedSteps, total: totalSteps } = progress;
+  const unmetStepIds = plan.steps.filter(s => s.status !== "completed" && s.status !== "skipped").map(s => s.id);
   const isComplete = totalSteps > 0 && completedSteps === totalSteps;
   const isPartiallyComplete = completedSteps > 0 && completedSteps < totalSteps;
   const readyStepIds = getReadyPlanSteps(plan).map((s) => s.id);
@@ -508,16 +371,17 @@ export function summarizeTaskPlan(plan: StructuredTaskPlan): TaskPlanSummary {
   return {
     planId: plan.planId,
     objective: plan.objective,
-    status: derivePlanStatus(plan.steps, plan.status),
+    status: statusFromProgress(progress, plan.status),
     strategyTier: plan.strategyTier,
     totalSteps,
     completedSteps,
-    verifiedSteps,
+    // Bookkeeping is never deterministic verification evidence.
+    verifiedSteps: 0,
     verificationStatus: "unverified",
-    pendingSteps,
-    inProgressSteps,
-    failedSteps,
-    blockedSteps,
+    pendingSteps: progress.pending,
+    inProgressSteps: progress.in_progress + progress.verifying,
+    failedSteps: progress.failed,
+    blockedSteps: progress.blocked,
     readyStepIds,
     unmetStepIds,
     isComplete,
@@ -578,42 +442,41 @@ function resolvePlanStatePath(workspaceDir?: string | null, ...parts: string[]):
   return resolveWorkspaceStatePath(base, ".qling", "plans", ...parts);
 }
 
-function writeTextFileAtomicSync(targetPath: string, content: string): void {
-  const dir = path.dirname(targetPath);
-  mkdirSync(dir, { recursive: true });
-  const tmpPath = path.join(
-    dir,
-    `.${path.basename(targetPath)}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
-  );
-  try {
-    writeFileSync(tmpPath, content, "utf8");
-    renameSync(tmpPath, targetPath);
-  } catch (err) {
-    try {
-      rmSync(tmpPath, { force: true });
-    } catch {
-      // ignore cleanup error
-    }
-    throw err;
-  }
+
+const revisions = new WeakMap<StructuredTaskPlan, number>();
+
+function derivePlan(plan: StructuredTaskPlan, change: Partial<StructuredTaskPlan>) {
+  const next = { ...plan, ...change };
+  revisions.set(next, revisions.get(plan) ?? 0);
+  return next;
+}
+
+function planDatabase(workspaceDir?: string | null) {
+  for (const suffix of ["-shm", "-wal", "-journal"]) resolvePlanStatePath(workspaceDir, "tasks.sqlite" + suffix);
+  return resolvePlanStatePath(workspaceDir, "tasks.sqlite");
 }
 
 export function saveWorkspaceTaskPlan(
   workspaceDir: string | null | undefined,
   plan: StructuredTaskPlan
 ): { jsonPath: string; markdownPath: string; baselinePath: string } {
-  const dir = resolveWorkspacePlansDir(workspaceDir);
   const jsonPath = resolvePlanStatePath(workspaceDir, "active-plan.json");
   const markdownPath = resolvePlanStatePath(workspaceDir, "plan.md");
   const baselinePath = resolvePlanStatePath(workspaceDir, "plan.baseline.md");
-  mkdirSync(dir, { recursive: true });
-
   const markdown = formatTaskPlanMarkdown(plan);
-  writeTextFileAtomicSync(jsonPath, JSON.stringify(plan, null, 2));
-  writeTextFileAtomicSync(markdownPath, markdown);
-  if (!existsSync(baselinePath)) {
-    writeTextFileAtomicSync(baselinePath, markdown);
+  const backup = resolvePlanStatePath(workspaceDir, "active-plan.json.bak");
+  const revision = withJournal(planDatabase(workspaceDir), journal => {
+    const current = journal.getRun("plan:active");
+    return journal.saveSnapshot("plan:active", plan, revisions.get(plan) ?? current?.lastSeq ?? 0);
+  });
+  revisions.set(plan, revision);
+  if (existsSync(jsonPath)) {
+    const previous = readFileSync(jsonPath, "utf8");
+    if (parseSnapshot(previous)) atomicWriteTextSync(backup, previous);
   }
+  atomicWriteTextSync(jsonPath, JSON.stringify(plan, null, 2));
+  atomicWriteTextSync(markdownPath, markdown);
+  if (!existsSync(baselinePath)) atomicWriteTextSync(baselinePath, markdown);
   return { jsonPath, markdownPath, baselinePath };
 }
 
@@ -622,24 +485,36 @@ export async function withWorkspacePlanLock<T>(
   fn: () => Promise<T> | T,
 ): Promise<T> {
   const jsonPath = resolvePlanStatePath(workspaceDir, "active-plan.json");
-  let result!: T;
-  await enqueueFileOperation(jsonPath, async () => {
-    result = await fn();
-  });
-  return result;
+  return enqueueFileOperation(jsonPath, fn);
 }
 
-export function loadWorkspaceTaskPlan(
-  workspaceDir?: string | null
-): StructuredTaskPlan | null {
+function parseSnapshot(text: string): StructuredTaskPlan | null {
   try {
-    const jsonPath = resolvePlanStatePath(workspaceDir, "active-plan.json");
-    if (!existsSync(jsonPath)) return null;
-    const raw = JSON.parse(readFileSync(jsonPath, "utf8")) as StructuredTaskPlan;
+    const raw = JSON.parse(text) as StructuredTaskPlan;
     if (!raw || typeof raw.objective !== "string" || !Array.isArray(raw.steps)) {
       return null;
     }
     return raw;
+  } catch {
+    return null;
+  }
+}
+
+export function loadWorkspaceTaskPlan(workspaceDir?: string | null): StructuredTaskPlan | null {
+  const database = planDatabase(workspaceDir);
+  if (existsSync(database)) {
+    const row = withJournal(database, journal => journal.getRun("plan:active"));
+    if (row) {
+      const plan = checkpoint<StructuredTaskPlan>(row);
+      revisions.set(plan, row.lastSeq);
+      return plan;
+    }
+  }
+  try {
+    const primary = parseSnapshot(readFileSync(resolvePlanStatePath(workspaceDir, "active-plan.json"), "utf8"));
+    if (primary) return primary;
+    const backup = parseSnapshot(readFileSync(resolvePlanStatePath(workspaceDir, "active-plan.json.bak"), "utf8"));
+    return backup && !canceled(backup.status) ? { ...backup, status: "waiting_approval" } : backup;
   } catch {
     return null;
   }

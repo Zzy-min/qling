@@ -1,4 +1,6 @@
 import stringWidth from "string-width";
+import { padVisible, selectCells, stripAnsi, truncateVisible as truncatePlain, wrapCells as wrapFullscreenInput } from "./terminal-cells.js";
+export { wrapFullscreenInput };
 import { getPackageVersion } from "../package-version.js";
 import { formatMarkdownForTerminal } from "./markdown.js";
 import { formatSkillSummaryLines, summarizeSkillOutput } from "./skill-summary.js";
@@ -46,7 +48,7 @@ type Entry =
   | { kind: "user" | "result" | "notice" | "error"; text: string }
   | { kind: "assistant"; text: string; streaming?: boolean }
   | { kind: "thinking"; text: string; durationMs?: number }
-  | { kind: "tool"; tool: string; command: string; status: "running" | "success" | "error"; durationMs?: number; output?: string };
+  | { kind: "tool"; tool: string; callId?: string; command: string; status: "running" | "success" | "error"; durationMs?: number; output?: string };
 
 interface ScrollbarHit {
   column: number;
@@ -195,10 +197,6 @@ export function consumeMouseInput(
   return { rest, pending, lineDelta, events };
 }
 
-function stripAnsi(value: string): string {
-  // 同时剥离 SGR 与光标定位等 CSI，保证滚动条绝对列定位不影响宽度计算
-  return value.replace(/\x1b\[[0-?]*[ -\/]*[@-~]/g, "");
-}
 
 /** 终端行内不允许出现 Tab/CR 等控制字符，否则实际列宽会与 string-width 不一致。 */
 function sanitizeLine(value: string): string {
@@ -215,54 +213,6 @@ function compareSelectionPoint(left: SelectionPoint, right: SelectionPoint): num
   return left.line - right.line || left.column - right.column;
 }
 
-function sliceVisibleCells(value: string, startCell: number, endCell: number): string {
-  if (endCell <= startCell) return "";
-  let cell = 0;
-  let output = "";
-  for (const char of value) {
-    const width = Math.max(0, stringWidth(char));
-    const next = cell + width;
-    if (next > startCell && cell < endCell) output += char;
-    cell = next;
-    if (cell >= endCell) break;
-  }
-  return output;
-}
-
-function highlightVisibleCells(value: string, startCell: number, endCell: number): string {
-  if (endCell <= startCell) return value;
-  let cell = 0;
-  let selected = false;
-  let output = "";
-  for (let index = 0; index < value.length;) {
-    const ansi = value.slice(index).match(/^\x1b\[[0-9;]*m/);
-    if (ansi) {
-      output += ansi[0];
-      // Color/style sequences inside Markdown (especially inline paths) may
-      // include SGR 0/27 and silently cancel the active inverse selection.
-      // Reassert inverse after every embedded SGR while this cell range is
-      // selected so the visual highlight remains contiguous.
-      if (selected) output += "\x1b[7m";
-      index += ansi[0].length;
-      continue;
-    }
-    const codePoint = value.codePointAt(index);
-    if (codePoint === undefined) break;
-    const char = String.fromCodePoint(codePoint);
-    const width = Math.max(0, stringWidth(char));
-    const next = cell + width;
-    const shouldSelect = next > startCell && cell < endCell;
-    if (shouldSelect !== selected) {
-      output += shouldSelect ? "\x1b[7m" : "\x1b[27m";
-      selected = shouldSelect;
-    }
-    output += char;
-    cell = next;
-    index += char.length;
-  }
-  if (selected) output += "\x1b[27m";
-  return output;
-}
 
 const XTERM_CUBE_LEVELS = [0, 95, 135, 175, 215, 255] as const;
 
@@ -453,57 +403,8 @@ export function resolveColorMode(
   return "ansi16";
 }
 
-/** 把输入按显示宽度折行，并记下光标落在哪一行。显式换行单独成行。 */
-export function wrapFullscreenInput(
-  value: string,
-  width: number,
-  cursorIndex: number
-): { lines: string[]; cursorRow: number; cursorCol: number } {
-  const safeWidth = Math.max(1, width);
-  const lines = [""];
-  let current = 0;
-  let cursorRow = 0;
-  let cursorCol = 0;
-  let seen = 0;
-  const markCursor = () => {
-    cursorRow = lines.length - 1;
-    cursorCol = current;
-  };
-  for (const char of Array.from(value)) {
-    if (seen === cursorIndex) markCursor();
-    if (char === "\n") {
-      lines.push("");
-      current = 0;
-      seen += char.length;
-      continue;
-    }
-    const charWidth = Math.max(0, stringWidth(char));
-    if (current > 0 && charWidth > 0 && current + charWidth > safeWidth) {
-      lines.push("");
-      current = 0;
-    }
-    lines[lines.length - 1] += char;
-    current += charWidth;
-    seen += char.length;
-  }
-  if (seen === cursorIndex || value.length === 0) markCursor();
-  return { lines, cursorRow, cursorCol };
-}
-
 function fit(value: string, width: number): string {
-  if (width <= 0) return "";
-  value = sanitizeLine(value);
-  const plain = stripAnsi(value);
-  if (stringWidth(plain) <= width) return value + " ".repeat(width - stringWidth(plain));
-  let out = "";
-  let used = 0;
-  for (const char of plain) {
-    const next = stringWidth(char);
-    if (used + next > width - 1) break;
-    out += char;
-    used += next;
-  }
-  return out + "…" + " ".repeat(Math.max(0, width - used - 1));
+  return padVisible(truncatePlain(sanitizeLine(value), width), width);
 }
 
 function tokenCount(value: number): string {
@@ -518,19 +419,6 @@ function duration(value?: number): string {
   return `${(value / 1000).toFixed(1).replace(/\.0$/, "")}s`;
 }
 
-function truncatePlain(value: string, width: number): string {
-  if (width <= 0) return "";
-  if (stringWidth(value) <= width) return value;
-  let out = "";
-  let used = 0;
-  for (const char of value) {
-    const next = stringWidth(char);
-    if (used + next > width - 1) break;
-    out += char;
-    used += next;
-  }
-  return `${out}…`;
-}
 
 function workspaceLabel(value: string, includeParent = false): string {
   const normalized = String(value || "").replace(/\\/g, "/").replace(/\/+$/, "");
@@ -980,15 +868,19 @@ export class FullscreenRenderer {
     }
     this.appendAssistant(text);
   }
-  appendTool(tool: string, command: string, status: "running" | "success" | "error", durationMs?: number, output?: string): void {
-    const previous = this.entries.at(-1);
-    if (previous?.kind === "tool" && previous.tool === tool && previous.command === command && previous.status === "running") {
-      this.entries[this.entries.length - 1] = { kind: "tool", tool, command, status, durationMs, output };
-      this.entriesRevision += 1;
-      this.render();
-      return;
+  appendTool(tool: string, command: string, status: "running" | "success" | "error", durationMs?: number, output?: string, callId?: string): void {
+    if (status !== "running") {
+      for (let i = this.entries.length - 1; i >= 0; i--) {
+        const row = this.entries[i];
+        if (row.kind !== "tool" || row.status !== "running" || row.tool !== tool) continue;
+        if (row.callId !== callId || (!callId && command && row.command !== command)) continue;
+        this.entries[i] = { ...row, command: row.command || command, status, durationMs, output };
+        this.entriesRevision++;
+        this.render();
+        return;
+      }
     }
-    this.append({ kind: "tool", tool, command, status, durationMs, output });
+    this.append({ kind: "tool", tool, command, status, durationMs, output, callId });
   }
 
   clearEntries(): void {
@@ -1204,7 +1096,7 @@ handleMouse(event: FullscreenMouseEvent): boolean {
       const startCell = line === start.line ? Math.max(0, start.column - 1) : 0;
       const endCell =
         line === end.line ? Math.max(startCell, end.column) : Number.MAX_SAFE_INTEGER;
-      selected.push(sliceVisibleCells(source, startCell, endCell));
+      selected.push(selectCells(source, startCell, endCell));
     }
     return selected.join("\n");
   }
@@ -1733,7 +1625,7 @@ private decorateScrollbar(
         const fitted = fit(line, contentWidth);
         const selected = this.selectedCellsForLine(visibleStart + index);
         return selected
-          ? highlightVisibleCells(fitted, selected[0], selected[1])
+          ? selectCells(fitted, selected[0], selected[1], true)
           : fitted;
       });
     const scrollStatus = [

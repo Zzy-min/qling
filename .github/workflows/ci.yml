@@ -42,6 +42,7 @@ jobs:
 
       - name: Desktop Typecheck + Test + Build
         run: |
+          npm --prefix desktop ci --ignore-scripts
           npm --prefix desktop run typecheck
           npm --prefix desktop run test
           npm --prefix desktop run build
@@ -76,4 +77,11 @@ jobs:
 
       - name: Build + Unit
         run: npm run test
+        shell: bash
+
+      - name: Desktop two-window IPC smoke
+        run: |
+          npm --prefix desktop ci
+          npm --prefix desktop run build
+          npm --prefix desktop run smoke:routing
         shell: bash

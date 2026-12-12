@@ -13,6 +13,7 @@ export interface SubtaskAgentRunOutcome {
 }
 
 export interface SubtaskAgentLoopLike {
+  cancelActiveRun?(): boolean;
   waitForInit(): Promise<void>;
   getTools(): ToolDefinition[];
   setTools(tools: ToolDefinition[]): void;

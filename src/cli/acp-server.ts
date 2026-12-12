@@ -782,11 +782,11 @@ export class QlingAcpServer {
       const model = String(payload.model ?? "").slice(0, 128);
       session.batcher?.push(`\n[模型重试 ${attempt}/${max}：${kind}${model ? ` ${model}` : ""}]\n`);
     }));
-    session.unsubscribers.push(subscribeAgent(agent, "tool_start", (name, args) => {
-      this.noteToolStart(session, String(name ?? ""), args);
+    session.unsubscribers.push(subscribeAgent(agent, "tool_start", (name, args, id) => {
+      this.noteToolStart(session, String(name ?? ""), args, id);
     }));
-    session.unsubscribers.push(subscribeAgent(agent, "tool_result", (name, output, isError) => {
-      this.noteToolResult(session, String(name ?? ""), output, Boolean(isError));
+    session.unsubscribers.push(subscribeAgent(agent, "tool_result", (name, output, isError, id) => {
+      this.noteToolResult(session, String(name ?? ""), output, Boolean(isError), id);
     }));
     session.unsubscribers.push(subscribeAgent(agent, "plan", (payload) => {
       this.queuePlan(session, payload);
@@ -799,16 +799,18 @@ export class QlingAcpServer {
     return session;
   }
 
-  private noteToolStart(session: ManagedAcpSession, name: string, args: unknown): void {
-    const slot = [...session.tools.values()].reverse().find((item) => item.tool === name && !item.rawInputSeen);
+  private noteToolStart(session: ManagedAcpSession, name: string, args: unknown, id?: unknown): void {
+    const slot = typeof id === "string" ? session.tools.get(id) :
+      [...session.tools.values()].reverse().find((item) => item.tool === name && !item.rawInputSeen);
     if (!slot) return;
     slot.rawInput = args;
     slot.rawInputSeen = true;
     if (name === "todo" || name === "planner") this.queuePlan(session, args);
   }
 
-  private noteToolResult(session: ManagedAcpSession, name: string, output: unknown, isError: boolean): void {
-    const slot = [...session.tools.values()].reverse().find((item) => item.tool === name && !item.outputSeen);
+  private noteToolResult(session: ManagedAcpSession, name: string, output: unknown, isError: boolean, id?: unknown): void {
+    const slot = typeof id === "string" ? session.tools.get(id) :
+      [...session.tools.values()].reverse().find((item) => item.tool === name && !item.outputSeen);
     if (!slot) return;
     slot.output = typeof output === "string" ? output : JSON.stringify(output ?? "");
     slot.outputSeen = true;

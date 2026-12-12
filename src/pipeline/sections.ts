@@ -261,19 +261,6 @@ export function buildSkillsSection(skills: SkillMeta[]): PromptSection {
   };
 }
 
-export function buildMCPSection(serverInfo?: string): PromptSection {
-  return {
-    id: SECTION_IDS.MCP,
-    title: "MCP 服务器",
-    content: serverInfo
-      ? `【MCP 服务器】\n${serverInfo}`
-      : `【MCP 服务器】\n当前无可用 MCP 服务器。如有配置将在此处显示。`,
-    cacheable: false,
-    dynamic: true,
-    cached: false,
-  };
-}
-
 /** Default budgets keep repo map from dominating context window. */
 export const REPOMAP_DEFAULT_MAX_SYMBOLS = 200;
 export const REPOMAP_DEFAULT_MAX_CHARS = 6_000;

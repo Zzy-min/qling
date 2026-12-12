@@ -219,6 +219,16 @@ test("Core 5.0: prepareToolCalls repairs malformed JSON and blocks repeat loops"
   assert.equal(third[0].immediateResult?.error?.code, "TOOL_REPEAT_LIMIT_EXCEEDED");
 });
 
+test("cancel between scheduling and dispatch never starts the tool", async () => {
+  const controller = new AbortController();
+  let started = false;
+  const result = executeWithTimeoutAndAbort(async () => { started = true; },
+    { signal: controller.signal, toolName: "write" });
+  controller.abort();
+  await assert.rejects(result, ToolExecutionAbortError);
+  assert.equal(started, false);
+});
+
 test("Core 5.0: executeWithTimeoutAndAbort enforces timeout and AbortSignal cancellation", async () => {
   const fast = await executeWithTimeoutAndAbort(async () => "ok", {
     timeoutMs: 200,

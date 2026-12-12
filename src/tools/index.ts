@@ -4,94 +4,16 @@
 // ============================================================
 
 import { ToolCall, ToolResult, ToolDefinition } from "../types.js";
-import { runBash, bashTool } from "./bash.js";
-import { runRead, readTool } from "./read.js";
-import { runWrite, writeTool } from "./write.js";
-import { runTodo, todoTool } from "./todo.js";
-import { runSkill, skillTool } from "./skill.js";
-import { runSkillManage, skillManageTool } from "./skill-manage.js";
-import { runSearch, searchTool } from "./search.js";
-import { runPlanner, plannerTool } from "./planner.js";
-import { runUrlFetch, urlFetchTool } from "./url-fetch.js";
-import {
-  deepseekFetchTool,
-  deepseekSearchTool,
-  runDeepseekFetch,
-  runDeepseekSearch,
-  webFetchTool,
-  webSearchTool,
-} from "./deepseek-web.js";
-import { runSubtask, subtaskTool } from "./subtask.js";
-import { runVisionAnalyze, visionAnalyzeTool } from "./vision-analyze.js";
-import { runBrowserFetch, browserFetchTool } from "./browser-fetch.js";
-import { runBrowserAct, browserActTool } from "./browser-act.js";
-import { runCodeSymbols, codeSymbolsTool } from "./code-symbols.js";
-import { runLsp, lspTool } from "./lsp.js";
-import { runPatch, patchTool } from "./patch.js";
-import {
-  impactAnalysisTool,
-  repoMapTool,
-  repoQueryTool,
-  runImpactAnalysis,
-  runRepoMap,
-  runRepoQuery,
-} from "./repo-intelligence.js";
-import {
-  bgKillTool,
-  bgListTool,
-  bgReconcileTool,
-  bgWaitTool,
-  runBgKill,
-  runBgList,
-  runBgReconcile,
-  runBgWait,
-} from "./bg-task.js";
+import * as manifest from "./manifest.js";
 import { toolError } from "./error-utils.js";
 import { isMCPTool, parseMCPToolName } from "../mcp/bridge.js";
 import type { MCPRegistry } from "../mcp/registry.js";
-import {
-  runSearchToolCatalog,
-  runUseCatalogTool,
-  searchToolCatalogTool,
-  useCatalogTool,
-} from "./mcp-catalog.js";
-import {
-  patchAnchoredTool,
-  readAnchoredTool,
-  runPatchAnchored,
-  runReadAnchored,
-} from "./anchored-edit.js";
-import { ToolCapabilityRegistry, classifyToolInvocation } from "../harness/tool-capability.js";
-import { runBoundedToolBatch } from "./scheduler.js";
-import { runVerify, verifyTool } from "./verify.js";
+import { ToolCapabilityRegistry } from "../harness/tool-capability.js";
 import { computerUseTool } from "../computer-use/schema.js";
-import { ComputerUseController } from "../computer-use/controller.js";
+import type { ComputerUseController } from "../computer-use/controller.js";
 import type { ComputerUseTelemetrySink } from "../computer-use/telemetry.js";
-import { CuaMcpDriver, resolveDefaultCuaDriverPath } from "../computer-use/driver.js";
 import { getRuntimeExecutionIdentity, getRuntimeRootsFromEnv } from "../runtime-paths.js";
-import { executeMcpProgram } from "../mcp/code-execution-bridge.js";
 import { KillSwitchController } from "../guard/kill-switch.js";
-
-export const mcpCodeExecTool: ToolDefinition = {
-  name: "mcp_code_exec",
-  description:
-    "Execute a sandboxed JavaScript program (node --permission, zero fs/child/env access) that chains mcp.call(server, tool, args) locally and returns compact aggregated JSON.",
-  parameters: {
-    type: "object",
-    properties: {
-      code: { type: "string" },
-      allowed_tools: { type: "array", items: { type: "string" } },
-      max_calls: { type: "number" },
-      timeout_ms: { type: "number" },
-    },
-    required: ["code"],
-  },
-  readOnly: false,
-  destructive: false,
-  concurrencySafe: false,
-  scenes: ["mcp"],
-  effortHint: "medium",
-};
 
 export const toolSearchTool: ToolDefinition = {
   name: "tool_search",
@@ -111,74 +33,58 @@ export const toolSearchTool: ToolDefinition = {
   effortHint: "low",
 };
 
-export {
-  bashTool,
-  readTool,
-  writeTool,
-  todoTool,
-  skillTool,
-  skillManageTool,
-  searchTool,
-  plannerTool,
-  urlFetchTool,
-  deepseekSearchTool,
-  deepseekFetchTool,
-  webSearchTool,
-  webFetchTool,
-  subtaskTool,
-  visionAnalyzeTool,
-  browserFetchTool,
-  browserActTool,
-  codeSymbolsTool,
-  lspTool,
-  patchTool,
-  bgListTool,
-  bgWaitTool,
-  bgKillTool,
-  bgReconcileTool,
-  searchToolCatalogTool,
-  useCatalogTool,
-  readAnchoredTool,
-  patchAnchoredTool,
-  repoMapTool,
-  repoQueryTool,
-  impactAnalysisTool,
-  verifyTool,
-  computerUseTool,
-};
+export * from "./manifest.js";
+export { computerUseTool };
 
-export const ALL_TOOLS: ToolDefinition[] = [
-  computerUseTool,
-  bashTool,
-  readTool,
-  writeTool,
-  todoTool,
-  skillTool,
-  skillManageTool,
-  searchTool,
-  plannerTool,
-  urlFetchTool,
-  deepseekSearchTool,
-  deepseekFetchTool,
-  webSearchTool,
-  webFetchTool,
-  subtaskTool,
-  visionAnalyzeTool,
-  browserFetchTool,
-  browserActTool,
-  codeSymbolsTool,
-  lspTool,
-  patchTool,
-  bgListTool,
-  bgWaitTool,
-  bgKillTool,
-  bgReconcileTool,
-  repoMapTool,
-  repoQueryTool,
-  impactAnalysisTool,
-  verifyTool,
-  toolSearchTool,
+type ToolHandler = (
+  args: Record<string, unknown>,
+  context?: { signal?: AbortSignal; callId?: string }
+) => Promise<ToolResult>;
+
+function lazy(load: () => Promise<unknown>): ToolHandler {
+  let handler: ToolHandler | undefined;
+  return async (args, context) => {
+    handler ??= await load() as ToolHandler;
+    context?.signal?.throwIfAborted();
+    return handler(args, context);
+  };
+}
+
+const builtins: [ToolDefinition, ToolHandler][] = [
+  [manifest.bashTool, lazy(async () => (await import("./bash.js")).runBash)],
+  [manifest.readTool, lazy(async () => (await import("./read.js")).runRead)],
+  [manifest.writeTool, lazy(async () => (await import("./write.js")).runWrite)],
+  [manifest.todoTool, lazy(async () => (await import("./todo.js")).runTodo)],
+  [manifest.skillTool, lazy(async () => (await import("./skill.js")).runSkill)],
+  [manifest.skillManageTool, lazy(async () => (await import("./skill-manage.js")).runSkillManage)],
+  [manifest.searchTool, lazy(async () => (await import("./search.js")).runSearch)],
+  [manifest.plannerTool, lazy(async () => (await import("./planner.js")).runPlanner)],
+  [manifest.urlFetchTool, lazy(async () => (await import("./url-fetch.js")).runUrlFetch)],
+  [manifest.deepseekSearchTool, lazy(async () => (await import("./deepseek-web.js")).runDeepseekSearch)],
+  [manifest.deepseekFetchTool, lazy(async () => (await import("./deepseek-web.js")).runDeepseekFetch)],
+  [manifest.webSearchTool, lazy(async () => (await import("./deepseek-web.js")).runDeepseekSearch)],
+  [manifest.webFetchTool, lazy(async () => (await import("./deepseek-web.js")).runDeepseekFetch)],
+  [manifest.subtaskTool, lazy(async () => (await import("./subtask.js")).runSubtask)],
+  [manifest.visionAnalyzeTool, lazy(async () => (await import("./vision-analyze.js")).runVisionAnalyze)],
+  [manifest.browserFetchTool, lazy(async () => (await import("./browser-fetch.js")).runBrowserFetch)],
+  [manifest.browserActTool, lazy(async () => (await import("./browser-act.js")).runBrowserAct)],
+  [manifest.codeSymbolsTool, lazy(async () => (await import("./code-symbols.js")).runCodeSymbols)],
+  [manifest.lspTool, lazy(async () => (await import("./lsp.js")).runLsp)],
+  [manifest.patchTool, lazy(async () => (await import("./patch.js")).runPatch)],
+  [manifest.bgListTool, lazy(async () => (await import("./bg-task.js")).runBgList)],
+  [manifest.bgWaitTool, lazy(async () => (await import("./bg-task.js")).runBgWait)],
+  [manifest.bgKillTool, lazy(async () => (await import("./bg-task.js")).runBgKill)],
+  [manifest.bgReconcileTool, lazy(async () => (await import("./bg-task.js")).runBgReconcile)],
+  [manifest.repoMapTool, lazy(async () => (await import("./repo-intelligence.js")).runRepoMap)],
+  [manifest.repoQueryTool, lazy(async () => (await import("./repo-intelligence.js")).runRepoQuery)],
+  [manifest.impactAnalysisTool, lazy(async () => (await import("./repo-intelligence.js")).runImpactAnalysis)],
+  [manifest.verifyTool, lazy(async () => (await import("./verify.js")).runVerify)],
 ];
+
+export const ALL_TOOLS: ToolDefinition[] = [computerUseTool, ...builtins.map(([tool]) => tool), toolSearchTool];
+const handlers = new Map(builtins.map(([tool, run]) => [tool.name, run]));
+handlers.set(manifest.readAnchoredTool.name, lazy(async () => (await import("./anchored-edit.js")).runReadAnchored));
+handlers.set(manifest.patchAnchoredTool.name, lazy(async () => (await import("./anchored-edit.js")).runPatchAnchored));
 
 export interface ToolRegistryBuildOptions {
   staticEnabled?: Record<string, boolean>;
@@ -202,45 +108,6 @@ export function buildToolRegistry(options: ToolRegistryBuildOptions = {}): ToolD
   return Array.from(byName.values());
 }
 
-type ToolHandler = (
-  args: Record<string, unknown>,
-  context?: { signal?: AbortSignal }
-) => Promise<ToolResult>;
-
-const handlers: Record<string, ToolHandler> = {
-  bash: runBash as ToolHandler,
-  read: runRead as ToolHandler,
-  write: runWrite as ToolHandler,
-  todo: runTodo as ToolHandler,
-  skill: runSkill as ToolHandler,
-  skill_manage: runSkillManage as ToolHandler,
-  search: runSearch as ToolHandler,
-  planner: runPlanner as ToolHandler,
-  url_fetch: runUrlFetch as ToolHandler,
-  deepseek_search: runDeepseekSearch as ToolHandler,
-  deepseek_fetch: runDeepseekFetch as ToolHandler,
-  web_search: runDeepseekSearch as ToolHandler,
-  web_fetch: ((args: Record<string, unknown>) => runDeepseekFetch(args as any)) as ToolHandler,
-  subtask: runSubtask as ToolHandler,
-  vision_analyze: runVisionAnalyze as ToolHandler,
-  browser_fetch: runBrowserFetch as ToolHandler,
-  browser_act: runBrowserAct as ToolHandler,
-  code_symbols: runCodeSymbols as ToolHandler,
-  lsp: runLsp as ToolHandler,
-  patch: runPatch as ToolHandler,
-  bg_list: runBgList as ToolHandler,
-  bg_wait: runBgWait as ToolHandler,
-  bg_kill: runBgKill as ToolHandler,
-  bg_reconcile: runBgReconcile as ToolHandler,
-  search_tool: runSearchToolCatalog as ToolHandler,
-  use_tool: runUseCatalogTool as ToolHandler,
-  read_anchored: runReadAnchored as ToolHandler,
-  patch_anchored: runPatchAnchored as ToolHandler,
-  repo_map: runRepoMap as ToolHandler,
-  repo_query: runRepoQuery as ToolHandler,
-  impact_analysis: runImpactAnalysis as ToolHandler,
-  verify: runVerify as unknown as ToolHandler,
-};
 
 export type ToolDispatcher = ((toolCall: ToolCall, signal?: AbortSignal) => Promise<ToolResult>) & {
   close?: () => Promise<void>;
@@ -255,64 +122,78 @@ export interface ToolDispatcherOptions {
   signal?: () => AbortSignal | undefined;
 }
 
-function mergeAbortSignals(a?: AbortSignal, b?: AbortSignal): AbortSignal | undefined {
-  if (!a) return b;
-  if (!b || a === b) return a;
-  if (typeof AbortSignal.any === "function") {
-    return AbortSignal.any([a, b]);
-  }
-  return a;
-}
 
 export function createToolDispatcher(options: ToolDispatcherOptions = {}): ToolDispatcher {
   const config = options.computerUseConfig ?? {
     enabled: /^(1|true|yes|on)$/i.test(process.env.QLING_FEATURES_COMPUTER_USE ?? ""),
-    driverPath: process.env.QLING_COMPUTER_USE_DRIVER_PATH || resolveDefaultCuaDriverPath() || "",
+    driverPath: process.env.QLING_COMPUTER_USE_DRIVER_PATH,
     stateDir: getRuntimeRootsFromEnv().fileStateDir,
   };
-  const computerUse = options.computerUse ?? new ComputerUseController({
-    enabled: config.enabled, stateDir: config.stateDir,
-    driver: new CuaMcpDriver({ command: config.driverPath }),
-    telemetry: options.computerUseTelemetry,
-    identity: () => { const owner = getRuntimeExecutionIdentity(); return `${owner.sessionId ?? "local"}:${owner.runId ?? "local"}`; },
-  });
+  let closed = false;
+  let computerUse = options.computerUse ? Promise.resolve(options.computerUse) : undefined;
+  async function loadComputerUse() {
+    const [{ ComputerUseController }, { CuaMcpDriver, resolveDefaultCuaDriverPath }] = await Promise.all([
+      import("../computer-use/controller.js"), import("../computer-use/driver.js"),
+    ]);
+    const command = config.driverPath ?? (config.enabled ? resolveDefaultCuaDriverPath() : null) ?? "";
+    return new ComputerUseController({
+      enabled: config.enabled, stateDir: config.stateDir,
+      driver: new CuaMcpDriver({ command }),
+      telemetry: options.computerUseTelemetry,
+      identity: () => { const owner = getRuntimeExecutionIdentity(); return `${owner.sessionId ?? "local"}:${owner.runId ?? "local"}`; },
+    });
+  }
   const resolveRegistry = () => typeof options.mcpRegistry === "function"
     ? options.mcpRegistry()
     : options.mcpRegistry ?? null;
-  const dispatch: ToolDispatcher = async (toolCall: ToolCall, callSignal?: AbortSignal): Promise<ToolResult> => {
-    const effectiveSignal = mergeAbortSignals(callSignal, options.signal?.());
-    if (options.allowedNames && !options.allowedNames.has(toolCall.name)) {
-      return {
-        ...toolError("TOOL_NOT_ALLOWED", `tool '${toolCall.name}' is not allowed in this session`, {
-          retriable: false,
-          category: "permission",
-        }),
-        tool_call_id: toolCall.id,
-      };
+  const dispatch: ToolDispatcher = async (toolCall, callSignal) => {
+    const { id, name } = toolCall;
+    if (options.allowedNames && !options.allowedNames.has(name)) {
+      return { ...toolError("TOOL_NOT_ALLOWED", `tool '${name}' is not allowed in this session`,
+        { category: "permission" }), tool_call_id: id };
     }
+    const parent = options.signal?.();
+    const signal = callSignal && parent && callSignal !== parent
+      ? AbortSignal.any([callSignal, parent]) : callSignal ?? parent;
+    try {
+      signal?.throwIfAborted();
+      return { ...await invoke(toolCall, signal), tool_call_id: id };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const canceled = signal?.aborted || /aborted|cancell?ed/i.test(message);
+      return { ...toolError(canceled ? "TOOL_CANCELED" : "TOOL_DISPATCH_FAILED",
+        canceled ? "Tool execution canceled" : message, { category: "runtime" }), tool_call_id: id };
+    }
+  };
+
+  async function invoke(toolCall: ToolCall, effectiveSignal?: AbortSignal): Promise<ToolResult> {
     if (toolCall.name === "computer_use") {
-      return { ...await computerUse.execute(toolCall.arguments, effectiveSignal), tool_call_id: toolCall.id };
+      const controller = closed ? undefined : await (computerUse ??= loadComputerUse().catch(error => {
+        computerUse = undefined;
+        throw error;
+      })).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ERR_MODULE_NOT_FOUND" && error.message.includes("@qlingzzy/qling-computer-use")) return null;
+        throw error;
+      });
+      if (controller === null) {
+        return { ...toolError("TOOL_UNAVAILABLE", "Install @qlingzzy/qling-computer-use matching the core version",
+          { retriable: false, category: "runtime" }), tool_call_id: toolCall.id };
+      }
+      if (!controller || closed) {
+        return {
+          tool_call_id: toolCall.id,
+          is_error: true,
+          output: JSON.stringify({ ok: false, verdict: "blocked", code: "COMPUTER_USE_CLOSED" }),
+        };
+      }
+      effectiveSignal?.throwIfAborted();
+      return controller.execute(toolCall.arguments, effectiveSignal);
     }
     const registry = resolveRegistry();
     // MCP tool routing is bound to this dispatcher instance.
     if (isMCPTool(toolCall.name) && registry) {
       const parsed = parseMCPToolName(toolCall.name);
-      if (parsed) {
-        try {
-          const result = await registry.callTool(parsed.serverName, parsed.toolName, toolCall.arguments, effectiveSignal);
-          return { ...result, tool_call_id: toolCall.id };
-        } catch (err: unknown) {
-          const message = err instanceof Error ? err.message : String(err);
-          const canceled = /aborted|cancell?ed/i.test(message);
-          return {
-            ...toolError(canceled ? "TOOL_CANCELED" : "TOOL_DISPATCH_FAILED", message, {
-              retriable: false,
-              category: "runtime",
-            }),
-            tool_call_id: toolCall.id,
-          };
-        }
-      }
+      if (parsed) return registry.callTool(parsed.serverName, parsed.toolName, toolCall.arguments, effectiveSignal);
     }
     if (toolCall.name === "tool_search") {
       const query = String(toolCall.arguments.query ?? "").trim();
@@ -326,13 +207,12 @@ export function createToolDispatcher(options: ToolDispatcherOptions = {}): ToolD
       };
     }
 
-    if (toolCall.name === "search_tool") {
-      const result = await runSearchToolCatalog(toolCall.arguments, registry);
-      return { ...result, tool_call_id: toolCall.id };
-    }
-    if (toolCall.name === "use_tool") {
-      const result = await runUseCatalogTool(toolCall.arguments, registry);
-      return { ...result, tool_call_id: toolCall.id };
+    if (toolCall.name === "search_tool" || toolCall.name === "use_tool") {
+      const catalog = await import("./mcp-catalog.js");
+      effectiveSignal?.throwIfAborted();
+      return toolCall.name === "search_tool"
+        ? catalog.runSearchToolCatalog(toolCall.arguments, registry)
+        : catalog.runUseCatalogTool(toolCall.arguments, registry, effectiveSignal);
     }
     if (toolCall.name === "mcp_code_exec") {
       if (!registry) {
@@ -347,13 +227,16 @@ export function createToolDispatcher(options: ToolDispatcherOptions = {}): ToolD
         : undefined;
       const roots = getRuntimeRootsFromEnv();
       const killSwitch = new KillSwitchController({ stateDir: roots.fileStateDir });
+      const { executeMcpProgram } = await import("../mcp/code-execution-bridge.js");
       const execRes = await executeMcpProgram(code, {
+        signal: effectiveSignal,
         registry,
         allowedTools,
         maxCalls: Number(toolCall.arguments.max_calls ?? 16),
         timeoutMs: Number(toolCall.arguments.timeout_ms ?? 5000),
         killSwitch,
       });
+      if (execRes.error === "TOOL_CANCELED") effectiveSignal?.throwIfAborted();
       return {
         tool_call_id: toolCall.id,
         output: JSON.stringify(execRes, null, 2),
@@ -361,31 +244,18 @@ export function createToolDispatcher(options: ToolDispatcherOptions = {}): ToolD
       };
     }
 
-    const handler = handlers[toolCall.name];
+    const handler = handlers.get(toolCall.name);
     if (!handler) {
       return { ...toolError("TOOL_NOT_FOUND", `unknown tool '${toolCall.name}'`), tool_call_id: toolCall.id };
     }
-    try {
-      // Root selection is host-owned. Built-ins resolve their workspace from RuntimeServices' scope.
-      const { workspaceDir: _workspace, __qling_workspace_dir: _internalWorkspace, ...args } = toolCall.arguments;
-      const result = await handler(args, effectiveSignal ? { signal: effectiveSignal } : undefined);
-      return {
-        ...result,
-        tool_call_id: toolCall.id,
-      };
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      const canceled = /aborted|cancell?ed/i.test(message);
-      return {
-        ...toolError(canceled ? "TOOL_CANCELED" : "TOOL_DISPATCH_FAILED", message, {
-          retriable: false,
-          category: "runtime",
-        }),
-        tool_call_id: toolCall.id,
-      };
-    }
+    // Root selection is host-owned; never accept replacement roots from model arguments.
+    const { workspaceDir: _workspace, __qling_workspace_dir: _internalWorkspace, ...args } = toolCall.arguments;
+    return handler(args, { signal: effectiveSignal, callId: toolCall.id });
+  }
+  dispatch.close = async () => {
+    closed = true;
+    if (computerUse) await (await computerUse).close();
   };
-  dispatch.close = () => computerUse.close();
   return dispatch;
 }
 
@@ -393,20 +263,4 @@ const defaultDispatcher = createToolDispatcher();
 
 export async function dispatch(toolCall: ToolCall, signal?: AbortSignal): Promise<ToolResult> {
   return defaultDispatcher(toolCall, signal);
-}
-
-export async function dispatchAll(toolCalls: ToolCall[]): Promise<ToolResult[]> {
-  const items = toolCalls.map((call) => {
-    const capability = classifyToolInvocation({
-      name: call.name,
-      arguments: call.arguments,
-    });
-    return {
-      value: call,
-      readOnly: Boolean(capability.readOnly),
-      concurrencySafe: capability.concurrencyPolicy === "parallel",
-      sideEffect: capability.sideEffect,
-    };
-  });
-  return runBoundedToolBatch(items, (call) => dispatch(call));
 }

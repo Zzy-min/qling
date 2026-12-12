@@ -289,6 +289,20 @@ test("fullscreen SGR mouse parser buffers fragmented reports without leaking the
   ]);
 });
 
+test("fullscreen pairs concurrent tool results by ID even without a command", () => {
+  const renderer = new FullscreenRenderer(
+    { workspace: "repo", model: "test" },
+    { stdinTTY: true, stdoutTTY: true, columns: 100, rows: 28 },
+    { write() {} }
+  );
+  renderer.appendTool("read", "a", "running", undefined, undefined, "a1");
+  renderer.appendTool("read", "b", "running", undefined, undefined, "b1");
+  renderer.appendTool("read", "", "success", 5, "one", "a1");
+  renderer.appendTool("read", "", "error", 6, "two", "b1");
+  assert.deepEqual(renderer.entries.map(e => [e.command, e.output, e.status]),
+    [["a", "one", "success"], ["b", "two", "error"]]);
+});
+
 test("fullscreen renderer reproduces six reference regions and restores terminal", () => {
   const output = [];
   const renderer = new FullscreenRenderer(
@@ -753,6 +767,17 @@ test("holding backspace coalesced in a single stdin chunk deletes backward witho
     process.stdin.pause();
     ui.fullscreen.stop();
   }
+});
+
+test("input, scrollback and ANSI truncation use whole graphemes", async () => {
+  const { wrapViewportText } = await import("../../dist/tui/scrollback-viewport.js");
+  const { truncateVisible } = await import("../../dist/tui/shell.js");
+  const text = "中👩‍💻é!";
+  assert.deepEqual(wrapFullscreenInput(text, 4, text.length), {
+    lines: ["中👩‍💻", "é!"], cursorRow: 1, cursorCol: 2,
+  });
+  assert.deepEqual(wrapViewportText(text, 4), ["中👩‍💻", "é!"]);
+  assert.equal(truncateVisible("\x1b[32m" + text + "\x1b[0m", 5), "中👩‍💻…");
 });
 
 test("wrapFullscreenInput does not advance cursor column for zero-width or control characters", () => {

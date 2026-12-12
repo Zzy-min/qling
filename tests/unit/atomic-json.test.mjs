@@ -4,7 +4,35 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { atomicWriteJson, readJsonWithBackup } from "../../dist/persistence/atomic-json.js";
+import { atomicWriteJson, enqueueFileOperation, readJsonWithBackup } from "../../dist/persistence/atomic-json.js";
+
+test("the per-file queue returns typed values and survives a failed predecessor", async () => {
+  const trace = [];
+  const failed = enqueueFileOperation("queue-test", async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    trace.push("failed");
+    throw Error("interrupted");
+  });
+  const next = enqueueFileOperation("./queue-test", () => trace.push("recovered"));
+  await assert.rejects(failed, /interrupted/);
+  assert.equal(await next, 2);
+  assert.deepEqual(trace, ["failed", "recovered"]);
+});
+
+test("sync and async state writes preserve the target and remove temporary files on rename failure", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-state-"));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const { atomicWriteTextSync, atomicWriteText } = await import("../../dist/persistence/atomic-json.js");
+  const target = path.join(dir, "existing");
+  await fs.mkdir(target);
+  assert.throws(() => atomicWriteTextSync(target, "test"), /EISDIR|EPERM|EACCES|ENOTEMPTY/);
+  await assert.rejects(atomicWriteText(target, "test"), /EISDIR|EPERM|EACCES|ENOTEMPTY/);
+  assert.deepEqual(await fs.readdir(dir), ["existing"]);
+  const file = path.join(target, "state");
+  atomicWriteTextSync(file, "第一版");
+  await atomicWriteText(file, "第二版");
+  assert.equal(await fs.readFile(file, "utf8"), "第二版");
+});
 
 test("atomic JSON writes are serialized per path and leave no temp files", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-atomic-json-"));

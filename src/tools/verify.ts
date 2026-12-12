@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { ToolDefinition, ToolResult } from "../types.js";
+import type { ToolResult } from "../types.js";
 import { ContentAddressedArtifactStore } from "../harness/artifact-store.js";
 import { getRuntimeRootsFromEnv } from "../runtime-paths.js";
 import { inspectProjectProfileCached, resolveProjectProfileIdentity, resolveScopedVerificationCommand } from "../runtime/project-profile.js";
@@ -16,17 +16,7 @@ export interface VerificationRequest {
   outputView?: { mode: "full" | "head" | "tail"; lines?: number };
 }
 
-export const verifyTool: ToolDefinition = {
-  name: "verify",
-  description: "Run a deterministic ProjectProfile command by id. Output head/tail is a display option, not a shell pipeline.",
-  parameters: { type: "object", properties: { verifierId: { type: "string" }, mutationId: { type: "string" }, commandId: { type: "string" }, scope: { type: "array", items: { type: "string" } }, outputView: { type: "object" } }, required: ["verifierId", "commandId"] },
-  readOnly: false,
-  destructive: false,
-  concurrencySafe: false,
-  scenes: ["coding", "verification"],
-  priority: 10,
-  effortHint: "medium",
-};
+export { verifyTool } from "./manifest.js";
 
 function joinCommandOutput(stdout: string, stderr: string): string {
   if (!stdout && !stderr) return "(no output)";

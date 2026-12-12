@@ -8,6 +8,7 @@ import type { SubAgentRole } from "../agents/roles.js";
 import type { UsageLedgerSnapshot } from "../usage-ledger.js";
 
 export interface SubtaskConfig {
+  signal?: AbortSignal;
   task: string;
   parentContext?: string;
   maxIterations?: number;

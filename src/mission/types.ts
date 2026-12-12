@@ -34,50 +34,28 @@ export type MissionLifecyclePhase =
   | "failed"
   | "canceled";
 
-export function lifecyclePhaseToMissionStatus(phase: MissionLifecyclePhase): MissionStatus {
-  switch (phase) {
-    case "pending":
-      return "queued";
-    case "planning":
-    case "running":
-    case "verifying":
-    case "replanning":
-      return "running";
-    case "waiting_approval":
-      return "blocked";
-    case "completed":
-      return "succeeded";
-    case "partially_completed":
-      return "paused";
-    case "failed":
-      return "failed";
-    case "canceled":
-      return "canceled";
-  }
+const phaseStatus: Record<MissionLifecyclePhase, MissionStatus> = {
+  pending: "queued", planning: "running", running: "running", verifying: "running", replanning: "running",
+  waiting_approval: "blocked", completed: "succeeded", partially_completed: "paused", failed: "failed", canceled: "canceled",
+};
+const statusPhase: Record<MissionStatus, MissionLifecyclePhase> = {
+  queued: "pending", running: "running", blocked: "waiting_approval", paused: "partially_completed",
+  exhausted: "partially_completed", succeeded: "completed", failed: "failed", canceled: "canceled",
+};
+
+export const lifecyclePhaseToMissionStatus = (phase: MissionLifecyclePhase) => phaseStatus[phase];
+export function missionStatusToLifecyclePhase(status: MissionStatus, completionStatus?: TaskCompletionStatus): MissionLifecyclePhase {
+  return completionStatus === "partially_completed" && status !== "canceled" ? "partially_completed" : statusPhase[status];
 }
 
-export function missionStatusToLifecyclePhase(
-  status: MissionStatus,
-  completionStatus?: TaskCompletionStatus
-): MissionLifecyclePhase {
-  if (completionStatus === "partially_completed") return "partially_completed";
-  switch (status) {
-    case "queued":
-      return "pending";
-    case "running":
-      return "running";
-    case "blocked":
-      return "waiting_approval";
-    case "paused":
-    case "exhausted":
-      return "partially_completed";
-    case "succeeded":
-      return "completed";
-    case "failed":
-      return "failed";
-    case "canceled":
-      return "canceled";
-  }
+export const missionControls = {
+  pause: { from: ["queued", "running", "blocked"], to: "paused" },
+  resume: { from: ["paused", "blocked"], to: "queued" },
+  cancel: { from: ["queued", "running", "blocked", "paused"], to: "canceled" },
+} satisfies Record<string, { from: MissionStatus[]; to: MissionStatus }>;
+
+export function isTerminalMissionStatus(status: MissionStatus): boolean {
+  return status === "succeeded" || status === "failed" || status === "exhausted" || status === "canceled";
 }
 
 export type MissionPriority = "low" | "normal" | "high" | "critical";

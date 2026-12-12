@@ -8,7 +8,7 @@ import { readFile } from "fs/promises";
 import { existsSync } from "fs";
 import { resolve, join, dirname } from "path";
 import { fileURLToPath } from "url";
-import { ToolDefinition, ToolResult } from "../types.js";
+import { ToolResult } from "../types.js";
 import { isWorkspaceTrusted, resolveQlingHome } from "../guard/workspace-trust.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 import { listSkills, searchSkills, parseSkillFile } from "../skills/registry.js";
@@ -162,74 +162,7 @@ function resolveSkillPath(name: string): string | null {
   return null;
 }
 
-export const skillTool: ToolDefinition = {
-  name: "skill",
-  description:
-    "Load a skill knowledge file for an unfamiliar tool or API. Do not load opencli for web search or browser control unless the user explicitly asked for opencli. Actions: list | search query= | name=<skill>.",
-  longDescription: `动态加载技能/知识文件（SKILL.md），内容通过 tool_result 注入上下文。
-
-**核心原则**: "用到什么知识，临时加载什么知识，不塞 system prompt"
-
-**三种操作**:
-- skill list — 列出所有可用技能
-- skill search query="docker" — 搜索技能
-- skill name="docker" — 加载指定技能全文
-
-**查找路径**:
-- 包内 skills/（npm 全局安装可用）
-- ~/.qling/skills/
-- 工作区 skills/ 与 .qling/skills/
-- @scope/name → scopes/{scope}/{name}.md
-
-**使用场景**:
-- 调用 docker 但不熟悉命令 → skill(name="docker")
-- 用户明确说使用 opencli → 才 skill(name="opencli")
-- 不确定有哪些技能 → skill list
-
-**返回内容**:
-- 文件的 markdown body（不含 frontmatter）
-- 包含使用说明、命令示例、已知陷阱`,
-  parameters: {
-    type: "object",
-    properties: {
-      name: {
-        type: "string",
-        description: "Skill name without .md extension (e.g. 'docker', '@k8s/debug'), or 'list' to list all skills",
-      },
-      query: {
-        type: "string",
-        description: "Search query for finding skills by name/description/tags (used with search action)",
-      },
-    },
-    required: [],
-  },
-  paramSchema: {
-    name: {
-      type: "string",
-      description: "技能名称（不含 .md 后缀）。支持普通格式和 @scope/name 格式。传 'list' 列出所有技能。",
-      minLength: 1,
-      pattern: "^[a-zA-Z0-9_/@-]+$",
-    },
-    query: {
-      type: "string",
-      description: "搜索关键词，按名称/描述/标签模糊匹配。",
-    },
-  },
-  examples: [
-    'skill list',
-    'skill search query="docker"',
-    'skill name="docker"',
-    'skill name="python-async"',
-    'skill name="@k8s/debug"',
-  ],
-  seeAlso: ["bash", "todo"],
-  scenes: ["knowledge", "planning"],
-  priority: 6,
-  readOnly: true,
-  destructive: false,
-  concurrencySafe: true,
-  effortHint: "minimal",
-};
+export { skillTool } from "./manifest.js";
 
 export async function runSkill(args: { name?: string; query?: string }): Promise<ToolResult> {
   const name = String(args.name ?? "").trim();

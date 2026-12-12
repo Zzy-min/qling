@@ -96,6 +96,7 @@ function createLoopHost({
     activeRunId: runId,
     compactor: new ContextCompactor(10_000_000, "test"),
     pipeline: {
+      isPlanMode: () => false,
       execute: async (tc, dispatchFn, opts) => dispatchFn(tc, opts?.signal),
     },
     tools,
@@ -534,7 +535,7 @@ test("Replay 3 (Oscillation / Ping-Pong Cycle D3): detects both A->B->A->B actio
     const guard = new RunEfficiencyGuard();
     const bus = new ExecutionEventBus();
     const orchestratorDeps = {
-      pipeline: { execute: async (tc, dispatchFn, opts) => dispatchFn(tc, opts?.signal) },
+      pipeline: { isPlanMode: () => false, execute: async (tc, dispatchFn, opts) => dispatchFn(tc, opts?.signal) },
       tools: [
         { name: "read", description: "read", parameters: {}, readOnly: true },
       ],
@@ -757,7 +758,7 @@ test("Replay 4 (18-step Web Research + Duplicate URL Stall): novel research neve
     const dupGuard = new RunEfficiencyGuard();
     const bus = new ExecutionEventBus();
     const orchDeps = {
-      pipeline: { execute: async (tc, dispatchFn, opts) => dispatchFn(tc, opts?.signal) },
+      pipeline: { isPlanMode: () => false, execute: async (tc, dispatchFn, opts) => dispatchFn(tc, opts?.signal) },
       tools: researchTools,
       guardConfig: { enabled: false },
       channel: null,

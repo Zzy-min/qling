@@ -3,7 +3,6 @@
 // explore / implement / review
 // ============================================================
 
-import type { ToolDefinition } from "../types.js";
 
 export type SubAgentRole = "explore" | "implement" | "review";
 

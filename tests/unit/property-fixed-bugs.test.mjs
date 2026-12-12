@@ -17,6 +17,46 @@ import { TeamBudgetEnforcer } from "../../ee/dist/budget/team-budget-proxy.js";
 import { EnterpriseAuditArchive } from "../../ee/dist/audit/audit-archive.js";
 import { SupplyChainPolicyStore } from "../../ee/dist/policy/supply-chain-policy.js";
 
+import { KillSwitchController } from "../../dist/guard/kill-switch.js";
+import { listWorkspaceTree } from "../../dist/desktop/workspace-service.js";
+
+it("I-KS: atomic replacement with identical mtime and length invalidates the latch cache", async (t) => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-latch-"));
+  t.after(() => fs.rm(stateDir, { recursive: true, force: true }));
+  const gate = new KillSwitchController({ stateDir, env: {} });
+  const file = path.join(stateDir, "kill-switch.json");
+  for (const active of [false, true, false]) {
+    await fs.writeFile(file + ".tmp", active ? '{"active":true }' : '{"active":false}');
+    await fs.utimes(file + ".tmp", 1700000000, 1700000000);
+    await fs.rename(file + ".tmp", file);
+    assert.equal(gate.isActive(), active);
+  }
+});
+
+it("I-KS: a caller cannot modify a cached stop decision through getState()", async () => {
+  const gate = new KillSwitchController({ env: {} });
+  const result = await gate.engage("operator");
+  result.active = false;
+  gate.getState().active = false;
+  assert.equal(gate.isActive(), true);
+});
+
+it("workspace traversal budgets parent nodes and still finds late matches", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "qling-tree-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const folder = path.join(root, "nested");
+  await fs.mkdir(folder);
+  for (let n = 0; n < 640; n += 32) {
+    await Promise.all(Array.from({ length: 32 }, (_, i) =>
+      fs.writeFile(path.join(folder, String(n + i).padStart(4, "0")), "")));
+  }
+  const [dir] = await listWorkspaceTree(root);
+  assert.equal(dir.children.length, 599);
+  assert.equal(dir.children.at(-1).name, "0598");
+  const [match] = await listWorkspaceTree(root, { query: "0639" });
+  assert.deepEqual(match.children.map(item => item.name), ["0639"]);
+});
+
 function mulberry32(seed) {
   let t = seed >>> 0;
   return () => {

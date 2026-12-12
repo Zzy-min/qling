@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { atomicWriteText } from "../persistence/atomic-json.js";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -98,22 +99,8 @@ export class RunCheckpointStore {
     return checkpoint;
   }
 
-  private async writeAtomic(checkpoint: RunCheckpoint): Promise<void> {
-    await fs.mkdir(path.dirname(this.checkpointPath), { recursive: true });
-    const temp = `${this.checkpointPath}.${process.pid}.${Date.now()}.tmp`;
-    const handle = await fs.open(temp, "w", 0o600);
-    try {
-      await handle.writeFile(`${JSON.stringify(checkpoint, null, 2)}\n`, "utf8");
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    try {
-      await fs.rename(temp, this.checkpointPath);
-    } catch (error) {
-      await fs.rm(temp, { force: true }).catch(() => {});
-      throw error;
-    }
+  private writeAtomic(checkpoint: RunCheckpoint): Promise<void> {
+    return atomicWriteText(this.checkpointPath, JSON.stringify(checkpoint, null, 2) + "\n");
   }
 
   async loadLatest(): Promise<RunCheckpoint | null> {

@@ -71,6 +71,9 @@ test("provider catalogs keep known siblings and drop other providers", () => {
   assert.deepEqual(providerModelNames("openai", "gpt-4o"), [
     "gpt-6-astra",
     "gpt-6.1-sol",
+    "gpt-6.1-terra",
+    "gpt-6-sol",
+    "gpt-6-luna",
     "o4-mini",
     "o3",
     "o3-mini",

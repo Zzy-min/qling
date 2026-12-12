@@ -1,4 +1,4 @@
-import { visibleWidth } from "./shell.js";
+import { graphemes, stripAnsi, wrapCells } from "./terminal-cells.js";
 
 export type ScrollbackBlockKind = "user" | "assistant" | "tool";
 
@@ -27,16 +27,13 @@ export interface ScrollbackViewportSnapshot {
 const DEFAULT_MAX_TURNS = 40;
 const DEFAULT_MAX_BLOCK_BYTES = 20 * 1024;
 
-function stripAnsi(value: string): string {
-  return value.replace(/\x1b\[[0-9;]*m/g, "");
-}
 
 function limitUtf8(value: string, maxBytes: number): string {
   const source = String(value ?? "");
   if (Buffer.byteLength(source, "utf8") <= maxBytes) return source;
   let output = "";
   let used = 0;
-  for (const char of source) {
+  for (const char of graphemes(source)) {
     const size = Buffer.byteLength(char, "utf8");
     if (used + size > Math.max(0, maxBytes - 3)) break;
     output += char;
@@ -46,28 +43,7 @@ function limitUtf8(value: string, maxBytes: number): string {
 }
 
 export function wrapViewportText(value: string, width: number): string[] {
-  const maxWidth = Math.max(1, Math.floor(width));
-  const result: string[] = [];
-  for (const logical of stripAnsi(String(value ?? "")).replace(/\r\n?/g, "\n").split("\n")) {
-    if (!logical) {
-      result.push("");
-      continue;
-    }
-    let line = "";
-    let lineWidth = 0;
-    for (const char of logical) {
-      const charWidth = Math.max(0, visibleWidth(char));
-      if (line && lineWidth + charWidth > maxWidth) {
-        result.push(line);
-        line = "";
-        lineWidth = 0;
-      }
-      line += char;
-      lineWidth += charWidth;
-    }
-    result.push(line);
-  }
-  return result.length > 0 ? result : [""];
+  return wrapCells(stripAnsi(String(value ?? "")).replace(/\r\n?/g, "\n"), width).lines;
 }
 
 function labelFor(block: ScrollbackBlock): string {

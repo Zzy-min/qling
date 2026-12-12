@@ -48,6 +48,15 @@ export interface ToastNotice {
   text: string;
 }
 
+function sidebarSize(width: number) {
+  return Number.isFinite(width) ? Math.max(216, Math.min(360, Math.round(width))) : 256;
+}
+
+function inspectorSize(width: number) {
+  const viewport = typeof window !== "undefined" ? window.innerWidth : 1280;
+  return Number.isFinite(width) ? Math.max(300, Math.min(Math.max(360, viewport - 300), Math.round(width))) : 348;
+}
+
 function readStored<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
@@ -76,12 +85,18 @@ function appendOrUpdateTimeline(list: DesktopTimelineNode[], node: DesktopTimeli
   return next.length > 400 ? next.slice(next.length - 400) : next;
 }
 
+// Unknown tools (including extensions) may write even when they return an error.
+const WORKSPACE_READS = new Set([
+  "read", "read_anchored", "search", "code_symbols", "repo_map", "repo_query", "impact_analysis",
+]);
+
 /** 会改写文件的工具：命中当前预览文档时触发静默热刷新。 */
 const WRITE_TOOL_NAMES = new Set([
   "write",
   "edit",
   "patch",
   "anchored_edit",
+  "patch_anchored",
   "apply_patch",
   "multi_edit",
   "file_write",
@@ -128,8 +143,8 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
   const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => readStored("qling.sidebarOpen", true));
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => readStored("qling.inspectorOpen", false));
   const [inspectorFullscreen, setInspectorFullscreen] = useState<boolean>(false);
-  const [sidebarWidth, setSidebarWidth] = useState<number>(() => readStored("qling.sidebarWidth", 256));
-  const [inspectorWidth, setInspectorWidth] = useState<number>(() => readStored("qling.inspectorWidth", 348));
+  const [sidebarWidth, setSidebarWidth] = useState(() => sidebarSize(readStored("qling.sidebarWidth", 256)));
+  const [inspectorWidth, setInspectorWidth] = useState(() => inspectorSize(readStored("qling.inspectorWidth", 348)));
   const [theme, setThemeState] = useState<ThemeMode>(() => readStored<ThemeMode>("qling.theme", "dark"));
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(() => resolveSystemTheme());
   const [fontScale, setFontScaleState] = useState<FontScale>(() => readStored<FontScale>("qling.fontScale", "md"));
@@ -152,6 +167,30 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
   const eventSync = useRef(new DesktopEventSync());
   const snapshotRequest = useRef<Promise<void> | null>(null);
 
+  const latestDrafts = useRef(draftsBySession);
+  const savedDrafts = useRef(draftsBySession);
+  const flushDrafts = useCallback(() => {
+    if (latestDrafts.current === savedDrafts.current) return;
+    writeStored("qling.drafts", latestDrafts.current);
+    savedDrafts.current = latestDrafts.current;
+  }, []);
+  useEffect(() => {
+    latestDrafts.current = draftsBySession;
+    if (draftsBySession === savedDrafts.current) return;
+    const timer = window.setTimeout(flushDrafts, 300);
+    return () => window.clearTimeout(timer);
+  }, [draftsBySession, flushDrafts]);
+  useEffect(() => {
+    const onVisibility = () => { if (document.hidden) flushDrafts(); };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", flushDrafts);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", flushDrafts);
+      flushDrafts();
+    };
+  }, [flushDrafts]);
+
   const composerDraft = draftsBySession[activeSessionId || "__default__"] ?? "";
   const setComposerDraft: React.Dispatch<React.SetStateAction<string>> = useCallback(
     (updater) => {
@@ -163,7 +202,6 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
         const nextMap = { ...prev };
         if (nextVal) nextMap[key] = nextVal;
         else delete nextMap[key];
-        writeStored("qling.drafts", nextMap);
         return nextMap;
       });
     },
@@ -239,15 +277,13 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
   }, []);
 
   const updateSidebarWidth = useCallback((w: number) => {
-    const clamped = Math.max(216, Math.min(360, Math.round(w)));
+    const clamped = sidebarSize(w);
     setSidebarWidth(clamped);
     writeStored("qling.sidebarWidth", clamped);
   }, []);
 
   const updateInspectorWidth = useCallback((w: number) => {
-    const viewportW = typeof window !== "undefined" ? window.innerWidth : 1280;
-    const maxW = Math.max(360, viewportW - 300);
-    const clamped = Math.max(300, Math.min(maxW, Math.round(w)));
+    const clamped = inspectorSize(w);
     setInspectorWidth(clamped);
     writeStored("qling.inspectorWidth", clamped);
   }, []);
@@ -654,7 +690,7 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
             },
           };
         });
-        void refreshGitDiff();
+        if (!WORKSPACE_READS.has(event.toolName)) void refreshGitDiff();
         // Agent 改写了正在预览的文档 → 触发静默热刷新（路径或文件名命中即可）
         if (!event.isError && WRITE_TOOL_NAMES.has(event.toolName)) {
           const doc = activeDocumentRef.current;

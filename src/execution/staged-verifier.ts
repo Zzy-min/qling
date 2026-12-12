@@ -1,3 +1,4 @@
+import { TaskRunner } from "../utils/task-graph.js";
 export type VerificationStageName = "syntax_type" | "affected_tests" | "configured" | "full_gate";
 
 export interface VerificationStage {
@@ -26,9 +27,9 @@ export class StagedVerifier {
     this.now = options.now ?? (() => Date.now());
   }
 
-  async run(stages: VerificationStage[]): Promise<VerificationResult> {
+  async run(stages: VerificationStage[], signal?: AbortSignal): Promise<VerificationResult> {
     const completed: VerificationResult["stages"] = [];
-    for (const stage of stages) {
+    const failure = await TaskRunner.serial<VerificationStage, VerificationResult>(stages, async stage => {
       const startedAt = this.now();
       const result = await this.execute(stage.command);
       completed.push({ name: stage.name, command: stage.command, code: result.code, durationMs: this.now() - startedAt });
@@ -42,8 +43,8 @@ export class StagedVerifier {
           stderr: result.stderr,
         };
       }
-    }
-    return { ok: true, stages: completed, failingTests: [], stdout: "", stderr: "" };
+    }, signal);
+    return failure ?? { ok: true, stages: completed, failingTests: [], stdout: "", stderr: "" };
   }
 }
 

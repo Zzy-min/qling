@@ -150,26 +150,20 @@ export const RETIRED_MODELS: Record<string, string> = {
   "MiMo-V2.5-Pro": "mimo-v2.6-pro",
 };
 
-export function lookupModelWindow(model: string): ModelWindowMeta | null {
+function lookupModel<T>(registry: Record<string, T>, model: string): T | null {
   const raw = String(model ?? "").trim();
   if (!raw) return null;
-  if (KNOWN_MODEL_WINDOWS[raw]) return KNOWN_MODEL_WINDOWS[raw];
+  if (Object.hasOwn(registry, raw)) return registry[raw];
   const lower = raw.toLowerCase();
-  for (const [key, value] of Object.entries(KNOWN_MODEL_WINDOWS)) {
-    if (key.toLowerCase() === lower) return value;
-  }
-  return null;
+  return Object.entries(registry).find(([key]) => key.toLowerCase() === lower)?.[1] ?? null;
+}
+
+export function lookupModelWindow(model: string): ModelWindowMeta | null {
+  return lookupModel(KNOWN_MODEL_WINDOWS, model);
 }
 
 export function lookupRetiredModel(model: string): string | null {
-  const raw = String(model ?? "").trim();
-  if (!raw) return null;
-  if (RETIRED_MODELS[raw]) return RETIRED_MODELS[raw];
-  const lower = raw.toLowerCase();
-  for (const [key, value] of Object.entries(RETIRED_MODELS)) {
-    if (key.toLowerCase() === lower) return value;
-  }
-  return null;
+  return lookupModel(RETIRED_MODELS, model);
 }
 
 function withModelWindow(preset: ProviderPreset): ProviderPreset {
@@ -486,20 +480,6 @@ export function apiKeyRequiredForEndpoint(endpoint: string, provider?: string): 
   return true;
 }
 
-export function formatPresetTableLines(): string[] {
-  const lines: string[] = [];
-  const presets = listProviderPresets();
-  presets.forEach((p, i) => {
-    const key = p.requiresApiKey ? "key" : "no-key";
-    lines.push(
-      `${String(i + 1).padStart(2, " ")}. ${p.id.padEnd(16)} ${p.displayName}`
-    );
-    lines.push(`    provider=${p.provider}  model=${p.model}`);
-    lines.push(`    endpoint=${p.endpoint}  (${key})`);
-  });
-  return lines;
-}
-
 function normalizeProviderId(provider: string | undefined): string {
   return String(provider ?? "").trim().toLowerCase();
 }
@@ -516,154 +496,79 @@ export function presetsForProvider(provider: string): ProviderPreset[] {
 /**
  * 前缀归不进去、但属于同一服务商的现役/保留模型。只做精确 ID 映射，不放宽前缀。
  */
-const MODEL_PROVIDER_AFFINITY: Record<string, string> = {
-  // Mistral
-  "deepseek-v4-1-flash-1017": "mistral",
-  "codestral-latest": "mistral",
-  "codestral-2508": "mistral",
-  "mistral-large-4": "mistral",
-  "mistral-large-latest": "mistral",
-  "mistral-small-latest": "mistral",
-  "ministral-8b-latest": "mistral",
-  "ministral-14b-latest": "mistral",
-  "ministral-3b-latest": "mistral",
-  "mistral-vibe-cli-latest": "mistral",
-  "mistral-vibe-cli-with-tools": "mistral",
-  "mistral-vibe-cli-fast": "mistral",
-  "zai-glm-5-3": "mistral",
-  "zai-glm-5-3-flash": "mistral",
-
-  // DeepSeek
-  "deepseek-flash": "deepseek",
-  "deepseek-v4-pro": "deepseek",
-  "deepseek-v4-flash": "deepseek",
-
-  // OpenAI
-  "gpt-6-astra": "openai",
-  "gpt-6.1-sol": "openai",
-  "gpt-6.1-terra": "openai",
-  "gpt-6-sol": "openai",
-  "gpt-6-luna": "openai",
-  "o4-mini": "openai",
-  "o3": "openai",
-  "o3-mini": "openai",
-  "o1": "openai",
-  "o1-mini": "openai",
-  "gpt-oss-120b": "openai",
-  "gpt-oss-20b": "openai",
-  "gpt-4o": "openai",
-  "gpt-4o-mini": "openai",
-
-  // Anthropic
-  "claude-opus-5-5": "anthropic",
-  "claude-fable-5-2": "anthropic",
-  "claude-fable-5-1": "anthropic",
-  "claude-sonnet-5-5": "anthropic",
-  "claude-haiku-5-5": "anthropic",
-  "claude-sonnet-4-5-20250929": "anthropic",
-  "claude-3-7-sonnet-latest": "anthropic",
-  "claude-3-5-sonnet-latest": "anthropic",
-  "claude-3-5-haiku-latest": "anthropic",
-
-  // Google Gemini
-  "gemini-4-carbon": "gemini",
-  "gemini-4-hydrogen": "gemini",
-  "gemini-4-argon": "gemini",
-  "gemini-3.8-flash": "gemini",
-  "gemini-3.5-pro": "gemini",
-  "gemini-3.5-flash": "gemini",
-  "gemini-3.1-pro": "gemini",
-  "gemini-3.1-flash-lite": "gemini",
-  "gemini-2.5-pro": "gemini",
-  "gemini-2.5-flash": "gemini",
-  "gemini-2.0-flash": "gemini",
-
-  // 阿里云百炼 (DashScope)
-  "qwen3.8-max": "dashscope",
-  "qwen3.7-max": "dashscope",
-  "qwen3.8-plus": "dashscope",
-  "qwen3.7-plus": "dashscope",
-  "qwen3.6-plus": "dashscope",
-  "qwen3.5-plus": "dashscope",
-  "qwen3.8-flash": "dashscope",
-  "qwen3.7-flash": "dashscope",
-  "qwen3-coder-plus": "dashscope",
-  "qwen3-coder-flash": "dashscope",
-  "qwen-max": "dashscope",
-  "qwen-plus": "dashscope",
-  "qwen2.5-coder-32b-instruct": "dashscope",
-
-  // 智谱清言 (Zhipu)
-  "glm-5.3": "zhipu",
-  "glm-5.3-flash": "zhipu",
-  "glm-5.2": "zhipu",
-  "glm-4.7": "zhipu",
-  "glm-4.7-flash": "zhipu",
-  "glm-4": "zhipu",
-
-  // 月之暗面 (Moonshot)
-  "kimi-k3.1-pro": "moonshot",
-  "kimi-k3": "moonshot",
-  "kimi-k2.7-code": "moonshot",
-  "kimi-k2.6": "moonshot",
-  "moonshot-v1-8k": "moonshot",
-  "moonshot-v1-32k": "moonshot",
-  "moonshot-v1-128k": "moonshot",
-
-  // MiniMax
-  "minimax-m3.1-flash": "minimax",
-  "minimax-m3": "minimax",
-  "minimax-m2.7": "minimax",
-  "minimax-m2.7-highspeed": "minimax",
-
-  // Xiaomi MiMo
-  "mimo-v2.6-pro": "mimo",
-  "mimo-v2.6-flash": "mimo",
-
-  // 硅基流动 (SiliconFlow)
-  "deepseek-ai/deepseek-v4.1-flash": "siliconflow",
-  "deepseek-ai/deepseek-v3": "siliconflow",
-  "deepseek-ai/deepseek-r1": "siliconflow",
-  "qwen/qwen2.5-coder-32b-instruct": "siliconflow",
-  "qwen/qwen2.5-72b-instruct": "siliconflow",
-  "meta-llama/meta-llama-3.1-405b-instruct": "siliconflow",
-
-  // xAI
-  "grok-2-latest": "xai",
-  "grok-2": "xai",
-  "grok-2-mini": "xai",
-  "grok-4.7": "xai",
-  "grok-4.6": "xai",
-  "grok-4.5": "xai",
-  "grok-4": "xai",
-  "grok-build": "xai",
-
-  // OpenRouter
-  "anthropic/claude-3.7-sonnet": "openrouter",
-  "anthropic/claude-sonnet-5-5": "openrouter",
-  "deepseek/deepseek-r1": "openrouter",
-  "deepseek/deepseek-chat": "openrouter",
-  "google/gemini-2.0-flash-001": "openrouter",
-  "meta-llama/llama-3.3-70b-instruct": "openrouter",
-
-  // 本地 Ollama
-  "deepseek-r1:latest": "ollama",
-  "deepseek-r1:8b": "ollama",
-  "deepseek-r1:14b": "ollama",
-  "deepseek-r1:32b": "ollama",
-  "qwen2.5-coder:latest": "ollama",
-  "qwen2.5-coder:7b": "ollama",
-  "qwen2.5-coder:14b": "ollama",
-  "qwen2.5-coder:32b": "ollama",
-  "llama3.3:latest": "ollama",
-  "llama3.1:8b": "ollama",
-  "llama3": "ollama",
+const modelsByProvider: Record<string, string[]> = {
+  mistral: [
+    "deepseek-v4-1-flash-1017", "codestral-latest", "codestral-2508", "mistral-large-4",
+    "mistral-large-latest", "mistral-small-latest", "ministral-8b-latest",
+    "ministral-14b-latest", "ministral-3b-latest", "mistral-vibe-cli-latest",
+    "mistral-vibe-cli-with-tools", "mistral-vibe-cli-fast", "zai-glm-5-3",
+    "zai-glm-5-3-flash",
+  ],
+  deepseek: [
+    "deepseek-flash", "deepseek-v4-pro", "deepseek-v4-flash",
+  ],
+  openai: [
+    "gpt-6-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-sol", "gpt-6-luna", "o4-mini",
+    "o3", "o3-mini", "o1", "o1-mini", "gpt-oss-120b", "gpt-oss-20b", "gpt-4o",
+    "gpt-4o-mini",
+  ],
+  anthropic: [
+    "claude-opus-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-sonnet-5-5",
+    "claude-haiku-5-5", "claude-sonnet-4-5-20250929", "claude-3-7-sonnet-latest",
+    "claude-3-5-sonnet-latest", "claude-3-5-haiku-latest",
+  ],
+  gemini: [
+    "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-3.8-flash",
+    "gemini-3.5-pro", "gemini-3.5-flash", "gemini-3.1-pro", "gemini-3.1-flash-lite",
+    "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.0-flash",
+  ],
+  dashscope: [
+    "qwen3.8-max", "qwen3.7-max", "qwen3.8-plus", "qwen3.7-plus", "qwen3.6-plus",
+    "qwen3.5-plus", "qwen3.8-flash", "qwen3.7-flash", "qwen3-coder-plus",
+    "qwen3-coder-flash", "qwen-max", "qwen-plus", "qwen2.5-coder-32b-instruct",
+  ],
+  zhipu: [
+    "glm-5.3", "glm-5.3-flash", "glm-5.2", "glm-4.7", "glm-4.7-flash", "glm-4",
+  ],
+  moonshot: [
+    "kimi-k3.1-pro", "kimi-k3", "kimi-k2.7-code", "kimi-k2.6", "moonshot-v1-8k",
+    "moonshot-v1-32k", "moonshot-v1-128k",
+  ],
+  minimax: [
+    "minimax-m3.1-flash", "minimax-m3", "minimax-m2.7", "minimax-m2.7-highspeed",
+  ],
+  mimo: [
+    "mimo-v2.6-pro", "mimo-v2.6-flash",
+  ],
+  siliconflow: [
+    "deepseek-ai/deepseek-v4.1-flash", "deepseek-ai/deepseek-v3",
+    "deepseek-ai/deepseek-r1", "qwen/qwen2.5-coder-32b-instruct",
+    "qwen/qwen2.5-72b-instruct", "meta-llama/meta-llama-3.1-405b-instruct",
+  ],
+  xai: [
+    "grok-2-latest", "grok-2", "grok-2-mini", "grok-4.7", "grok-4.6", "grok-4.5",
+    "grok-4", "grok-build",
+  ],
+  openrouter: [
+    "anthropic/claude-3.7-sonnet", "anthropic/claude-sonnet-5-5", "deepseek/deepseek-r1",
+    "deepseek/deepseek-chat", "google/gemini-2.0-flash-001",
+    "meta-llama/llama-3.3-70b-instruct",
+  ],
+  ollama: [
+    "deepseek-r1:latest", "deepseek-r1:8b", "deepseek-r1:14b", "deepseek-r1:32b",
+    "qwen2.5-coder:latest", "qwen2.5-coder:7b", "qwen2.5-coder:14b", "qwen2.5-coder:32b",
+    "llama3.3:latest", "llama3.1:8b", "llama3",
+  ],
 };
+const MODEL_PROVIDER_AFFINITY = new Map<string, string>();
+for (const [provider, models] of Object.entries(modelsByProvider)) {
+  for (const model of models) MODEL_PROVIDER_AFFINITY.set(model, provider);
+}
 
 function modelBelongsToPresets(modelName: string, presets: ProviderPreset[]): boolean {
   const lower = modelName.toLowerCase();
   const providerIds = new Set(presets.map((preset) => normalizeProviderId(preset.provider)));
-  const affinity = MODEL_PROVIDER_AFFINITY[lower];
+  const affinity = MODEL_PROVIDER_AFFINITY.get(lower);
   if (affinity) return providerIds.has(affinity);
   const presetModels = presets.map((preset) => preset.model.toLowerCase()).filter(Boolean);
   if (presetModels.some((model) => model === lower)) return true;
@@ -680,7 +585,7 @@ export function knownModelsForProvider(provider: string): string[] {
   const presets = presetsForProvider(provider);
   if (presets.length === 0) return [];
   const candidateKeys = new Set([
-    ...Object.keys(MODEL_PROVIDER_AFFINITY),
+    ...MODEL_PROVIDER_AFFINITY.keys(),
     ...Object.keys(KNOWN_MODEL_WINDOWS),
   ]);
   return Array.from(candidateKeys).filter((name) => modelBelongsToPresets(name, presets));

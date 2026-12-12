@@ -18,6 +18,7 @@ import {
 } from "./a2a-agent-card.js";
 
 export interface A2AClientSecurityOptions {
+  signal?: AbortSignal;
   allowLoopback?: boolean;
   allowPrivateNetwork?: boolean;
   resolveDns?: boolean;
@@ -51,7 +52,8 @@ async function performPinnedHttpRequest(
   method: "GET" | "POST",
   headers: Record<string, string>,
   body: string | undefined,
-  timeoutMs: number
+  timeoutMs: number,
+  signal?: AbortSignal
 ): Promise<{ status: number; headers: http.IncomingHttpHeaders; text: string }> {
   const isHttps = pinned.url.protocol === "https:";
   const transport = isHttps ? https : http;
@@ -71,6 +73,7 @@ async function performPinnedHttpRequest(
         headers,
         ...(lookup ? { lookup } : {}),
         timeout: timeoutMs,
+        signal,
         ...(isHttps ? { servername: pinned.url.hostname } : {}),
       },
       (res) => {
@@ -132,7 +135,7 @@ export async function discoverA2APeer(
     "GET",
     { accept: "application/json" },
     undefined,
-    options.timeoutMs ?? 10_000
+    options.timeoutMs ?? 10_000, options.signal
   );
 
   if (res.status >= 300 && res.status < 400) {
@@ -197,7 +200,7 @@ export async function sendA2ATask(
     "POST",
     headers,
     payload,
-    options.timeoutMs ?? 15_000
+    options.timeoutMs ?? 15_000, options.signal
   );
 
   if (res.status >= 300 && res.status < 400) {

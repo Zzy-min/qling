@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execFileSync } from "node:child_process";
 
 import { runSearch, truncateSearchLine, SEARCH_DEFAULT_LIMIT } from "../../dist/tools/search.js";
 
@@ -26,6 +27,39 @@ async function withTempDir(fn) {
     await rm(dir, { recursive: true, force: true });
   }
 }
+
+test("search preserves numeric hyphens in paths, overlapping context and bounded long lines", async () => {
+  await withTempDir(async dir => {
+    await writeFile(join(dir, "report-2026-final.txt"), "before\nfound 1\nfound 2\n" + "x".repeat(5000));
+    const result = await runSearch({ pattern: "found", path: dir, context: 1 });
+    assert.match(result.output, /report-2026-final\.txt:2:/);
+    assert.match(result.output, /> 2: found 1/);
+    assert.match(result.output, /> 3: found 2/);
+    assert.match(result.output, /4: x+…/);
+    assert.ok(result.output.length < 1000);
+  });
+});
+
+test("Git fallback keeps numeric file headings separate and preserves neighboring lines", async () => {
+  const which = process.platform === "win32" ? "where.exe" : "which";
+  const git = execFileSync(which, ["git"], {encoding:"utf8"}).split(/\r?\n/)[0];
+  await withTempDir(async dir => {
+    const names = ["2026-release.txt", "2027-release.txt"];
+    for (const name of names) await writeFile(join(dir, name), "before\nneedle\nafter\n");
+    execFileSync(git, ["init", "-q"], {cwd:dir});
+    execFileSync(git, ["add", "--", ...names], {cwd:dir});
+    const path = process.env.PATH;
+    try {
+      process.env.PATH = process.platform === "win32" ? join(git, "..")
+        : execFileSync(git, ["--exec-path"], { encoding: "utf8" }).trim();
+      const result = await runSearch({ pattern: "needle", path: dir, context: 1 });
+      for (const name of names) assert.ok(result.output.includes(name + ":2:"), result.output);
+      assert.equal(result.output.match(/> 2: needle/g)?.length, 2);
+    } finally {
+      process.env.PATH = path;
+    }
+  });
+});
 
 test("truncateSearchLine caps long lines with ellipsis", () => {
   const long = "x".repeat(500);

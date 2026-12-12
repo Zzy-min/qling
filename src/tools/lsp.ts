@@ -3,7 +3,7 @@
 // QLING_LSP=1 启用
 // ============================================================
 
-import type { ToolDefinition, ToolResult } from "../types.js";
+import type { ToolResult } from "../types.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 import { getRuntimeRootsFromEnv, isWithinAllowedRoots } from "../runtime-paths.js";
 import {
@@ -20,54 +20,7 @@ import {
 
 export { isLspEnabled, resetTsServiceCache };
 
-export const lspTool: ToolDefinition = {
-  name: "lsp",
-  description:
-    "Optional TypeScript semantic queries (definition/hover/references/document_symbols). DISABLED by default — set QLING_LSP=1. Uses in-process TypeScript LanguageService (not full multi-language LSP).",
-  longDescription: `可选 TypeScript 语义查询（进程内 LanguageService）。
-
-**启用**: \`QLING_LSP=1\`（且环境可 resolve \`typescript\` 包）
-
-**action**:
-- definition — 跳转到定义（path + line + character，1-based）
-- hover — 类型/文档提示
-- references — 查找引用
-- document_symbols — 当前文件符号大纲
-
-**限制**: 当前仅 TS/JS 系；非 LSP 多语言协议客户端。通用符号搜索请用 code_symbols。`,
-  parameters: {
-    type: "object",
-    properties: {
-      action: {
-        type: "string",
-        description: "definition | hover | references | document_symbols",
-      },
-      path: {
-        type: "string",
-        description: "File path relative to workspace or absolute",
-      },
-      line: {
-        type: "number",
-        description: "1-based line number",
-      },
-      character: {
-        type: "number",
-        description: "1-based column (character offset in line)",
-      },
-      limit: {
-        type: "number",
-        description: "Max results for references/symbols (default 30/80)",
-      },
-    },
-    required: ["action", "path"],
-  },
-  scenes: ["code", "navigation"],
-  priority: 7,
-  readOnly: true,
-  destructive: false,
-  concurrencySafe: true,
-  effortHint: "low",
-};
+export { lspTool } from "./manifest.js";
 
 function parseLineChar(args: { line?: number; character?: number }): {
   line: number;

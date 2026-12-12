@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { lstat, open, readdir, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { promisify } from "node:util";
+import { enqueueFileOperation } from "../persistence/atomic-json.js";
 import type {
   DesktopArtifactSummary,
   DesktopFileReadResult,
@@ -94,24 +95,6 @@ const SNIFF_BYTES = 4096;
 
 /** Bounded parallelism for directory metadata reads; enough to hide latency without fd storms. */
 const TREE_IO_CONCURRENCY = 16;
-
-async function mapWithConcurrency<T, R>(
-  items: readonly T[],
-  limit: number,
-  task: (item: T, index: number) => Promise<R>
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let cursor = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    for (;;) {
-      const index = cursor++;
-      if (index >= items.length) return;
-      results[index] = await task(items[index], index);
-    }
-  });
-  await Promise.all(workers);
-  return results;
-}
 
 export function isSensitiveWorkspaceFile(relativePath: string): boolean {
   const segments = relativePath.replace(/\\/g, "/").split("/").filter(Boolean);
@@ -200,19 +183,17 @@ export async function listWorkspaceTree(
     } catch {
       return [];
     }
-    const sorted = [...dirents].sort((a, b) => {
+    const candidates = dirents.filter(entry =>
+      !entry.isSymbolicLink() && (entry.isDirectory() ? !IGNORED_DIRS.has(entry.name) : entry.isFile())
+    ).sort((a, b) => {
       if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1;
       return a.name.localeCompare(b.name);
     });
 
-    // Metadata lookups (realpath + stat) ran strictly serially before: a 600-entry workspace paid
-    // 1,800 sequential syscalls before the tree could render. Resolve them with a small pool, then
-    // walk the directories in sorted order so the entry limit and the ordering stay deterministic.
-    const candidates = sorted.filter(
-      (entry) => !entry.isSymbolicLink() && !(entry.isDirectory() && IGNORED_DIRS.has(entry.name))
-    );
-    const resolved = await mapWithConcurrency(candidates, TREE_IO_CONCURRENCY, async (entry) => {
+    const resolveEntry = async (entry: typeof candidates[number]) => {
       const fullPath = path.join(dir, entry.name);
+      const rel = path.relative(root, fullPath).split(path.sep).join("/");
+      if (!entry.isDirectory() && query && !rel.toLowerCase().includes(query)) return null;
       let real: string;
       try {
         real = await realpath(fullPath);
@@ -220,12 +201,11 @@ export async function listWorkspaceTree(
         return null;
       }
       if (!isRealPathInsideRoot(realRoot, real).inside) return null;
-      const rel = path.relative(root, fullPath).split(path.sep).join("/");
       let size: number | undefined;
       let modifiedAt: string | undefined;
       if (entry.isFile()) {
         try {
-          const info = await stat(fullPath);
+          const info = await stat(real);
           size = info.size;
           modifiedAt = info.mtime.toISOString();
         } catch {
@@ -241,34 +221,40 @@ export async function listWorkspaceTree(
         size,
         modifiedAt,
       };
-    });
+    };
 
+    // Only schedule a batch while the depth-first result still has room.
     const out: DesktopWorkspaceEntry[] = [];
-    for (const item of resolved) {
-      if (!item) continue;
-      if (count >= MAX_TREE_ENTRIES) break;
-      if (query && !item.isDir && !item.rel.toLowerCase().includes(query)) continue;
-      if (item.isDir) {
-        const children = await walk(item.fullPath, depth + 1);
-        if (query && !item.name.toLowerCase().includes(query) && children.length === 0) continue;
-        count++;
-        out.push({
-          name: item.name,
-          relativePath: item.rel,
-          kind: "dir",
-          sensitive: item.sensitive,
-          children,
-        });
-      } else {
-        count++;
-        out.push({
-          name: item.name,
-          relativePath: item.rel,
-          kind: "file",
-          size: item.size ?? 0,
-          modifiedAt: item.modifiedAt ?? new Date(0).toISOString(),
-          sensitive: item.sensitive,
-        });
+    for (let i = 0; i < candidates.length && count < MAX_TREE_ENTRIES; i += TREE_IO_CONCURRENCY) {
+      const batch = candidates.slice(i, i + TREE_IO_CONCURRENCY);
+      for (const item of await Promise.all(batch.map(resolveEntry))) {
+        if (!item) continue;
+        if (count >= MAX_TREE_ENTRIES) break;
+        if (item.isDir) {
+          count++;
+          const children = await walk(item.fullPath, depth + 1);
+          if (query && !item.name.toLowerCase().includes(query) && children.length === 0) {
+            count--;
+            continue;
+          }
+          out.push({
+            name: item.name,
+            relativePath: item.rel,
+            kind: "dir",
+            sensitive: item.sensitive,
+            children,
+          });
+        } else {
+          count++;
+          out.push({
+            name: item.name,
+            relativePath: item.rel,
+            kind: "file",
+            size: item.size ?? 0,
+            modifiedAt: item.modifiedAt ?? new Date(0).toISOString(),
+            sensitive: item.sensitive,
+          });
+        }
       }
     }
     return out;
@@ -372,26 +358,6 @@ export async function readWorkspaceFileSafe(
   };
 }
 
-/**
- * Saves of one path are serialised: two editors (or a double-click) saving the same file in the same
- * millisecond would otherwise race on the temp file and on the rename.
- */
-const pathWriteQueue = new Map<string, Promise<unknown>>();
-
-async function withPathWriteLock<T>(key: string, task: () => Promise<T>): Promise<T> {
-  const previous = pathWriteQueue.get(key) ?? Promise.resolve();
-  const run = previous.then(task, task);
-  const tail = run.then(
-    () => undefined,
-    () => undefined
-  );
-  pathWriteQueue.set(key, tail);
-  void tail.finally(() => {
-    if (pathWriteQueue.get(key) === tail) pathWriteQueue.delete(key);
-  });
-  return run;
-}
-
 /** Windows refuses a rename onto a file another handle holds open; that is transient, so retry. */
 const RENAME_RETRY_CODES = new Set(["EPERM", "EACCES", "EBUSY"]);
 
@@ -468,7 +434,7 @@ export async function writeWorkspaceFileSafe(
     realParent,
     `.${baseName}.qling-save-${process.pid}-${Date.now().toString(36)}-${randomBytes(6).toString("hex")}.tmp`
   );
-  await withPathWriteLock(targetPath, async () => {
+  await enqueueFileOperation(targetPath, async () => {
     try {
       await writeFile(tmpPath, content, "utf8");
       await renameWithRetry(tmpPath, targetPath);

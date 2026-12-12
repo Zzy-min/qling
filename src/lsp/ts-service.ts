@@ -48,24 +48,28 @@ function isTsLike(file: string): boolean {
   return [".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs"].includes(ext);
 }
 
-function lineCharToPos(ts: TsModule, content: string, line: number, character: number): number {
-  // line/character 1-based for agent UX
-  const l = Math.max(1, line) - 1;
-  const c = Math.max(1, character) - 1;
-  return ts.getPositionOfLineAndCharacter(
-    ts.createSourceFile("tmp.ts", content, ts.ScriptTarget.Latest, true),
-    l,
-    c
-  );
+// A query can return hundreds of spans in one file. Share a line map only within
+// that query so the next request always observes edits, even with unchanged mtime.
+function querySources(ts: TsModule) {
+  const files = new Map<string, import("typescript").SourceFile>();
+  return (file: string) => {
+    let source = files.get(file);
+    if (!source) {
+      const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+      source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+      files.set(file, source);
+    }
+    return source;
+  };
 }
 
-function posToLineChar(
-  ts: TsModule,
-  content: string,
-  pos: number
-): { line: number; character: number } {
-  const sf = ts.createSourceFile("tmp.ts", content, ts.ScriptTarget.Latest, true);
-  const lc = ts.getLineAndCharacterOfPosition(sf, pos);
+function position(source: import("typescript").SourceFile, line: number, character: number): number {
+  return source.getPositionOfLineAndCharacter(Math.max(0, line - 1), Math.max(0, character - 1));
+}
+
+function location(source: import("typescript").SourceFile, offset: number) {
+  if (!source.text) return { line: 1, character: 1 };
+  const lc = source.getLineAndCharacterOfPosition(offset);
   return { line: lc.line + 1, character: lc.character + 1 };
 }
 
@@ -196,14 +200,13 @@ export function lspDefinition(
 ): LspLocation[] {
   const { ts, service, workspaceDir } = bundle;
   if (!isTsLike(absFile) || !existsSync(absFile)) return [];
-  const content = readFileSync(absFile, "utf8");
-  const pos = lineCharToPos(ts, content, line, character);
+  const source = querySources(ts);
+  const pos = position(source(absFile), line, character);
   const defs = service.getDefinitionAtPosition(absFile, pos) ?? [];
   return defs.map((d) => {
-    const fileText = existsSync(d.fileName) ? readFileSync(d.fileName, "utf8") : "";
-    const lc = fileText
-      ? posToLineChar(ts, fileText, d.textSpan.start)
-      : { line: 1, character: 1 };
+    const target = source(d.fileName);
+    const lc = location(target, d.textSpan.start);
+    const fileText = target.text;
     const preview = fileText
       ? fileText.slice(d.textSpan.start, d.textSpan.start + Math.min(d.textSpan.length, 120))
       : undefined;
@@ -224,8 +227,8 @@ export function lspHover(
 ): LspHoverResult | null {
   const { ts, service } = bundle;
   if (!isTsLike(absFile) || !existsSync(absFile)) return null;
-  const content = readFileSync(absFile, "utf8");
-  const pos = lineCharToPos(ts, content, line, character);
+  const source = querySources(ts);
+  const pos = position(source(absFile), line, character);
   const info = service.getQuickInfoAtPosition(absFile, pos);
   if (!info) return null;
   const display = ts.displayPartsToString(info.displayParts ?? []);
@@ -242,15 +245,13 @@ export function lspReferences(
 ): LspLocation[] {
   const { ts, service, workspaceDir } = bundle;
   if (!isTsLike(absFile) || !existsSync(absFile)) return [];
-  const content = readFileSync(absFile, "utf8");
-  const pos = lineCharToPos(ts, content, line, character);
+  const source = querySources(ts);
+  const pos = position(source(absFile), line, character);
   const refs =
     service.findReferences(absFile, pos)?.flatMap((r) => r.references) ?? [];
   return refs.slice(0, limit).map((ref) => {
-    const fileText = existsSync(ref.fileName) ? readFileSync(ref.fileName, "utf8") : "";
-    const lc = fileText
-      ? posToLineChar(ts, fileText, ref.textSpan.start)
-      : { line: 1, character: 1 };
+    const target = source(ref.fileName);
+    const lc = location(target, ref.textSpan.start);
     return {
       file: rel(workspaceDir, ref.fileName),
       line: lc.line,
@@ -267,6 +268,7 @@ export function lspDocumentSymbols(
   const { ts, service } = bundle;
   if (!isTsLike(absFile) || !existsSync(absFile)) return [];
   const nav = service.getNavigationBarItems(absFile);
+  const source = querySources(ts)(absFile);
   const out: LspSymbolItem[] = [];
 
   const walk = (items: import("typescript").NavigationBarItem[], depth = 0) => {
@@ -274,8 +276,7 @@ export function lspDocumentSymbols(
       if (out.length >= limit) return;
       const span = item.spans[0];
       if (span) {
-        const content = readFileSync(absFile, "utf8");
-        const lc = posToLineChar(ts, content, span.start);
+        const lc = location(source, span.start);
         out.push({
           name: item.text,
           kind: String(item.kind),

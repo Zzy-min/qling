@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { ToolDefinition, ToolResult } from "../types.js";
+import type { ToolResult } from "../types.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 import {
   checkSensitiveWriteTarget,
@@ -32,50 +32,11 @@ export function lineAnchor(lines: string[], index: number): string {
   return createHash("sha256").update(payload, "utf8").digest("hex").slice(0, 8);
 }
 
-export const readAnchoredTool: ToolDefinition = {
-  name: "read_anchored",
-  description: "Experimental: read a text file with line:hash anchors and a file revision for stale-safe edits.",
-  parameters: {
-    type: "object",
-    properties: {
-      path: { type: "string" },
-      offset: { type: "number" },
-      limit: { type: "number" },
-    },
-    required: ["path"],
-  },
-  readOnly: true,
-  scenes: ["coding"],
-  priority: 7,
-};
+import { readAnchoredTool } from "./manifest.js";
+export { readAnchoredTool };
 
-export const patchAnchoredTool: ToolDefinition = {
-  name: "patch_anchored",
-  description: "Experimental: atomically replace anchored lines. Stale anchors recover only when uniquely found within ±15 lines.",
-  parameters: {
-    type: "object",
-    properties: {
-      path: { type: "string" },
-      file_revision: { type: "string" },
-      edits: {
-        type: "array",
-        items: {
-          type: "object",
-          properties: {
-            anchor: { type: "string", description: "line:hash from read_anchored" },
-            replace: { type: "string" },
-          },
-          required: ["anchor", "replace"],
-        },
-      },
-      dry_run: { type: "boolean" },
-    },
-    required: ["path", "file_revision", "edits"],
-  },
-  readOnly: false,
-  scenes: ["coding"],
-  priority: 7,
-};
+import { patchAnchoredTool } from "./manifest.js";
+export { patchAnchoredTool };
 
 export const ANCHORED_EDIT_TOOLS = [readAnchoredTool, patchAnchoredTool];
 

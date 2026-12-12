@@ -193,8 +193,8 @@ export type ShellResult = {
   terminationConfirmed?: boolean;
 };
 
-export function runShellCommand(cmd: string, cwd: string, runtime: "native" | "wsl" = "native"): Promise<ShellResult> {
-  return runManagedCommand({ command: cmd, cwd, runtime, env: buildSafeEnv([], {}), timeoutMs: 600_000 });
+export function runShellCommand(cmd: string, cwd: string, runtime: "native" | "wsl" = "native", signal?: AbortSignal): Promise<ShellResult> {
+  return runManagedCommand({ command: cmd, cwd, runtime, signal, env: buildSafeEnv([], {}), timeoutMs: 600_000 });
 }
 
 export async function getWorkspaceDiffHash(
@@ -330,6 +330,7 @@ export type WriteVerificationOutcome =
   | { kind: "pause"; text: string };
 
 export interface WriteVerificationDeps {
+  signal?: AbortSignal;
   verificationCommand: string | null;
   runCommand: (cmd: string, runtime?: "native" | "wsl") => Promise<ShellResult>;
   projectProfile?: ProjectProfile;
@@ -525,7 +526,7 @@ export async function runWriteToolVerification(
   const commandEvidence: Array<{ command: string; exitCode: number; output: string }> = [];
   const stagedVerifier = new StagedVerifier({ execute: async (command) => {
     const result = projectCommand?.executable
-      ? await runManagedCommand({ executable: projectCommand.executable, args: projectCommand.args, command, cwd: deps.workspaceDir!, runtime: projectRuntime, env: buildSafeEnv([], {}), timeoutMs: resolveAutoVerifyTimeoutMs() })
+      ? await runManagedCommand({ executable: projectCommand.executable, args: projectCommand.args, command, cwd: deps.workspaceDir!, runtime: projectRuntime, signal: deps.signal, env: buildSafeEnv([], {}), timeoutMs: resolveAutoVerifyTimeoutMs() })
       : await deps.runCommand(command, projectRuntime);
     const settled = result.timedOut || result.terminationConfirmed === false
       ? { ...result, code: 1, stderr: `${result.stderr}\nverification process tree outcome is unknown` }
@@ -533,7 +534,7 @@ export async function runWriteToolVerification(
     commandEvidence.push({ command, exitCode: settled.code, output: `${settled.stdout}\n${settled.stderr}` });
     return settled;
   } });
-  const verification = await stagedVerifier.run(stages);
+  const verification = await stagedVerifier.run(stages, deps.signal);
   const afterIdentity = deps.workspaceDir ? await resolveProjectProfileIdentity(deps.workspaceDir) : null;
   const workspaceStable = Boolean(
     beforeIdentity

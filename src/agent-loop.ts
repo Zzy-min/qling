@@ -782,7 +782,7 @@ export class AgentLoop extends AgentEventEmitter {
     this.verificationCommand = await loadVerificationCommandFile(this.getWorkspaceDir());
   }
   runVerificationCommand(cmd: string, runtime: "native" | "wsl" = "native") {
-    return runShellCommand(cmd, this.getWorkspaceDir(), runtime);
+    return runShellCommand(cmd, this.getWorkspaceDir(), runtime, this.runAbortController?.signal);
   }
   async runSkillReviewNow(focus?: string): Promise<SkillReviewOutcome> {
     await this.initPromise;

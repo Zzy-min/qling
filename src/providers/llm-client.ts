@@ -3,6 +3,7 @@
 // foundation 层：仅 axios + token-usage，无业务副作用。
 // ============================================================
 
+import { canceledRequestError, readNextStreamChunk } from "./stream-reader.js";
 import { managedRequestHeaders, isManagedProvider } from "./managed-auth.js";
 import { responsesPayload, streamResponses } from "./responses.js";
 import {
@@ -675,52 +676,6 @@ export class LlmHttpClient {
   }
 }
 
-function canceledRequestError(): Error {
-  const canceled = new Error("LLM request canceled");
-  canceled.name = "AgentRunCanceledError";
-  return canceled;
-}
-
-async function readNextStreamChunk(
-  iterator: AsyncIterator<Uint8Array>,
-  idleMs: number,
-  signal: AbortSignal | undefined,
-  stream: { destroy?: () => void },
-): Promise<IteratorResult<Uint8Array>> {
-  if (signal?.aborted) throw canceledRequestError();
-  if (!idleMs && !signal) return iterator.next();
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (action: () => void) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
-      action();
-    };
-    const onAbort = () => {
-      finish(() => {
-        try { stream.destroy?.(); } catch { /* already closed */ }
-        reject(canceledRequestError());
-      });
-    };
-    if (idleMs) timer = setTimeout(() => {
-      finish(() => {
-        try { stream.destroy?.(); } catch { /* already closed */ }
-        const idle = new Error("stream idle timeout");
-        (idle as Error & { code?: string }).code = "stream_interrupted";
-        reject(idle);
-      });
-    }, idleMs);
-    timer?.unref?.();
-    if (signal) signal.addEventListener("abort", onAbort, { once: true });
-    iterator.next().then(
-      (result) => finish(() => resolve(result)),
-      (error) => finish(() => reject(error)),
-    );
-  });
-}
 
 async function readResponseStream(
   stream: AsyncIterable<Uint8Array> & {destroy?: () => void}, maxBytes: number, signal?: AbortSignal,

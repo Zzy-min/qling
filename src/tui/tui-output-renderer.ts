@@ -238,10 +238,10 @@ export function writeFoldedThinking(raw: string): void {
   process.stdout.write("\n" + lines.join("\n") + "\n");
 }
 
-export function appendToolStart(host: StreamUIHost, tool: string, command: string): void {
+export function appendToolStart(host: StreamUIHost, tool: string, command: string, callId?: string): void {
   if (host.fullscreen) {
     host.currentToolRunning = true;
-    host.fullscreen.appendTool(tool, command, "running");
+    host.fullscreen.appendTool(tool, command, "running", undefined, undefined, callId);
     return;
   }
   host.ensureStreamMode();
@@ -251,55 +251,28 @@ export function appendToolStart(host: StreamUIHost, tool: string, command: strin
   host.printToolHeader(tool, command, "running");
 }
 
-export function appendToolSuccess(
-  host: StreamUIHost,
-  tool: string,
-  command: string,
-  output: string,
-  durationMs: number,
+export function appendToolResult(
+  host: StreamUIHost, status: "success" | "error", tool: string, command: string,
+  output: string, durationMs: number, callId?: string,
 ): void {
-  if (host.fullscreen) {
-    host.currentToolRunning = false;
-    host.fullscreen.appendTool(tool, command, "success", durationMs, output);
-    host.scrollbackViewport.appendTool(
-      tool,
-      [`${command} · success · ${fmtDur(durationMs)}`, output].filter(Boolean).join("\n"),
-    );
-    return;
-  }
-  host.ensureStreamMode();
-  host.clearProgressLine();
   host.currentToolRunning = false;
-  host.printToolHeader(tool, command, "success", durationMs);
-  process.stdout.write("\n");
-  if (output.trim()) host.printToolOutput(output, "success", tool, command);
-  host.scrollbackViewport.appendTool(
-    tool,
-    [`${command} · success · ${fmtDur(durationMs)}`, output].filter(Boolean).join("\n"),
-  );
-}
-
-export function appendToolError(
-  host: StreamUIHost,
-  tool: string,
-  command: string,
-  error: string,
-  durationMs: number,
-): void {
   if (host.fullscreen) {
-    host.currentToolRunning = false;
-    host.fullscreen.appendTool(tool, command, "error", durationMs, error);
-    host.scrollbackViewport.appendTool(tool, `${command} · error · ${fmtDur(durationMs)}\n${error}`);
-    return;
+    host.fullscreen.appendTool(tool, command, status, durationMs, output, callId);
+  } else {
+    host.ensureStreamMode();
+    host.clearProgressLine();
+    host.printToolHeader(tool, command, status, durationMs);
+    if (status === "error") {
+      const [first, ...rest] = output.split("\n");
+      process.stdout.write("\n  " + S.r("Error: ") + S.r(first) + "\n");
+      if (rest.length) host.printToolOutput(rest.join("\n"), status);
+    } else {
+      process.stdout.write("\n");
+      if (output.trim()) host.printToolOutput(output, status, tool, command);
+    }
   }
-  host.ensureStreamMode();
-  host.clearProgressLine();
-  host.currentToolRunning = false;
-  host.printToolHeader(tool, command, "error", durationMs);
-  process.stdout.write("\n  " + S.r("Error: ") + S.r(error.split("\n")[0]) + "\n");
-  const rest = error.split("\n");
-  if (rest.length > 1) host.printToolOutput(rest.slice(1).join("\n"), "error");
-  host.scrollbackViewport.appendTool(tool, `${command} · error · ${fmtDur(durationMs)}\n${error}`);
+  host.scrollbackViewport.appendTool(tool,
+    [`${command} · ${status} · ${fmtDur(durationMs)}`, output].filter(Boolean).join("\n"));
 }
 
 export function appendThinking(host: StreamUIHost, text: string): void {

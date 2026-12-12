@@ -106,7 +106,7 @@ export function layerOf(rel) {
     return "adapters";
   }
   if (p.startsWith("tui/") || p.startsWith("dashboard-web/")) return "presentation";
-  if (p === "index.ts" || p.startsWith("cli/") || p.startsWith("commands/")) {
+  if (p === "index.ts" || p === "cli-main.ts" || p.startsWith("cli/") || p.startsWith("commands/")) {
     return "cli";
   }
   return "other";

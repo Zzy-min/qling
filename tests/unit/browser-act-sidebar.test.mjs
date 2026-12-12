@@ -41,6 +41,26 @@ async function withSidebarEnv(fn) {
   }
 }
 
+test("dispatcher cancellation retires the pending sidebar command and ignores late receipts", async () => {
+  const { SidebarBrowserBridge } = await import("../../dist/desktop/browser-bridge.js");
+  const { createToolDispatcher } = await import("../../dist/tools/index.js");
+  await withSidebarEnv(async () => {
+    const controller = new AbortController();
+    let requestId;
+    const bridge = new SidebarBrowserBridge({ push(event) { requestId = event.requestId; controller.abort(); } });
+    bridge.attach();
+    setSidebarBrowserDriver(bridge);
+    const dispatch = createToolDispatcher({ signal: () => controller.signal });
+    const result = dispatch({ name: "browser_act", id: "click1", arguments: { action: "click", selector: "#button" } });
+    try {
+      assert.equal((await result).error.code, "TOOL_CANCELED");
+      assert.ok(requestId);
+      assert.equal(bridge.pendingCount(), 0);
+      assert.equal(bridge.handleResult({ requestId, ok: true }).delivered, false);
+    } finally { bridge.detach(); }
+  });
+});
+
 test("browser_act drives the sidebar bridge for goto -> snapshot -> click by ref", async () => {
   await withSidebarEnv(async () => {
     const { driver, calls } = makeDriver({

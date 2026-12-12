@@ -98,9 +98,8 @@ import {
   appendRecoveryCard,
   appendSlashLine,
   appendThinking,
-  appendToolError,
   appendToolStart,
-  appendToolSuccess,
+  appendToolResult,
   appendUserInput,
   clearProgressLine,
   completeAssistantStream,
@@ -511,12 +510,12 @@ export class StreamUI {
     this.repaintChrome({ clearScreen: true });
   }
 
-  appendToolStart(tool: string, command: string): void { appendToolStart(this.asHost(), tool, command); }
-  appendToolSuccess(tool: string, command: string, output: string, durationMs: number): void {
-    appendToolSuccess(this.asHost(), tool, command, output, durationMs);
+  appendToolStart(tool: string, command: string, callId?: string): void { appendToolStart(this.asHost(), tool, command, callId); }
+  appendToolSuccess(tool: string, command: string, output: string, durationMs: number, callId?: string): void {
+    appendToolResult(this.asHost(), "success", tool, command, output, durationMs, callId);
   }
-  appendToolError(tool: string, command: string, error: string, durationMs: number): void {
-    appendToolError(this.asHost(), tool, command, error, durationMs);
+  appendToolError(tool: string, command: string, error: string, durationMs: number, callId?: string): void {
+    appendToolResult(this.asHost(), "error", tool, command, error, durationMs, callId);
   }
   appendThinking(text: string): void { appendThinking(this.asHost(), text); }
   foldStreamedThinking(text: string): void { foldStreamedThinking(this.asHost(), text); }

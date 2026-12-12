@@ -1,4 +1,4 @@
-import type { ToolDefinition, ToolResult } from "../types.js";
+import type { ToolResult } from "../types.js";
 import { RepoIndexService } from "../repo-index/service.js";
 import { getRuntimeRootsFromEnv } from "../runtime-paths.js";
 import { toolError, toolSuccess } from "./error-utils.js";
@@ -17,26 +17,11 @@ function service(): RepoIndexService {
   return created;
 }
 
-export const repoMapTool: ToolDefinition = {
-  name: "repo_map",
-  description: "Build a token-budgeted structural repository map ranked by definitions, references, tests, and mentioned symbols.",
-  parameters: { type: "object", properties: { mentioned: { type: "array", items: { type: "string" } }, token_budget: { type: "number" }, root_cause_id: { type: "string", description: "Efficiency recovery root-cause identifier, when requested." } } },
-  readOnly: true, destructive: false, concurrencySafe: false, scenes: ["code", "navigation"], effortHint: "low",
-};
+export { repoMapTool } from "./manifest.js";
 
-export const repoQueryTool: ToolDefinition = {
-  name: "repo_query",
-  description: "Query the local repository index for files and symbols before reading broad portions of a large codebase.",
-  parameters: { type: "object", properties: { query: { type: "string" }, limit: { type: "number" }, root_cause_id: { type: "string", description: "Efficiency recovery root-cause identifier, when requested." } }, required: ["query"] },
-  readOnly: true, destructive: false, concurrencySafe: true, scenes: ["code", "navigation"], effortHint: "low",
-};
+export { repoQueryTool } from "./manifest.js";
 
-export const impactAnalysisTool: ToolDefinition = {
-  name: "impact_analysis",
-  description: "Find files, imports, and tests affected by a symbol or file using the local repository graph.",
-  parameters: { type: "object", properties: { symbol: { type: "string" }, file: { type: "string" }, limit: { type: "number" }, root_cause_id: { type: "string", description: "Efficiency recovery root-cause identifier, when requested." } } },
-  readOnly: true, destructive: false, concurrencySafe: true, scenes: ["code", "verification"], effortHint: "low",
-};
+export { impactAnalysisTool } from "./manifest.js";
 
 export async function runRepoMap(args: { mentioned?: unknown; token_budget?: number }): Promise<ToolResult> {
   try {

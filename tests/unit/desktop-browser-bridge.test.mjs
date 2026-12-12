@@ -7,6 +7,28 @@ import {
   SidebarCommandError,
 } from "../../dist/desktop/browser-bridge.js";
 
+test("a dispatched click with unknown outcome cannot be replayed by Playwright", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const end of ["timeout", "detach", "abort"]) {
+    const { bridge } = makeBridge();
+    const controller = new AbortController();
+    bridge.attach();
+    const pending = bridge.run("click", {}, { signal: controller.signal, timeoutMs: 5000 });
+    if (end === "timeout") t.mock.timers.tick(5000);
+    if (end === "detach") bridge.detach();
+    if (end === "abort") controller.abort();
+    await assert.rejects(pending, SidebarCommandError);
+    assert.equal(bridge.pendingCount(), 0);
+  }
+});
+
+test("a failed push cleans up immediately", async () => {
+  const bridge = new SidebarBrowserBridge({ push() { throw new Error("offline"); } });
+  bridge.attach();
+  await assert.rejects(bridge.run("click", {}), /offline/);
+  assert.equal(bridge.pendingCount(), 0);
+});
+
 function makeBridge() {
   const pushed = [];
   const bridge = new SidebarBrowserBridge({ push: (event) => pushed.push(event) });
@@ -88,15 +110,12 @@ test("sidebar bridge times out a silent renderer and reports unavailable", async
   assert.equal(bridge.pendingCount(), 0);
 });
 
-test("sidebar bridge rejects cancelled commands as unavailable", async () => {
+test("renderer takeover prevents fallback input", async () => {
   const { bridge, pushed } = makeBridge();
   bridge.attach();
 
   const pending = bridge.run("type", { selector: "#a", text: "hi" }, { timeoutMs: 6000 });
   bridge.handleResult({ requestId: pushed[0].requestId, ok: false, cancelled: true, error: "用户已接管" });
 
-  await assert.rejects(pending, (err) => {
-    assert.ok(err instanceof SidebarBridgeUnavailableError);
-    return true;
-  });
+  await assert.rejects(pending, SidebarCommandError);
 });

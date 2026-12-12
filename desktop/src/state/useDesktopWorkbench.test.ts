@@ -4,6 +4,86 @@ import type { DesktopEventFrame, DesktopPushEvent, DesktopSessionDetail } from "
 import type { DesktopBridgeClient } from "../lib/desktop-client";
 import { useDesktopWorkbench } from "./useDesktopWorkbench";
 
+function workbenchFixture() {
+  let publish!: (event: DesktopPushEvent) => void;
+  const rpc = vi.fn(async (method: string) => method === "app.bootstrap"
+    ? { sessions: [], activeSession: { sessionId: "s", activeRunId: "r", messages: [], timeline: [] }, pendingApprovals: [] }
+    : { branch: null });
+  const client = {
+    rpc, setThemeOverlay: async () => {},
+    onEvent(listener: typeof publish) { publish = listener; return () => {}; },
+    onComposeText: () => () => {},
+  } as unknown as DesktopBridgeClient;
+  return { ...renderHook(() => useDesktopWorkbench(client)), rpc, publish };
+}
+
+it("bounds restored pane sizes and 200 deterministic drag updates", async () => {
+  localStorage.setItem("qling.sidebarWidth", "null");
+  localStorage.setItem("qling.inspectorWidth", "99999");
+  const { result, unmount } = workbenchFixture();
+  try {
+    await waitFor(() => expect(result.current.activeSession?.sessionId).toBe("s"));
+    const check = () => {
+      expect(result.current.sidebarWidth).toBeGreaterThanOrEqual(216);
+      expect(result.current.sidebarWidth).toBeLessThanOrEqual(360);
+      expect(result.current.inspectorWidth).toBeGreaterThanOrEqual(300);
+      expect(result.current.inspectorWidth).toBeLessThanOrEqual(Math.max(360, window.innerWidth - 300));
+    };
+    check();
+    for (let i = 0; i < 200; i++) {
+      const width = i % 31 ? ((i * 719) % 2100) - 500 : NaN;
+      act(() => {
+        result.current.updateSidebarWidth(width);
+        result.current.updateInspectorWidth(width);
+      });
+      check();
+    }
+  } finally {
+    unmount();
+    localStorage.removeItem("qling.sidebarWidth");
+    localStorage.removeItem("qling.inspectorWidth");
+  }
+});
+
+it("does not request git diffs for reads, but checks writes and unknown side effects", async () => {
+  const { rpc, publish, result } = workbenchFixture();
+  await waitFor(() => expect(result.current.activeSession?.sessionId).toBe("s"));
+  rpc.mockClear();
+  const finish = (toolName: string) => publish({
+    type: "tool.result", sessionId: "s", runId: "r", assistantMessageId: "a", toolCallId: toolName,
+    toolName, output: "", isError: false, durationMs: 1, finishedAt: 2,
+    timelineNode: { id: toolName, sessionId: "s", runId: "r", title: toolName, status: "succeeded", kind: "tool", startedAt: 1 },
+  });
+  await act(async () => { for (const name of ["read", "search", "read_anchored"]) finish(name); });
+  expect(rpc.mock.calls.filter(([name]) => name === "workspace.gitDiff")).toHaveLength(0);
+  await act(async () => { finish("patch_anchored"); finish("custom_tool"); });
+  expect(rpc.mock.calls.filter(([name]) => name === "workspace.gitDiff")).toHaveLength(2);
+});
+
+it("coalesces draft edits and saves the latest text on pagehide and unmount", async () => {
+  localStorage.removeItem("qling.drafts");
+  const { result, unmount } = workbenchFixture();
+  await waitFor(() => expect(result.current.activeSession?.sessionId).toBe("s"));
+  vi.useFakeTimers();
+  try {
+    act(() => result.current.setComposerDraft("初"));
+    act(() => result.current.setComposerDraft("初稿"));
+    expect(localStorage.getItem("qling.drafts")).toBeNull();
+    act(() => vi.advanceTimersByTime(300));
+    const saved = () => JSON.parse(localStorage.getItem("qling.drafts") ?? "{}").s;
+    expect(saved()).toBe("初稿");
+    act(() => result.current.setComposerDraft("修改"));
+    window.dispatchEvent(new Event("pagehide"));
+    expect(saved()).toBe("修改");
+    act(() => result.current.setComposerDraft(""));
+    unmount();
+    expect(saved()).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+    localStorage.removeItem("qling.drafts");
+  }
+});
+
 it("keeps the latest selected session when an older load finishes", async () => {
   let finishLoad!: (session: Pick<DesktopSessionDetail, "sessionId">) => void;
   const pending = new Promise((resolve) => { finishLoad = resolve; });

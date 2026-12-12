@@ -4,10 +4,8 @@ import { formatLocalGuidancePanel } from "./guidance-panel.js";
 import { getLocalizedText } from "../i18n/index.js";
 import { formatCliVersion, getPackageVersion } from "../package-version.js";
 
-export type CliMode = "help" | "version" | "run" | "chat" | "repl" | "workflow" | "memory" | "dashboard" | "desktop" | "discovery" | "setup" | "bootstrap" | "mission" | "daemon" | "agents" | "logs" | "doctor" | "status" | "storage" | "exports" | "sessions" | "checkpoint" | "tasks" | "goal" | "privacy" | "context" | "shortcuts" | "statusline" | "recap" | "permissions" | "config" | "mcp" | "hooks" | "trust" | "untrust" | "knowledge" | "connect" | "acp" | "gui-worker" | "models" | "login" | "logout" | "auth" | "import";
-
-const KNOWN_MODES: CliMode[] = ["help", "version", "run", "chat", "repl", "workflow", "memory", "dashboard", "desktop", "discovery", "setup", "bootstrap", "mission", "daemon", "agents", "logs", "doctor", "status", "storage", "exports", "sessions", "checkpoint", "tasks", "goal", "privacy", "context", "shortcuts", "statusline", "recap", "permissions", "config", "mcp", "hooks", "trust", "untrust", "knowledge", "connect", "acp", "gui-worker", "models", "login", "logout", "auth", "import"];
-const MANAGEMENT_MODES: CliMode[] = ["help", "version", "workflow", "memory", "dashboard", "desktop", "discovery", "setup", "bootstrap", "mission", "daemon", "agents", "logs", "doctor", "status", "storage", "exports", "sessions", "checkpoint", "tasks", "goal", "privacy", "context", "shortcuts", "statusline", "recap", "permissions", "config", "mcp", "hooks", "trust", "untrust", "knowledge", "connect", "acp", "gui-worker", "models", "login", "logout", "auth", "import"];
+const KNOWN_MODES = ["help", "version", "run", "chat", "repl", "workflow", "memory", "dashboard", "desktop", "discovery", "setup", "bootstrap", "mission", "daemon", "agents", "logs", "doctor", "status", "storage", "exports", "sessions", "checkpoint", "tasks", "goal", "privacy", "context", "shortcuts", "statusline", "recap", "permissions", "config", "mcp", "hooks", "trust", "untrust", "knowledge", "connect", "acp", "gui-worker", "models", "login", "logout", "auth", "import"] as const;
+export type CliMode = typeof KNOWN_MODES[number];
 const TOP_LEVEL_MODE_ALIASES: Record<string, CliMode> = {
   "帮助": "help",
   "版本": "version",
@@ -74,14 +72,14 @@ const TOP_LEVEL_COMMAND_CANDIDATES: TopLevelCommandCandidate[] = [
 ];
 
 function resolveTopLevelMode(arg: string): CliMode | null {
-  if ((KNOWN_MODES as string[]).includes(arg)) {
+  if ((KNOWN_MODES as readonly string[]).includes(arg)) {
     return arg as CliMode;
   }
   return TOP_LEVEL_MODE_ALIASES[arg] ?? null;
 }
 
 function isManagementMode(mode: CliMode | null | undefined): boolean {
-  return !!mode && MANAGEMENT_MODES.includes(mode);
+  return !!mode && mode !== "run" && mode !== "chat" && mode !== "repl";
 }
 
 function isHelpFlag(arg: string): boolean {
@@ -434,60 +432,38 @@ export function parseCliArgs(args: string[]): CliResolution {
     };
   }
 
-  if (global.continueSession && global.resumeSession) {
+  const invalidMode = (interactiveFlag?: string): CliResolutionErr => {
     const t = getLocalizedText();
+    const { invalidModeTitle, invalidModeReason, invalidModeNext, invalidModeExample } = t.errors.cli;
     return {
       kind: "error",
       code: "CLI_INVALID_MODE_COMBINATION",
       message: formatLocalGuidancePanel({
-        title: t.errors.cli.invalidModeTitle,
-        reason: t.errors.cli.invalidModeReason,
-        next: t.errors.cli.invalidModeNext,
-        example: t.errors.cli.invalidModeExample,
+        title: invalidModeTitle,
+        reason: interactiveFlag ? "`" + interactiveFlag + "` 模式不接受单次任务字符串。" : invalidModeReason,
+        next: interactiveFlag ? '使用 `qling run "task"` 执行单次任务。' : invalidModeNext,
+        example: interactiveFlag ? 'qling run "分析这个仓库"' : invalidModeExample,
         boundary: t.boundaries.localValidation,
       }),
       exitCode: 2,
     };
+  };
+  const explicitModes = [modeFromSubcommand, modeFromAliasChat, modeFromAliasRepl, onceTask !== null];
+  if (explicitModes.filter(Boolean).length > 1 || (global.continueSession && global.resumeSession)) {
+    return invalidMode();
   }
 
-  const hasOnce = onceTask !== null;
-  const hasPositional = positional.length > 0;
-  const hasModeByAlias = modeFromAliasChat || modeFromAliasRepl;
-  const explicitModeCount =
-    (modeFromSubcommand ? 1 : 0) + (modeFromAliasChat ? 1 : 0) + (modeFromAliasRepl ? 1 : 0) + (hasOnce ? 1 : 0);
-
-  if (explicitModeCount > 1) {
-    const t = getLocalizedText();
-    return {
-      kind: "error",
-      code: "CLI_INVALID_MODE_COMBINATION",
-      message: formatLocalGuidancePanel({
-        title: t.errors.cli.invalidModeTitle,
-        reason: t.errors.cli.invalidModeReason,
-        next: t.errors.cli.invalidModeNext,
-        example: t.errors.cli.invalidModeExample,
-        boundary: t.boundaries.localValidation,
-      }),
-      exitCode: 2,
-    };
+  const mode = modeFromAliasChat ? "chat" : modeFromAliasRepl ? "repl" : modeFromSubcommand;
+  if (mode === "chat" || mode === "repl") {
+    if (positional.length) return invalidMode(modeFromAliasChat ? "--tui" : modeFromAliasRepl ? "--repl" : mode);
+    return { kind: "ok", mode, subArgs: [], global, warnings };
   }
+  if ((global.continueSession || global.resumeSession) && (mode || onceTask !== null || positional.length)) {
+    return invalidMode();
+  }
+  if (mode && mode !== "run") return { kind: "ok", mode, subArgs, global, warnings };
 
-  if (modeFromSubcommand === "run") {
-    if (global.continueSession || global.resumeSession) {
-      const t = getLocalizedText();
-      return {
-        kind: "error",
-        code: "CLI_INVALID_MODE_COMBINATION",
-        message: formatLocalGuidancePanel({
-          title: t.errors.cli.invalidModeTitle,
-          reason: t.errors.cli.invalidModeReason,
-          next: t.errors.cli.invalidModeNext,
-          example: t.errors.cli.invalidModeExample,
-          boundary: t.boundaries.localValidation,
-        }),
-        exitCode: 2,
-      };
-    }
+  if (mode === "run" || onceTask !== null) {
     const task = onceTask ?? positional.join(" ").trim();
     if (!task) {
       return {
@@ -506,136 +482,7 @@ export function parseCliArgs(args: string[]): CliResolution {
     return { kind: "ok", mode: "run", task, outputFormat: jsonRequested ? "json" : undefined, subArgs: [], global, warnings };
   }
 
-  if (isManagementMode(modeFromSubcommand)) {
-    if (global.continueSession || global.resumeSession) {
-      const t = getLocalizedText();
-      return {
-        kind: "error",
-        code: "CLI_INVALID_MODE_COMBINATION",
-        message: formatLocalGuidancePanel({
-          title: t.errors.cli.invalidModeTitle,
-          reason: t.errors.cli.invalidModeReason,
-          next: t.errors.cli.invalidModeNext,
-          example: t.errors.cli.invalidModeExample,
-          boundary: t.boundaries.localValidation,
-        }),
-        exitCode: 2,
-      };
-    }
-    return { kind: "ok", mode: modeFromSubcommand!, subArgs, global, warnings };
-  }
-
-  if (modeFromSubcommand === "chat") {
-    if (hasPositional) {
-      const t = getLocalizedText();
-      return {
-        kind: "error",
-        code: "CLI_INVALID_MODE_COMBINATION",
-        message: formatLocalGuidancePanel({
-          title: t.errors.cli.invalidModeTitle,
-          reason: "`chat` 模式不接受单次任务字符串。",
-          next: "使用 `qling run \"task\"` 执行单次任务。",
-          example: "qling run \"分析这个仓库\"",
-          boundary: t.boundaries.localValidation,
-        }),
-        exitCode: 2,
-      };
-    }
-    return { kind: "ok", mode: "chat", subArgs: [], global, warnings };
-  }
-
-  if (modeFromSubcommand === "repl") {
-    if (hasPositional) {
-      const t = getLocalizedText();
-      return {
-        kind: "error",
-        code: "CLI_INVALID_MODE_COMBINATION",
-        message: formatLocalGuidancePanel({
-          title: t.errors.cli.invalidModeTitle,
-          reason: "`repl` 模式不接受单次任务字符串。",
-          next: "使用 `qling run \"task\"` 执行单次任务。",
-          example: "qling run \"分析这个仓库\"",
-          boundary: t.boundaries.localValidation,
-        }),
-        exitCode: 2,
-      };
-    }
-    return { kind: "ok", mode: "repl", subArgs: [], global, warnings };
-  }
-
-  if (modeFromAliasChat) {
-    if (hasPositional) {
-      const t = getLocalizedText();
-      return {
-        kind: "error",
-        code: "CLI_INVALID_MODE_COMBINATION",
-        message: formatLocalGuidancePanel({
-          title: t.errors.cli.invalidModeTitle,
-          reason: "`--tui` 模式不接受单次任务字符串。",
-          next: "使用 `qling run \"task\"` 执行单次任务。",
-          example: "qling run \"分析这个仓库\"",
-          boundary: t.boundaries.localValidation,
-        }),
-        exitCode: 2,
-      };
-    }
-    return { kind: "ok", mode: "chat", subArgs: [], global, warnings };
-  }
-
-  if (modeFromAliasRepl) {
-    if (hasPositional) {
-      const t = getLocalizedText();
-      return {
-        kind: "error",
-        code: "CLI_INVALID_MODE_COMBINATION",
-        message: formatLocalGuidancePanel({
-          title: t.errors.cli.invalidModeTitle,
-          reason: "`--repl` 模式不接受单次任务字符串。",
-          next: "使用 `qling run \"task\"` 执行单次任务。",
-          example: "qling run \"分析这个仓库\"",
-          boundary: t.boundaries.localValidation,
-        }),
-        exitCode: 2,
-      };
-    }
-    return { kind: "ok", mode: "repl", subArgs: [], global, warnings };
-  }
-
-  if (hasOnce) {
-    if (global.continueSession || global.resumeSession) {
-      const t = getLocalizedText();
-      return {
-        kind: "error",
-        code: "CLI_INVALID_MODE_COMBINATION",
-        message: formatLocalGuidancePanel({
-          title: t.errors.cli.invalidModeTitle,
-          reason: t.errors.cli.invalidModeReason,
-          next: t.errors.cli.invalidModeNext,
-          example: t.errors.cli.invalidModeExample,
-          boundary: t.boundaries.localValidation,
-        }),
-        exitCode: 2,
-      };
-    }
-    return { kind: "ok", mode: "run", task: onceTask!, outputFormat: jsonRequested ? "json" : undefined, subArgs: [], global, warnings };
-  }
-
-  if (hasPositional) {
-    if (global.continueSession || global.resumeSession) {
-      const t = getLocalizedText();
-      return {
-        kind: "error",
-        code: "CLI_INVALID_MODE_COMBINATION",
-        message: formatLocalGuidancePanel({
-          title: t.errors.cli.invalidModeTitle,
-          reason: t.errors.cli.invalidModeReason,
-          next: t.errors.cli.invalidModeNext,
-          example: t.errors.cli.invalidModeExample,
-          boundary: t.boundaries.localValidation,
-        }),
-        exitCode: 2,
-      };
-    }
+  if (positional.length) {
     if (positional.length === 1) {
       const suggestion = findTopLevelCommandSuggestion(positional[0]);
       if (suggestion) {

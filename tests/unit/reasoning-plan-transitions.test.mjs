@@ -12,6 +12,26 @@ import { loadTodos, loadWorkspaceTodoState, runTodo } from "../../dist/tools/tod
 
 const steps = () => [{ id: "a", title: "prepare" }, { id: "b", title: "deliver", dependsOn: ["a"] }];
 const create = (input = steps()) => createStructuredTaskPlan({ objective: "deliver in order", steps: input });
+
+test("all todo mutations validate the proposed graph before saving", async t => {
+  const dir = await workspace(t);
+  const run = args => runTodo({ workspaceDir: dir, ...args });
+  const done = { id: "b", title: "deliver", status: "completed", dependsOn: ["a"] };
+  for (const args of [{ action: "add", ...done }, { todos: [done] }]) {
+    assert.equal((await run(args)).error?.code, "TODO_DEPENDENCY_UNMET");
+    assert.deepEqual(loadTodos(dir), []);
+  }
+  assert.ok(!(await run({ todos: [done, { id: "a", status: "cancelled" }] })).is_error);
+  const before = loadTodos(dir);
+  for (const args of [
+    { action: "update", id: "a", status: "pending" },
+    { action: "remove", id: "a" },
+    { todos: [{ id: "a", dependsOn: ["b"], status: "completed" }] },
+  ]) {
+    assert.equal((await run(args)).error?.code, "TODO_DEPENDENCY_UNMET");
+    assert.deepEqual(loadTodos(dir), before);
+  }
+});
 async function workspace(t) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-plan-transitions-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));

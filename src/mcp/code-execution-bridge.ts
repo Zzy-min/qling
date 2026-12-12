@@ -5,10 +5,12 @@
 // ============================================================
 
 import { spawn } from "node:child_process";
+import { watchDeadline } from "../utils/deadline.js";
 import type { KillSwitchController } from "../guard/kill-switch.js";
 import type { MCPRegistry } from "./registry.js";
 
 export interface McpCodeExecutionOptions {
+  signal?: AbortSignal;
   registry: Pick<MCPRegistry, "callTool">;
   allowedTools?: string[];
   timeoutMs?: number;
@@ -109,19 +111,19 @@ export async function executeMcpProgram(
   code: string,
   options: McpCodeExecutionOptions
 ): Promise<McpCodeExecutionResult> {
-  if (options.killSwitch?.isActive()) {
+  if (options.signal?.aborted || options.killSwitch?.isActive()) {
     return {
       ok: false,
       callsExecuted: 0,
       rawToolBytes: 0,
       returnedBytes: 0,
       estimatedSavedBytes: 0,
-      error: "KILL_SWITCH_ACTIVE",
+      error: options.signal?.aborted ? "TOOL_CANCELED" : "KILL_SWITCH_ACTIVE",
     };
   }
 
-  const maxCalls = Math.max(1, Math.min(64, Math.floor(options.maxCalls ?? 16)));
-  const timeoutMs = Math.max(200, Math.min(30_000, Math.floor(options.timeoutMs ?? 5000)));
+  const maxCalls = Math.max(1, Math.min(64, Math.floor(options.maxCalls ?? 16))) || 16;
+  const timeoutMs = Math.max(200, Math.min(30_000, Math.floor(options.timeoutMs ?? 5000))) || 5000;
   const allowlist = options.allowedTools
     ? new Set(options.allowedTools.map((t) => t.trim()))
     : null;
@@ -144,10 +146,12 @@ export async function executeMcpProgram(
     let stdoutBuf = "";
     let stderrBuf = "";
 
+    const calls = new AbortController();
     const finish = (outcome: McpCodeExecutionResult) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      dispose();
+      calls.abort();
       try {
         if (!child.killed) child.kill("SIGKILL");
       } catch {
@@ -156,19 +160,19 @@ export async function executeMcpProgram(
       resolve(outcome);
     };
 
-    const timer = setTimeout(() => {
+    const dispose = watchDeadline({ signal: options.signal, timeoutMs, unref: true }, why => {
       finish({
         ok: false,
         callsExecuted,
         rawToolBytes,
         returnedBytes: 0,
         estimatedSavedBytes: 0,
-        error: `MCP code execution timed out after ${timeoutMs}ms`,
+        error: why === "abort" ? "TOOL_CANCELED" : `MCP code execution timed out after ${timeoutMs}ms`,
       });
-    }, timeoutMs);
-    timer.unref?.();
+    });
 
     const handleChildMessage = async (msg: Record<string, unknown>) => {
+      if (settled) return;
       if (msg.type === "mcp_call") {
         const id = msg.id;
         const serverName = String(msg.serverName ?? "");
@@ -193,7 +197,8 @@ export async function executeMcpProgram(
             throw new Error(`Tool not allowlisted for MCP code execution: ${qualified}`);
           }
           callsExecuted++;
-          const res = await options.registry.callTool(serverName, toolName, args);
+          const res = await options.registry.callTool(serverName, toolName, args, calls.signal);
+          if (settled) return;
           const outputText = String(res.output ?? "");
           rawToolBytes += Buffer.byteLength(outputText, "utf8");
           if (res.is_error) {
@@ -210,7 +215,7 @@ export async function executeMcpProgram(
           );
         } catch (err) {
           const errMsg = err instanceof Error ? err.message : String(err);
-          if (!child.stdin.destroyed) {
+          if (!settled && !child.stdin.destroyed) {
             child.stdin.write(
               `${JSON.stringify({ type: "mcp_result", id, ok: false, error: errMsg })}\n`
             );

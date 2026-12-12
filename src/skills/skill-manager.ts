@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "async_hooks";
 import { existsSync } from "fs";
-import { mkdir, readFile, realpath, rename, unlink, writeFile } from "fs/promises";
+import { readFile, realpath } from "fs/promises";
+import { atomicWriteText } from "../persistence/atomic-json.js";
 import { dirname, join, normalize, relative, resolve, sep } from "path";
 import { resolveQlingHome } from "../guard/workspace-trust.js";
 import { clearSkillCache } from "./registry.js";
@@ -63,17 +64,6 @@ export function hasSkillReadInReview(filePath: string): boolean {
   return store.has(normalizeReadKey(filePath));
 }
 
-async function atomicWriteText(targetPath: string, content: string): Promise<void> {
-  await mkdir(dirname(targetPath), { recursive: true });
-  const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(tmpPath, content, "utf-8");
-  try {
-    await rename(tmpPath, targetPath);
-  } catch (err) {
-    await unlink(tmpPath).catch(() => {});
-    throw err;
-  }
-}
 
 export function getUserSkillsRoot(options?: {
   homeDir?: string;

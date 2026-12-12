@@ -5,7 +5,7 @@
 // ============================================================
 
 import { createHash, randomUUID } from "node:crypto";
-import type { ToolDefinition, ToolProgressMeta, ToolResult } from "../types.js";
+import type { ToolProgressMeta, ToolResult } from "../types.js";
 import { appendGuardAudit, checkUrlFetchPolicy } from "../guard.js";
 import { guardConfigFromEnv } from "../config.js";
 import { getRuntimeRootsFromEnv } from "../runtime-paths.js";
@@ -18,56 +18,8 @@ import {
   type BrowserSnapshotRef,
 } from "./browser-act-session.js";
 
-export type BrowserActAction =
-  | "open"
-  | "close"
-  | "status"
-  | "goto"
-  | "snapshot"
-  | "click"
-  | "type"
-  | "select"
-  | "hover"
-  | "scroll"
-  | "wait_for"
-  | "extract"
-  | "press"
-  | "back"
-  | "forward"
-  | "reload"
-  | "screenshot"
-  | "tabs"
-  | "new_tab"
-  | "switch_tab"
-  | "close_tab"
-  | "resize"
-  | "console";
-
-const ALLOWED_ACTIONS: BrowserActAction[] = [
-  "open",
-  "close",
-  "status",
-  "goto",
-  "snapshot",
-  "click",
-  "type",
-  "select",
-  "hover",
-  "scroll",
-  "wait_for",
-  "extract",
-  "press",
-  "back",
-  "forward",
-  "reload",
-  "screenshot",
-  "tabs",
-  "new_tab",
-  "switch_tab",
-  "close_tab",
-  "resize",
-  "console",
-];
+import { ALLOWED_ACTIONS, type BrowserActAction } from "./manifest.js";
+export type { BrowserActAction } from "./manifest.js";
 
 const DISABLED_VALUES = new Set(["0", "false", "off", "no"]);
 
@@ -150,92 +102,7 @@ export function isBrowserActEnabled(
   return !DISABLED_VALUES.has(raw);
 }
 
-export const browserActTool: ToolDefinition = {
-  name: "browser_act",
-  description:
-    "Interactive browser with cross-step sessions, semantic accessibility snapshot + ref targeting (open/goto -> snapshot -> click/type/select by ref -> verify), multi-tab, viewport resize, console diagnostics, and artifact screenshots. Enabled by default (opt-out via QLING_BROWSER_ACT=0). Do not switch to opencli unless the user asked for opencli.",
-  longDescription: `交互式浏览器（Playwright）+ **语义快照 (ref 寻址)** + **跨步会话** + **多标签页** + **失败自诊断**。默认启用。
-
-**禁用**: 设置 \`QLING_BROWSER_ACT=0\` 可关闭。
-
-**推荐闭环（Playwright MCP / browser-use / grok-build 规范）**:
-1. \`goto\` 打开页面 -> \`snapshot\` 获取带 \`[ref=e1]\` 编号的交互元素树、视口滚动位置与控制台错误摘要
-2. 优先用 \`ref\`（如 \`ref="e5"\`）执行 \`click\` / \`type\` / \`select\` / \`hover\` / \`press\`（也兼容 \`selector\` CSS 选择器）
-3. 每次交互后重新 \`snapshot\` 或 \`extract\` / \`console\` 验证行为与状态，不要仅凭单张截图宣称完成
-
-**支持动作**:
-- 会话：\`open\` / \`close\` / \`status\`
-- 导航：\`goto\` / \`back\` / \`forward\` / \`reload\`
-- 观察：\`snapshot\` / \`extract\` / \`screenshot\`（本地内容寻址 artifact，不塞 base64）/ \`console\`
-- 交互：\`click\` / \`type\` / \`select\` / \`hover\` / \`scroll\` / \`press\` / \`wait_for\`
-- 标签与视口：\`tabs\` / \`new_tab\` / \`switch_tab\` / \`close_tab\` / \`resize\`（desktop/mobile/tablet 或 width+height）
-
-**双引擎（桌面端）**: 桌面宿主在线时，页面动作优先驱动用户可见的侧边栏网页（共享登录态、可人机接管），桥不可用或 \`backend="playwright"\` 时无感降级为无头 Playwright。快照/动作脚本两引擎同源，ref 语义一致。
-
-**安全**: 网络 Guard（含子资源与重定向）；Plan Mode 禁止；空闲默认 10min 回收（QLING_BROWSER_ACT_IDLE_TTL_MS）`,
-  parameters: {
-    type: "object",
-    properties: {
-      action: {
-        type: "string",
-        enum: ALLOWED_ACTIONS,
-        description:
-          "open | close | status | goto | snapshot | click | type | select | hover | scroll | wait_for | extract | press | back | forward | reload | screenshot | tabs | new_tab | switch_tab | close_tab | resize | console",
-      },
-      session: {
-        type: "string",
-        description: "Session id (default: default). Keeps page across tool calls.",
-      },
-      url: { type: "string", description: "URL for open/goto/new_tab (http/https)" },
-      ref: {
-        type: "string",
-        description: "Semantic element ref from the latest snapshot (e.g. 'e5'). Preferred over raw CSS selector.",
-      },
-      snapshot_id: {
-        type: "string",
-        description: "Optional snapshot_id from action=snapshot to guard against acting on stale DOM state.",
-      },
-      selector: { type: "string", description: "CSS selector (fallback when ref is not used)" },
-      text: { type: "string", description: "Text for type, or option label for select" },
-      value: { type: "string", description: "Option value for select" },
-      key: { type: "string", description: "Key for press, e.g. Enter, Escape, Tab" },
-      direction: {
-        type: "string",
-        enum: ["up", "down", "top", "bottom"],
-        description: "Scroll direction for action=scroll (default: down)",
-      },
-      amount: { type: "number", description: "Scroll pixels for action=scroll (default: 600)" },
-      max_elements: {
-        type: "number",
-        description: "Max interactive elements for action=snapshot (default: 120, max: 300)",
-      },
-      tab_index: { type: "number", description: "0-based tab index for switch_tab / close_tab" },
-      viewport: {
-        type: "string",
-        enum: ["desktop", "mobile", "tablet"],
-        description: "Preset viewport for action=resize",
-      },
-      width: { type: "number", description: "Explicit viewport width for action=resize" },
-      height: { type: "number", description: "Explicit viewport height for action=resize" },
-      full_page: { type: "boolean", description: "Full-page screenshot for action=screenshot" },
-      clear_console: { type: "boolean", description: "Clear captured console errors after reading (action=console)" },
-      backend: {
-        type: "string",
-        enum: ["auto", "sidebar", "playwright"],
-        description:
-          "Execution backend. auto (default) drives the visible sidebar webview when the desktop bridge is connected and falls back to Playwright; sidebar forces the visible page; playwright forces headless.",
-      },
-      timeout_ms: { type: "number", description: "Step timeout ms (default 15000)" },
-    },
-    required: ["action"],
-  },
-  scenes: ["web"],
-  priority: 5,
-  readOnly: false,
-  destructive: false,
-  concurrencySafe: false,
-  effortHint: "high",
-};
+export { browserActTool } from "./manifest.js";
 
 function parseTimeout(raw: unknown): number {
   const n = Number(raw ?? 15_000);
@@ -628,7 +495,8 @@ async function runSidebarBrowserAction(
   action: string,
   args: Parameters<typeof runBrowserAct>[0],
   sessionId: string,
-  timeout: number
+  timeout: number,
+  signal?: AbortSignal
 ): Promise<ToolResult> {
   const baseParams: Record<string, unknown> = { url: String(args.url ?? "").trim() || undefined };
   let target: { selector: string; label: string } | null = null;
@@ -655,7 +523,8 @@ async function runSidebarBrowserAction(
   if (args.full_page !== undefined) params.full_page = Boolean(args.full_page);
   if (args.tab_index !== undefined) params.tab_index = Number(args.tab_index);
 
-  const result = await driver.run(action, params, { sessionId, timeoutMs: timeout });
+  signal?.throwIfAborted();
+  const result = await driver.run(action, params, { sessionId, timeoutMs: timeout, signal });
   if (SIDEBAR_NAV_ACTIONS.has(action)) clearSidebarSnapshot(sessionId);
 
   const tabCount = Array.isArray(result.tabs) ? (result.tabs as unknown[]).length : 1;
@@ -893,7 +762,8 @@ export async function runBrowserAct(args: {
   clear_console?: boolean;
   backend?: string;
   timeout_ms?: number;
-}): Promise<ToolResult> {
+}, { signal }: { signal?: AbortSignal } = {}): Promise<ToolResult> {
+  if (signal?.aborted) return toolError("TOOL_CANCELED", "Browser action canceled");
   if (!isBrowserActEnabled()) {
     return toolError(
       "BROWSER_ACT_DISABLED",
@@ -920,7 +790,7 @@ export async function runBrowserAct(args: {
 
   try {
     // 双引擎路由：桌面宿主在线时优先驱动用户可见的侧边栏 <webview>，
-    // 桥不可用（无渲染进程/超时）则无感降级回 Playwright。
+    // 下发后结果未知的输入动作不可换后端重放。
     const backend = String(args.backend ?? "auto").trim().toLowerCase();
     const sidebarActionable = SIDEBAR_BROWSER_ACTIONS.has(action) && backend !== "playwright";
     const driver = sidebarDriver;
@@ -937,8 +807,9 @@ export async function runBrowserAct(args: {
         });
       }
       try {
-        return await runSidebarBrowserAction(driver, action, args, sessionId, timeout);
+        return await runSidebarBrowserAction(driver, action, args, sessionId, timeout, signal);
       } catch (err) {
+        if (signal?.aborted) return toolError("TOOL_CANCELED", "Browser action canceled");
         if (!(err instanceof SidebarBridgeUnavailableError)) {
           const message = err instanceof Error ? err.message : String(err);
           return toolError("BROWSER_ACT_FAILED", `browser_act(${action}) failed on sidebar backend: ${message}`, {

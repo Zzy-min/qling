@@ -66,17 +66,6 @@ export function fleetStateIcon(state: SessionFleetState): string {
   return STATE_ICON[state];
 }
 
-export function fleetStateLabel(state: SessionFleetState): string {
-  switch (state) {
-    case "active":
-      return "当前";
-    case "idle":
-      return "近期";
-    case "stale":
-      return "陈旧";
-  }
-}
-
 /**
  * 对标 Grok classify_top_level 的磁盘会话近似：
  * - 当前会话 → active（Grok Idle 中的「你在看的那一个」+ 高亮）

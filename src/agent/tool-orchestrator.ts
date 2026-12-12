@@ -3,6 +3,7 @@
 // agent-runtime：解析参数、重复限制、pipeline 执行、结果卫生
 // ============================================================
 
+import { withDeadline } from "../utils/deadline.js";
 import { dispatch } from "../tools/index.js";
 import { checkPlanModeToolGate } from "./tool-masking.js";
 import type { ToolDispatcher } from "../tools/index.js";
@@ -473,72 +474,18 @@ export async function executeWithTimeoutAndAbort<T>(
   options: { timeoutMs?: number; signal?: AbortSignal; toolName: string }
 ): Promise<T> {
   const { timeoutMs, signal, toolName } = options;
-  if (signal?.aborted) {
-    throw new ToolExecutionAbortError(toolName, signal.reason);
-  }
-  const callController = new AbortController();
-  const hasTimeout = typeof timeoutMs === "number" && Number.isFinite(timeoutMs) && timeoutMs > 0;
-  if (!hasTimeout && !signal) {
-    return run(callController.signal);
-  }
-
-  return new Promise<T>((resolve, reject) => {
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    const cleanup = () => {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-      if (signal) {
-        signal.removeEventListener("abort", onAbort);
-      }
-    };
-
-    const onAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      const abortErr = new ToolExecutionAbortError(toolName, signal?.reason);
-      if (!callController.signal.aborted) {
-        callController.abort(abortErr);
-      }
-      reject(abortErr);
-    };
-
-    if (signal) {
-      signal.addEventListener("abort", onAbort, { once: true });
-    }
-    if (hasTimeout) {
-      timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        const timeoutErr = new ToolExecutionTimeoutError(toolName, timeoutMs);
-        if (!callController.signal.aborted) {
-          callController.abort(timeoutErr);
-        }
-        reject(timeoutErr);
-      }, timeoutMs);
-    }
-
-    Promise.resolve()
-      .then(() => run(callController.signal))
-      .then(
-        (value) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          resolve(value);
-        },
-        (err) => {
-          if (settled) return;
-          settled = true;
-          cleanup();
-          reject(err);
-        }
-      );
+  const call = new AbortController();
+  return withDeadline(options, async () => {
+    // Cancellation can win between scheduling and the first side effect.
+    await Promise.resolve();
+    call.signal.throwIfAborted();
+    return run(call.signal);
+  }, why => {
+    const error = why === "timeout"
+      ? new ToolExecutionTimeoutError(toolName, timeoutMs!)
+      : new ToolExecutionAbortError(toolName, signal?.reason);
+    call.abort(error);
+    return error;
   });
 }
 
@@ -757,7 +704,7 @@ async function executePreparedToolsScoped(
       tool: tc.name,
       toolTarget: resolveToolEventTarget(tc, deps.workspaceDir || process.cwd()),
     });
-    deps.emit("tool_start", tc.name, tc.arguments);
+    deps.emit("tool_start", tc.name, tc.arguments, tc.id);
     deps.knowledgeAdapter.onToolCall(tc);
     let preflightResult = prepared.immediateResult;
 
@@ -1134,7 +1081,8 @@ async function executePreparedToolsScoped(
       policyRedirect: efficiencyRedirect,
       inputDispatchAttempted: typeof desktopMeta?.inputDispatchAttempted === "boolean" ? desktopMeta.inputDispatchAttempted : undefined,
     });
-    deps.emit("tool_result", tc.name, result.output, result.is_error ?? false);
+    const durationMs = result.durationMs ?? Math.max(0, Date.now() - toolStartedAt);
+    deps.emit("tool_result", tc.name, result.output, result.is_error ?? false, tc.id, durationMs);
 
     if (!result.is_error && (tc.name === "bash" || tc.name === "write" || tc.name === "read")) {
       let lastUserMsg = "";
@@ -1240,12 +1188,11 @@ async function executePreparedToolsScoped(
     }
 
     const envelope = classifyToolResultEnvelope(result, capability);
-    const toolDurationMs = Math.max(0, Date.now() - toolStartedAt);
     result = {
       ...result,
       sideEffectStatus: result.sideEffectStatus ?? envelope.sideEffectStatus,
       retryable: result.retryable ?? envelope.retryable,
-      durationMs: result.durationMs ?? toolDurationMs,
+      durationMs,
       summary: result.summary ?? summarizeToolOutput(result.output),
     };
 

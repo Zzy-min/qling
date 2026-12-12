@@ -660,160 +660,77 @@ async function mergeLocalMcpStore(config: QlingConfig, warnings: string[]): Prom
 export function applyConfigToProcessEnv(config: QlingConfig): void {
   captureGenericCredentialOrigin(process.env, config.llm.provider, config.llm.endpoint);
   const startupProvider = process.env.QLING_LLM_STARTUP_PROVIDER || process.env.QLING_LLM_PROVIDER || config.llm.provider;
-  process.env.QLING_LLM_PROVIDER = config.llm.provider;
-  process.env.QLING_LLM_MODEL = config.llm.model;
-  process.env.QLING_LLM_ENDPOINT = config.llm.endpoint;
-  process.env.QLING_LLM_REQUEST_TIMEOUT_MS = String(config.llm.request_timeout_ms);
+  // Publish only explicit keys. Project configuration can contain arbitrary extra
+  // properties and must never be spread directly into the process environment.
+  function publish<T extends object>(prefix: string, source: T, ...keys: Array<keyof T & string>) {
+    for (const key of keys) {
+      const value = source[key];
+      const name = toQlingEnvName(prefix ? prefix + "." + key : key);
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = typeof value === "object" ? JSON.stringify(value) : String(value);
+    }
+  }
+  publish("llm", config.llm, "provider", "model", "endpoint", "request_timeout_ms");
   process.env.QLING_LLM_MAX_RETRIES = String(config.llm.max_retries ?? 10);
-  // Generic/provider key variables remain user inputs. Derived session secrets are
-  // published only through the scoped QLING_LLM_SESSION_* snapshot by AgentLoop.
-  if (!process.env.QLING_LLM_STARTUP_PROVIDER) {
-    process.env.QLING_LLM_STARTUP_PROVIDER = startupProvider;
-  }
+  if (!process.env.QLING_LLM_STARTUP_PROVIDER) process.env.QLING_LLM_STARTUP_PROVIDER = startupProvider;
 
-  if (config.runtime.workspace_dir) {
-    process.env.QLING_WORKSPACE_DIR = config.runtime.workspace_dir;
-  } else {
-    delete process.env.QLING_WORKSPACE_DIR;
-  }
-  process.env.QLING_FILE_CACHE_DIR = config.runtime.file_cache_dir;
-  process.env.QLING_FILE_STATE_DIR = config.runtime.file_state_dir;
-  process.env.QLING_CODE_RUNTIME = config.runtime.code_runtime;
-  process.env.QLING_CONTEXT_WINDOW_TOKENS = String(config.context.window_tokens);
-  process.env.QLING_COMPACTION_TRIGGER_RATIO = String(config.context.compaction_trigger_ratio);
-  process.env.QLING_COMPACTION_MIN_SUMMARY_CHARS = String(config.context.compaction_min_summary_chars);
-  process.env.QLING_COMPACTION_MAX_ATTEMPTS = String(config.context.compaction_max_attempts);
-  process.env.QLING_COST_INPUT_USD_PER_MILLION = config.cost.input_usd_per_million;
-  process.env.QLING_COST_OUTPUT_USD_PER_MILLION = config.cost.output_usd_per_million;
-  process.env.QLING_EXPERIMENTAL_ANCHORED_EDIT = String(config.experimental.anchored_edit);
-  process.env.QLING_EXPERIMENTAL_STREAMING_CHAT = String(config.experimental.streaming_chat);
+  if (config.runtime.workspace_dir) process.env.QLING_WORKSPACE_DIR = config.runtime.workspace_dir;
+  else delete process.env.QLING_WORKSPACE_DIR;
+  publish("", config.runtime, "file_cache_dir", "file_state_dir", "code_runtime");
+  publish("context", config.context, "window_tokens");
+  publish("", config.context, ...compactionKeys);
+  publish("cost", config.cost, "input_usd_per_million", "output_usd_per_million");
+  publish("experimental", config.experimental, "anchored_edit", "streaming_chat");
   process.env.QLING_JSON_HOOKS_ENABLED = String(config.hooks?.enabled ?? false);
   process.env.QLING_JSON_HOOKS_MANIFEST = config.hooks?.manifest_path ?? path.join(config.runtime.file_state_dir, "hooks.json");
   process.env.QLING_JSON_HOOKS_TIMEOUT_MS = String(config.hooks?.timeout_ms ?? 5000);
   process.env.QLING_JSON_HOOKS_MAX_OUTPUT_BYTES = String(config.hooks?.max_output_bytes ?? 16 * 1024);
-  // A project config default of false must not clear an operator env opt-in.
-  if (config.trust?.all_workspaces === true || isTrustAllWorkspacesEnv(process.env)) {
-    process.env.QLING_TRUST_ALL_WORKSPACES = "true";
-  } else {
-    process.env.QLING_TRUST_ALL_WORKSPACES = "false";
-  }
-  process.env.QLING_GUARD_ENABLED = String(config.guard.enabled);
-  process.env.QLING_GUARD_NETWORK_URL_FETCH_ALLOWED_URL_PREFIXES =
-    JSON.stringify(config.guard.network.url_fetch.allowed_url_prefixes);
-  process.env.QLING_GUARD_NETWORK_URL_FETCH_DENY_PRIVATE_IPS = String(
-    config.guard.network.url_fetch.deny_private_ips
-  );
-  process.env.QLING_GUARD_NETWORK_URL_FETCH_FOLLOW_REDIRECTS = String(
-    config.guard.network.url_fetch.follow_redirects
-  );
-  process.env.QLING_GUARD_REDACTION_ENABLED = String(config.guard.redaction.enabled);
-  process.env.QLING_GUARD_REDACTION_PATTERNS = JSON.stringify(config.guard.redaction.patterns);
-  process.env.QLING_GUARD_AUDIT_JSONL_PATH = config.guard.audit.jsonl_path;
-  process.env.QLING_GUARD_RATE_LIMIT_ENABLED = String(config.guard.rate_limit.enabled);
-  process.env.QLING_GUARD_RATE_LIMIT_MAX_PER_MINUTE = String(config.guard.rate_limit.max_per_minute);
-  process.env.QLING_GUARD_CONTENT_FILTER_ENABLED = String(config.guard.content_filter.enabled);
-  process.env.QLING_GUARD_CONTENT_FILTER_PII = String(config.guard.content_filter.pii_detection);
-  process.env.QLING_GUARD_CONTENT_FILTER_INJECTION = String(config.guard.content_filter.injection_detection);
-  process.env.QLING_GUARD_CONTENT_FILTER_CUSTOM = JSON.stringify(config.guard.content_filter.custom_patterns);
-  process.env.QLING_GUARD_PERMISSIONS_DEFAULT = config.guard.permissions.default;
-  process.env.QLING_GUARD_PERMISSIONS_RULES = JSON.stringify(config.guard.permissions.rules);
-  process.env.QLING_PERMISSIONS_MODE = config.guard.permissions.default;
+  process.env.QLING_TRUST_ALL_WORKSPACES = String(config.trust?.all_workspaces === true || isTrustAllWorkspacesEnv(process.env));
 
-  // Memory (Phase 3)
-  process.env.QLING_MEMORY_WAL_ENABLED = String(config.memory.wal_enabled);
-  process.env.QLING_MEMORY_PROJECTION_INTERVAL_MS = String(config.memory.projection_interval_ms);
-  process.env.QLING_MEMORY_DREAM_LLM_ENABLED = String(config.memory.dream_llm_enabled);
-  process.env.QLING_MEMORY_DREAM_TURN_THRESHOLD = String(config.memory.dream_turn_threshold);
-  process.env.QLING_MEMORY_MAX_MEMORIES = String(config.memory.max_memories);
-  process.env.QLING_MEMORY_SEMANTIC_PROVIDER = config.memory.semantic.provider;
-  process.env.QLING_MEMORY_SEMANTIC_MODEL = config.memory.semantic.model;
-  process.env.QLING_MEMORY_SEMANTIC_DIM = String(config.memory.semantic.dim);
-  process.env.QLING_MEMORY_SEMANTIC_TOP_K = String(config.memory.semantic.top_k);
-  process.env.QLING_MEMORY_SEMANTIC_REBUILD_POLICY = config.memory.semantic.rebuild_policy;
+  const guard = config.guard;
+  publish("guard", guard, "enabled");
+  publish("guard.network.url_fetch", guard.network.url_fetch, "allowed_url_prefixes", "deny_private_ips", "follow_redirects");
+  publish("guard.redaction", guard.redaction, "enabled", "patterns");
+  publish("guard.audit", guard.audit, "jsonl_path");
+  publish("guard.rate_limit", guard.rate_limit, "enabled", "max_per_minute");
+  publish("guard.content_filter", guard.content_filter, "enabled");
+  process.env.QLING_GUARD_CONTENT_FILTER_PII = String(guard.content_filter.pii_detection);
+  process.env.QLING_GUARD_CONTENT_FILTER_INJECTION = String(guard.content_filter.injection_detection);
+  process.env.QLING_GUARD_CONTENT_FILTER_CUSTOM = JSON.stringify(guard.content_filter.custom_patterns);
+  publish("guard.permissions", guard.permissions, "default", "rules");
+  process.env.QLING_PERMISSIONS_MODE = guard.permissions.default;
 
-  // Features
-  process.env.QLING_FEATURES_SEMANTIC_MEMORY = String(config.features.semantic_memory);
+  publish("memory", config.memory, "wal_enabled", "projection_interval_ms", "dream_llm_enabled", "dream_turn_threshold", "max_memories");
+  publish("memory.semantic", config.memory.semantic, "provider", "model", "dim", "top_k", "rebuild_policy");
+  publish("features", config.features, "semantic_memory", "workflow_runtime", "vision_tool", "dashboard", "dynamic_discovery",
+    "tool_spec_boost", "harness_prompt", "tool_capabilities", "artifact_store", "evidence_goals", "memory_cards",
+    "reliability_v2", "trust_boundary", "controlled_subagents");
   process.env.QLING_FEATURES_COMPUTER_USE = String(config.features.computer_use ?? false);
   process.env.QLING_COMPUTER_USE_DRIVER_PATH = config.computer_use?.driver_path ?? "";
-  process.env.QLING_FEATURES_WORKFLOW_RUNTIME = String(config.features.workflow_runtime);
-  process.env.QLING_FEATURES_VISION_TOOL = String(config.features.vision_tool);
-  process.env.QLING_FEATURES_DASHBOARD = String(config.features.dashboard);
-  process.env.QLING_FEATURES_DYNAMIC_DISCOVERY = String(config.features.dynamic_discovery);
-  process.env.QLING_FEATURES_TOOL_SPEC_BOOST = String(config.features.tool_spec_boost);
-  process.env.QLING_FEATURES_HARNESS_PROMPT = String(config.features.harness_prompt);
-  process.env.QLING_FEATURES_TOOL_CAPABILITIES = String(config.features.tool_capabilities);
-  process.env.QLING_FEATURES_ARTIFACT_STORE = String(config.features.artifact_store);
-  process.env.QLING_FEATURES_EVIDENCE_GOALS = String(config.features.evidence_goals);
-  process.env.QLING_FEATURES_MEMORY_CARDS = String(config.features.memory_cards);
-  process.env.QLING_FEATURES_RELIABILITY_V2 = String(config.features.reliability_v2);
-  process.env.QLING_FEATURES_TRUST_BOUNDARY = String(config.features.trust_boundary);
-  process.env.QLING_FEATURES_CONTROLLED_SUBAGENTS = String(config.features.controlled_subagents);
-
-  // Workflow
-  process.env.QLING_WORKFLOW_CHECKPOINT_DIR = config.workflow.checkpoint_dir;
-  process.env.QLING_WORKFLOW_RETRY_POLICY_MAX_ATTEMPTS = String(config.workflow.retry_policy.max_attempts);
-  process.env.QLING_WORKFLOW_RETRY_POLICY_INITIAL_DELAY_MS = String(config.workflow.retry_policy.initial_delay_ms);
-  process.env.QLING_WORKFLOW_RETRY_POLICY_BACKOFF_FACTOR = String(config.workflow.retry_policy.backoff_factor);
-  process.env.QLING_WORKFLOW_MAX_PARALLEL_STATES = String(config.workflow.max_parallel_states);
-
-  // Vision
-  process.env.QLING_VISION_PROVIDER = config.vision.provider;
-  process.env.QLING_VISION_MODEL = config.vision.model;
-  process.env.QLING_VISION_MAX_IMAGE_SIZE_MB = String(config.vision.max_image_size_mb);
-  process.env.QLING_VISION_TIMEOUT_MS = String(config.vision.timeout_ms);
-
-  // Dashboard
-  process.env.QLING_DASHBOARD_ENABLED = String(config.dashboard.enabled);
-  process.env.QLING_DASHBOARD_PORT = String(config.dashboard.port);
-  process.env.QLING_DASHBOARD_AUTH_MODE = config.dashboard.auth_mode;
-
-  // Discovery
-  process.env.QLING_DISCOVERY_LOCAL_DIRS = JSON.stringify(config.discovery.local_dirs);
-  process.env.QLING_DISCOVERY_REMOTE_MANIFESTS = JSON.stringify(config.discovery.remote_manifests);
-  process.env.QLING_DISCOVERY_ALLOW_UNSIGNED = String(config.discovery.allow_unsigned);
+  publish("workflow", config.workflow, "checkpoint_dir", "max_parallel_states");
+  publish("workflow.retry_policy", config.workflow.retry_policy, "max_attempts", "initial_delay_ms", "backoff_factor");
+  publish("vision", config.vision, "provider", "model", "max_image_size_mb", "timeout_ms");
+  publish("dashboard", config.dashboard, "enabled", "port", "auth_mode");
+  publish("discovery", config.discovery, "local_dirs", "remote_manifests", "allow_unsigned");
   process.env.QLING_DISCOVERY_REQUIRE_SIGNATURE = String(config.discovery.require_signature ?? false);
   process.env.QLING_DISCOVERY_TRUSTED_KEYS = JSON.stringify(config.discovery.trusted_keys ?? {});
-
-  // MCP (Phase 4)
-  process.env.QLING_MCP_SERVERS = JSON.stringify(config.mcp.servers);
-  process.env.QLING_MCP_CONNECTION_TIMEOUT_MS = String(config.mcp.connection_timeout_ms);
-  process.env.QLING_MCP_CALL_TIMEOUT_MS = String(config.mcp.call_timeout_ms);
+  publish("mcp", config.mcp, "servers", "connection_timeout_ms", "call_timeout_ms");
   process.env.QLING_MCP_TOOL_EXPOSURE = config.mcp.tool_exposure ?? "eager";
   process.env.QLING_MCP_MAX_OUTPUT_BYTES = String(config.mcp.max_output_bytes ?? 20 * 1024);
-
-  // Metrics (Phase 5)
-  process.env.QLING_METRICS_ENABLED = String(config.metrics.enabled);
-  process.env.QLING_METRICS_DIR = config.metrics.dir;
-  process.env.QLING_METRICS_FLUSH_INTERVAL_MS = String(config.metrics.flush_interval_ms);
-  process.env.QLING_METRICS_RETENTION_DAYS = String(config.metrics.retention_days);
-  process.env.QLING_METRICS_OTEL_ENABLED = String(config.metrics.otel?.enabled ?? false);
-  process.env.QLING_METRICS_OTEL_TIMEOUT_MS = String(config.metrics.otel?.timeout_ms ?? 3000);
-  process.env.QLING_METRICS_OTEL_BATCH_DELAY_MS = String(config.metrics.otel?.batch_delay_ms ?? 250);
-  if (config.metrics.otel?.endpoint) {
-    process.env.QLING_METRICS_OTEL_ENDPOINT = config.metrics.otel.endpoint;
-  } else {
-    delete process.env.QLING_METRICS_OTEL_ENDPOINT;
-  }
-
-  // Channels (Phase 5)
-  process.env.QLING_CHANNEL_DEFAULT = config.channels.default;
-  process.env.QLING_CHANNEL_TELEGRAM_TOKEN = config.channels.telegram.token;
-  process.env.QLING_CHANNEL_TELEGRAM_POLL_INTERVAL_MS = String(
-    config.channels.telegram.poll_interval_ms
-  );
-  process.env.QLING_CHANNEL_TELEGRAM_ALLOWED_CHAT_IDS = JSON.stringify(
-    config.channels.telegram.allowed_chat_ids
-  );
-  process.env.QLING_CHANNEL_SLACK_BOT_TOKEN = config.channels.slack.bot_token;
-  process.env.QLING_CHANNEL_SLACK_APP_TOKEN = config.channels.slack.app_token;
-  process.env.QLING_CHANNEL_SLACK_CHANNEL_IDS = JSON.stringify(config.channels.slack.channel_ids);
-  process.env.QLING_CHANNEL_SLACK_POLL_INTERVAL_MS = String(
-    config.channels.slack.poll_interval_ms
-  );
-  process.env.QLING_AGENTS_ISOLATION_MODE = config.agents.isolation.mode;
-  process.env.QLING_AGENTS_ISOLATION_REQUIRE_GIT = String(config.agents.isolation.require_git);
-  process.env.QLING_AGENTS_ISOLATION_NON_GIT_POLICY = config.agents.isolation.non_git_policy;
+  publish("metrics", config.metrics, "enabled", "dir", "flush_interval_ms", "retention_days");
+  const otel = config.metrics.otel;
+  process.env.QLING_METRICS_OTEL_ENABLED = String(otel?.enabled ?? false);
+  process.env.QLING_METRICS_OTEL_TIMEOUT_MS = String(otel?.timeout_ms ?? 3000);
+  process.env.QLING_METRICS_OTEL_BATCH_DELAY_MS = String(otel?.batch_delay_ms ?? 250);
+  if (otel?.endpoint) process.env.QLING_METRICS_OTEL_ENDPOINT = otel.endpoint;
+  else delete process.env.QLING_METRICS_OTEL_ENDPOINT;
+  publish("channel", config.channels, "default");
+  publish("channel.telegram", config.channels.telegram, "token", "poll_interval_ms", "allowed_chat_ids");
+  publish("channel.slack", config.channels.slack, "bot_token", "app_token", "channel_ids", "poll_interval_ms");
+  publish("agents.isolation", config.agents.isolation, "mode", "require_git", "non_git_policy");
 }
+
+const compactionKeys = ["compaction_trigger_ratio", "compaction_min_summary_chars", "compaction_max_attempts"] as const;
 
 export function guardConfigFromEnv(env: NodeJS.ProcessEnv = process.env): GuardConfig {
   const defaults = buildDefaultConfig().guard;
@@ -921,6 +838,16 @@ function buildEnvConfig(env: NodeJS.ProcessEnv, defaults: QlingConfig): Partial<
   }
 
   applyLegacyRuntimeEnvAliases(acc, env);
+  if (!env.QLING_RUNTIME_CODE_RUNTIME && /^(auto|native|wsl)$/.test(env.QLING_CODE_RUNTIME ?? "")) {
+    setByPath(acc, "runtime.code_runtime", env.QLING_CODE_RUNTIME);
+  }
+  for (const key of compactionKeys) {
+    const raw = env[toQlingEnvName(key)];
+    const field = "context." + key;
+    if (raw !== undefined && env[toQlingEnvName(field)] === undefined) {
+      setByPath(acc, field, parseEnvValue(raw, defaults.context[key]));
+    }
+  }
   if (env.QLING_PERMISSIONS_MODE !== undefined) {
     setByPath(
       acc,

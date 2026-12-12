@@ -1,7 +1,7 @@
 import { randomBytes } from "crypto";
 import { readFile, rename, unlink, writeFile } from "fs/promises";
 import { basename, dirname, join, relative, resolve } from "path";
-import { ToolDefinition, ToolResult } from "../types.js";
+import { ToolResult } from "../types.js";
 import { getErrorMessage, toolError, toolSuccess } from "./error-utils.js";
 import {
   checkSensitiveWriteTarget,
@@ -17,86 +17,7 @@ import {
 /** 超过该字节数拒绝做 LCS diff / 写入，防止超大文件 OOM */
 export const PATCH_MAX_FILE_BYTES = 2 * 1024 * 1024;
 
-export const patchTool: ToolDefinition = {
-  name: "patch",
-  description:
-    "Apply precise search-and-replace edits (chunks) to an existing file. Only writes if all chunks uniquely match. Supports dry_run. Prefer larger unique context blocks.",
-  longDescription: `精准局部替换文件内容（补丁）。默认会修改磁盘文件；dry_run=true 时只校验并返回 diff。
-
-**使用场景**:
-- 修改文件中的一个或多个函数、变量定义、导入声明等
-- 避免重写大文件以节省 Token 资源并提高修改准确率
-
-**工作逻辑**:
-- 必须精确匹配 search 字段中的代码段（包括空格、缩进与换行）
-- 只有当所有指定的 chunks 在文件中**有且仅有唯一匹配**时，才会将替换内容写入文件（dry_run 除外）
-- 任意 chunk 失败则**整次事务不写盘**，并返回诊断上下文 + 建议 search 块
-- search 为空、结果无变化（noop）、文件过大均会拒绝
-
-**最佳实践（强烈推荐给 LLM）**:
-- 使用包含周围几行的较大唯一块作为 search，而不是孤立的一行。
-- 复制时务必 100% 精确，包括所有空白和换行。
-- 不确定时，先调用 read 工具获取文件精确内容片段再构造 patch。
-- 可用 dry_run=true 先预览 unified diff。`,
-  parameters: {
-    type: "object",
-    properties: {
-      path: {
-        type: "string",
-        description: "Absolute or relative path to the target file",
-      },
-      chunks: {
-        type: "array",
-        items: {
-          type: "object",
-          properties: {
-            search: {
-              type: "string",
-              description: "The exact block of code to search for, including leading indent and whitespace",
-            },
-            replace: {
-              type: "string",
-              description: "The code to replace it with",
-            },
-          },
-          required: ["search", "replace"],
-        },
-        description: "List of replacement chunks to apply in sequence",
-      },
-      dry_run: {
-        type: "boolean",
-        description: "If true, validate and return unified diff without writing the file",
-      },
-    },
-    required: ["path", "chunks"],
-  },
-  paramSchema: {
-    path: {
-      type: "string",
-      description: "目标文件路径。相对路径以工作区为基准。",
-      minLength: 1,
-    },
-    chunks: {
-      type: "array",
-      description: "需要依次执行的精准替换块列表。",
-    },
-    dry_run: {
-      type: "boolean",
-      description: "为 true 时只预览 diff，不写盘。",
-    },
-  },
-  examples: [
-    'patch path="src/utils.ts" chunks=[{"search":"export const foo = 1;","replace":"export const foo = 2;"}]',
-    'patch path="src/utils.ts" dry_run=true chunks=[{"search":"a","replace":"b"}]',
-  ],
-  seeAlso: ["read", "write"],
-  scenes: ["coding"],
-  priority: 10,
-  readOnly: false,
-  destructive: false,
-  concurrencySafe: false,
-  effortHint: "medium",
-};
+export { patchTool } from "./manifest.js";
 
 interface PatchChunk {
   search: string;

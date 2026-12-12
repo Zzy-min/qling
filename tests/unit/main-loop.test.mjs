@@ -479,6 +479,7 @@ test("inner loop advises on repeated actions without blocking execution", async 
     activeRunId: "run-efficient",
     compactor: new ContextCompactor(1_000_000, "test"),
     pipeline: {
+      isPlanMode: () => false,
       execute: async (call) => {
         pipelineCalls++;
         return {
@@ -604,6 +605,7 @@ test("inner loop exposes file side effects, allows one degraded-environment audi
       activeRunId: "run-ledger",
       compactor: new ContextCompactor(1_000_000, "test"),
       pipeline: {
+        isPlanMode: () => false,
         execute: async (call) => {
           writeFileSync(path.join(workspaceDir, String(call.arguments.path)), "hello");
           return { tool_call_id: call.id, output: "written", is_error: false };
@@ -706,6 +708,7 @@ test("inner loop cannot report success while configured verification is failing"
       activeRunId: "run-verify-gate",
       compactor: new ContextCompactor(1_000_000, "test"),
       pipeline: {
+        isPlanMode: () => false,
         execute: async (call) => {
           writeFileSync(path.join(workspaceDir, String(call.arguments.path)), "broken");
           return { tool_call_id: call.id, output: "written", is_error: false };
@@ -820,6 +823,7 @@ test("inner loop detects an indirect bash mutation and runs the nearest project 
       activeRunId: "run-bash-verify",
       compactor: new ContextCompactor(1_000_000, "test"),
       pipeline: {
+        isPlanMode: () => false,
         execute: async (call) => {
           writeFileSync(path.join(workspaceDir, "module.py"), "VALUE = 2\n");
           return { tool_call_id: call.id, output: "updated module.py", is_error: false };
@@ -923,7 +927,7 @@ test("unknown background outcome exits through approval, durable checkpoint, ful
       compactionCount: 0, toolCallTotal: 0, toolFailureTotal: 0, retryCountTotal: 0,
       loggingFormat: "json", activeRunId: runId,
       compactor: new ContextCompactor(1_000_000, "test"),
-      pipeline: { execute: async (call, execute) => execute(call) },
+      pipeline: { isPlanMode: () => false, execute: async (call, execute) => execute(call) },
       tools: [], guardConfig: { enabled: false }, channel: {}, approvalGate: {},
       knowledgeAdapter: { onToolCall() {}, onToolResult() {}, onAssistantMessage() {}, async onTurnEnd() {} },
       memoryStore: { link() {}, addConversationTurn() {}, addPractice() {} },
@@ -1058,7 +1062,7 @@ test("mid-turn checkpoint skips an empty or relative stateDir and does not creat
     retryCountTotal: 0,
     loggingFormat: "json",
     compactor: new ContextCompactor(1_000_000, "test"),
-    pipeline: { async execute(call) { return { tool_call_id: call.id, output: "ok" }; } },
+    pipeline: { isPlanMode: () => false, async execute(call) { return { tool_call_id: call.id, output: "ok" }; } },
     tools: [],
     guardConfig: { enabled: false },
     channel: null,

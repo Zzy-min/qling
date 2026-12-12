@@ -417,6 +417,13 @@ test("DesktopSessionSupervisor handles approval loop, multi-session isolation, c
   const pushed = [];
   let seq = 0;
   let releaseSessionARun;
+  async function until(description, ready) {
+    const deadline = Date.now() + 5000;
+    while (!ready()) {
+      if (Date.now() >= deadline) assert.fail(`Timed out waiting for ${description}`);
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+  }
 
   const supervisor = new DesktopSessionSupervisor({
     workspaceDir,
@@ -452,6 +459,10 @@ test("DesktopSessionSupervisor handles approval loop, multi-session isolation, c
             // Wait until test confirms session B switch does not cross-wire!
             await new Promise((r) => { releaseSessionARun = r; });
             emit("tool_result", "bash", JSON.stringify({ tool: "bash", output: "all passed", duration: 55 }), false);
+            emit("tool_start", "read", { path: "a" }, "aa");
+            emit("tool_start", "read", { path: "b" }, "bb");
+            emit("tool_result", "read", "first", false, "aa", 12);
+            emit("tool_result", "read", "second", true, "bb", 17);
             emit("response_delta", "Session A 完成");
             addTokens(512);
             messages.push({
@@ -481,7 +492,7 @@ test("DesktopSessionSupervisor handles approval loop, multi-session isolation, c
       supervisor.dispatch("chat.send", { sessionId: "sess-test-1", text: "重复发送" }),
     ]);
     assert.deepEqual(starts.map((item) => item.status), ["fulfilled", "rejected"]);
-    await new Promise((r) => setTimeout(r, 40));
+    await until("session A approval", () => pushed.some(e => e.type === "approval.request"));
 
     const pending = await supervisor.dispatch("approval.list");
     assert.equal(pending.pending.length, 1);
@@ -496,15 +507,20 @@ test("DesktopSessionSupervisor handles approval loop, multi-session isolation, c
     const sessB = await supervisor.dispatch("session.create");
     assert.equal(sessB.sessionId, "sess-test-2");
     const runB = await supervisor.dispatch("chat.send", { sessionId: "sess-test-2", text: "在会话 B 执行任务" });
-    await new Promise((r) => setTimeout(r, 80));
+    await until("session B completion while A is held", () => releaseSessionARun &&
+      pushed.some(e => e.type === "chat.run_finished" && e.runId === runB.runId));
 
     // 4. Release Session A and verify zero event cross-wiring between Session A and Session B
-    releaseSessionARun?.();
-    await new Promise((r) => setTimeout(r, 80));
+    releaseSessionARun();
+    await until("session A completion", () =>
+      pushed.some(e => e.type === "chat.run_finished" && e.sessionId === "sess-test-1"));
 
     const detailA = await supervisor.dispatch("session.load", { sessionId: "sess-test-1" });
     const detailB = await supervisor.dispatch("session.load", { sessionId: "sess-test-2" });
     assert.equal(detailA.messages.at(-1).content, "Session A 完成");
+    assert.deepEqual(detailA.messages.at(-1).toolCalls.filter(t => t.args.path)
+      .map(t => [t.args.path, t.output, t.status, t.durationMs]),
+      [["a", "first", "succeeded", 12], ["b", "second", "failed", 17]]);
     assert.equal(detailB.messages.at(-1).content, "已完成处理。");
     assert.equal(detailB.messages.at(-1).progressText, "正在分析任务并检查文件。");
     assert.ok(pushed.some((event) =>

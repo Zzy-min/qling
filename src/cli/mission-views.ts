@@ -1,6 +1,7 @@
 import type { Mission, MissionEvent, MissionStatus } from "../mission/types.js";
 
-const TERMINAL_STATUSES = new Set<MissionStatus>(["succeeded", "failed", "canceled"]);
+import { isTerminalMissionStatus } from "../mission/types.js";
+export { isTerminalMissionStatus };
 
 type MissionBucket = "Working" | "Needs Input" | "Completed";
 
@@ -13,9 +14,6 @@ function formatTimestamp(value: number): string {
   return new Date(value).toLocaleString();
 }
 
-export function isTerminalMissionStatus(status: MissionStatus): boolean {
-  return TERMINAL_STATUSES.has(status);
-}
 
 export function renderAgentsView(missions: Mission[]): string {
   const buckets: Record<MissionBucket, Mission[]> = {
