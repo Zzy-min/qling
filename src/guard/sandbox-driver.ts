@@ -14,6 +14,7 @@ import {
 import {
   detectMxcRuntime,
   detectOsContainerRuntime,
+  detectOsContainerRuntimeAsync,
   MxcSandboxDriver,
 } from "./mxc-sandbox-adapter.js";
 
@@ -25,9 +26,26 @@ export {
   type SandboxPathCheck,
 };
 
+export async function resolveSandboxDriverAsync(
+  requestedKind?: SandboxDriverKind | "auto", env: NodeJS.ProcessEnv = process.env,
+) {
+  const kind = requestedKind ?? env.QLING_SANDBOX_DRIVER ?? "auto";
+  if (kind !== "auto" && kind !== "docker-microvm") return resolveSandboxDriver(requestedKind, env);
+  const detected = await detectOsContainerRuntimeAsync(env);
+  return chooseDriver(requestedKind, env, () => detected);
+}
+
 export function resolveSandboxDriver(
   requestedKind?: SandboxDriverKind | "auto",
   env: NodeJS.ProcessEnv = process.env
+){
+  return chooseDriver(requestedKind, env, detectOsContainerRuntime);
+}
+
+function chooseDriver(
+  requestedKind: SandboxDriverKind | "auto" | undefined,
+  env: NodeJS.ProcessEnv,
+  detect: typeof detectOsContainerRuntime,
 ): {
   driver: SandboxDriver;
   requestedKind: SandboxDriverKind;
@@ -48,7 +66,7 @@ export function resolveSandboxDriver(
         fallbackApplied: false,
       };
     }
-    const container = detectOsContainerRuntime(env);
+    const container = detect(env);
     if (container.available) {
       return {
         driver: new MxcSandboxDriver("docker-microvm", container),
@@ -83,7 +101,7 @@ export function resolveSandboxDriver(
   }
 
   if (normalized === "docker-microvm") {
-    const detection = detectOsContainerRuntime(env);
+    const detection = detect(env);
     if (detection.available) {
       return {
         driver: new MxcSandboxDriver(normalized, detection),

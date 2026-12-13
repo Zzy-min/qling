@@ -1,3 +1,5 @@
+import { commandSimilarity, normalizeCommandName as normalizeTopicName } from "./utils/command-match.js";
+
 export type HelpSurface = "slash" | "cli";
 
 export interface HelpTopic {
@@ -396,54 +398,6 @@ const TOPICS: HelpTopic[] = [
   },
 ];
 
-function normalizeTopicName(value: string): string {
-  return value.trim().replace(/^\/+/, "").toLowerCase();
-}
-
-function countTopicNameCharacters(value: string): number {
-  return Array.from(value).length;
-}
-
-function calculateEditDistance(sourceValue: string, targetValue: string): number {
-  const source = Array.from(sourceValue);
-  const target = Array.from(targetValue);
-  const initialRow = Array.from({ length: target.length + 1 }, (_, index) => index);
-  const finalRow = source.reduce(
-    (previousRow, sourceChar, sourceIndex) =>
-      target.reduce(
-        (currentRow, targetChar, targetIndex) => [
-          ...currentRow,
-          Math.min(
-            currentRow[targetIndex] + 1,
-            previousRow[targetIndex + 1] + 1,
-            previousRow[targetIndex] + (sourceChar === targetChar ? 0 : 1),
-          ),
-        ],
-        [sourceIndex + 1],
-      ),
-    initialRow,
-  );
-
-  return finalRow[target.length];
-}
-
-function scoreTopicAlias(input: string, alias: string): number {
-  const normalizedInput = normalizeTopicName(input);
-  const normalizedAlias = normalizeTopicName(alias);
-  if (!normalizedInput || !normalizedAlias) return 0;
-  if (normalizedInput === normalizedAlias) return 1;
-  const inputLength = countTopicNameCharacters(normalizedInput);
-  const aliasLength = countTopicNameCharacters(normalizedAlias);
-  const maxLength = Math.max(inputLength, aliasLength);
-
-  if (normalizedAlias.startsWith(normalizedInput) || normalizedInput.startsWith(normalizedAlias)) {
-    return 1 - Math.abs(inputLength - aliasLength) / maxLength;
-  }
-
-  const distance = calculateEditDistance(normalizedInput, normalizedAlias);
-  return 1 - distance / maxLength;
-}
-
 function renderTemplate(value: string, binName: string): string {
   return value.replaceAll("{bin}", binName);
 }
@@ -462,7 +416,7 @@ function findHelpTopicSuggestion(rawTopic: string | undefined): HelpTopicSuggest
     topic.aliases.map((alias) => ({
       topic,
       alias,
-      score: scoreTopicAlias(normalized, alias),
+      score: commandSimilarity(normalized, alias),
     })),
   )
     .filter((suggestion) => suggestion.score >= threshold)

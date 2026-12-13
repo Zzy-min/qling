@@ -5,6 +5,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { withStateLock } from "../state-lock.js";
 
 export interface TeamBudgetState {
   teamId: string;
@@ -14,44 +15,55 @@ export interface TeamBudgetState {
   blocked: boolean;
 }
 
-function writeJsonAtomic(filePath: string, data: unknown): void {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), "utf8");
-  fs.renameSync(tmp, filePath);
-}
-
 export class TeamBudgetEnforcer {
-  private readonly caps = new Map<string, number>();
-  private readonly spent = new Map<string, number>();
+  private caps = new Map<string, number>();
+  private spent = new Map<string, number>();
   private readonly storagePath?: string;
+  private persisted = false;
 
   constructor(options: { storagePath?: string } = {}) {
-    this.storagePath = options.storagePath;
-    if (this.storagePath && fs.existsSync(this.storagePath)) {
-      try {
-        const raw = JSON.parse(fs.readFileSync(this.storagePath, "utf8")) as {
-          caps?: Record<string, number>;
-          spent?: Record<string, number>;
-        };
-        for (const [k, v] of Object.entries(raw.caps ?? {})) {
-          if (Number.isFinite(v) && v >= 0) this.caps.set(k, v);
-        }
-        for (const [k, v] of Object.entries(raw.spent ?? {})) {
-          if (Number.isFinite(v) && v >= 0) this.spent.set(k, v);
-        }
-      } catch {
-        // ignore corrupted budget file on init
-      }
+    this.storagePath = options.storagePath && path.resolve(options.storagePath);
+    this.refresh();
+  }
+
+  private refresh(): boolean {
+    if (!this.storagePath) return true;
+    try {
+      const data = JSON.parse(fs.readFileSync(this.storagePath, "utf8"));
+      const valid = (values: unknown): values is Record<string, number> =>
+        values !== null && typeof values === "object" && !Array.isArray(values) &&
+        Object.values(values).every(n => Number.isFinite(n) && n >= 0);
+      if (!valid(data.caps) || !valid(data.spent)) return false;
+      this.caps = new Map(Object.entries<number>(data.caps));
+      this.spent = new Map(Object.entries<number>(data.spent));
+      this.persisted = true;
+      return true;
+    } catch (error) {
+      return !this.persisted && (error as NodeJS.ErrnoException).code === "ENOENT";
     }
   }
 
-  private persist(): void {
-    if (!this.storagePath) return;
-    writeJsonAtomic(this.storagePath, {
-      caps: Object.fromEntries(this.caps.entries()),
-      spent: Object.fromEntries(this.spent.entries()),
+  private update(change: () => void): boolean {
+    const file = this.storagePath;
+    if (!file) { change(); return true; }
+    return withStateLock(file, lock => {
+      const tmp = path.join(lock, "next");
+      try {
+        if (!this.refresh()) return false;
+        change();
+        const fd = fs.openSync(tmp, "wx", 0o600);
+        try {
+          fs.writeFileSync(fd, JSON.stringify({
+            caps: Object.fromEntries(this.caps), spent: Object.fromEntries(this.spent),
+          }));
+          fs.fsyncSync(fd);
+        } finally { fs.closeSync(fd); }
+        fs.renameSync(tmp, file);
+        this.persisted = true;
+        return true;
+      } finally {
+        fs.rmSync(tmp, { force: true });
+      }
     });
   }
 
@@ -59,20 +71,26 @@ export class TeamBudgetEnforcer {
     if (!Number.isFinite(capUsd) || capUsd < 0) {
       throw new RangeError("capUsd must be a finite non-negative number");
     }
-    this.caps.set(teamId, capUsd);
-    this.persist();
+    if (!this.update(() => this.caps.set(teamId, capUsd))) throw new Error("Invalid budget store");
   }
 
   recordUsage(teamId: string, costUsd: number): TeamBudgetState {
     if (Number.isFinite(costUsd) && costUsd > 0) {
-      const nextSpent = (this.spent.get(teamId) ?? 0) + costUsd;
-      this.spent.set(teamId, nextSpent);
-      this.persist();
+      if (!this.update(() => {
+        const next = (this.spent.get(teamId) ?? 0) + costUsd;
+        if (!Number.isFinite(next)) throw new RangeError("Budget overflow");
+        this.spent.set(teamId, next);
+      })) return this.blocked(teamId);
     }
     return this.check(teamId);
   }
 
+  private blocked(teamId: string): TeamBudgetState {
+    return { teamId, capUsd: 0, spentUsd: 0, remainingUsd: 0, blocked: true };
+  }
+
   check(teamId: string): TeamBudgetState {
+    if (!this.refresh()) return this.blocked(teamId);
     const capUsd = this.caps.get(teamId) ?? Number.POSITIVE_INFINITY;
     const spentUsd = this.spent.get(teamId) ?? 0;
     const remainingUsd = Number.isFinite(capUsd) ? Math.max(0, capUsd - spentUsd) : Number.POSITIVE_INFINITY;

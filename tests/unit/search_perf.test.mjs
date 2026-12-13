@@ -4,14 +4,18 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFile as realExecFile } from "node:child_process";
+import { spawn as realSpawn } from "node:child_process";
 import { readdir as realReaddir, readFile as realReadFile, stat as realStat } from "node:fs/promises";
 
 let mockExecFileHandler = null;
 let mockReaddirHandler = null;
+let rgFixture;
+let onRead;
 
 // Register ESM mocks globally before importing the module under test
 mock.module("child_process", {
   namedExports: {
+    spawn: () => realSpawn(process.execPath, ["-e", rgFixture ?? "process.exit(2)"], { stdio: ["ignore","pipe","ignore"] }),
     execFile: (file, args, options, callback) => {
       if (mockExecFileHandler) {
         return mockExecFileHandler(file, args, options, callback);
@@ -31,7 +35,7 @@ mock.module("fs/promises", {
       }
       return realReaddir(path, options);
     },
-    readFile: realReadFile,
+    readFile: (...args) => (onRead ?? realReadFile)(...args),
     stat: realStat
   }
 });
@@ -50,6 +54,8 @@ async function withTempDir(fn) {
     process.env.QLING_FILE_CACHE_DIR = join(dir, ".cache");
     await fn(dir);
   } finally {
+    rgFixture = undefined;
+    onRead = undefined;
     mockExecFileHandler = null;
     mockReaddirHandler = null;
     if (prevWorkspace === undefined) delete process.env.QLING_WORKSPACE_DIR;
@@ -61,6 +67,32 @@ async function withTempDir(fn) {
     await rm(dir, { recursive: true, force: true });
   }
 }
+
+test("rg search returns a bounded prefix with context before a slow producer exits", async () => {
+  await withTempDir(async dir => {
+    rgFixture = `process.stdout.write("test.txt\\x001:first\\ntest.txt\\x002-after\\ntest.txt\\x003:second\\n"); setTimeout(() => process.exit(2), 4000)`;
+    mockExecFileHandler = (_, __, ___, cb) => cb(new Error("not available"), "", "");
+    const result = await runSearch({ pattern: "first|second", context: 1, limit: 1, path: dir });
+    assert.match(result.output, /1\+ match/);
+    assert.match(result.output, /after/);
+    assert.doesNotMatch(result.output, /second/);
+  });
+});
+
+test("native fallback overlaps bounded reads and preserves line anchors", async () => {
+  await withTempDir(async dir => {
+    for (let i = 0; i < 20; i++) await writeFile(join(dir, i + ".txt"), "before\nneedle\n");
+    let pending = 0, peak = 0;
+    onRead = async (...args) => {
+      peak = Math.max(peak, ++pending);
+      try { return await realReadFile(...args); } finally { pending--; }
+    };
+    mockExecFileHandler = (_, __, ___, cb) => cb(new Error("no git"), "", "");
+    const result = await runSearch({ pattern: "^needle$", context: 0, path: dir });
+    assert.match(result.output, /20 match/);
+    assert.ok(peak > 1 && peak <= 16, String(peak));
+  });
+});
 
 test("search_perf: native search traversal budget limit (10k) warning", async () => {
   await withTempDir(async (dir) => {

@@ -14,6 +14,63 @@ import {
 import { createToolDispatcher } from "../../dist/tools/index.js";
 import { knowledgeCommand } from "../../dist/commands/knowledge.js";
 
+test("nested journal users keep the outer handle live and discard manually closed entries", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "qling-reentrant-"));
+  const file = path.join(root, "tasks.sqlite");
+  const old = process.env.QLING_JOURNAL_IDLE_MS;
+  t.after(() => {
+    closeJournal(file);
+    if (old === undefined) delete process.env.QLING_JOURNAL_IDLE_MS;
+    else process.env.QLING_JOURNAL_IDLE_MS = old;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  process.env.QLING_JOURNAL_IDLE_MS = "0";
+  withJournal(file, outer => {
+    outer.startRun("outer", "s");
+    withJournal(file, inner => inner.appendEvent("outer", "nested", {}));
+    assert.equal(outer.getRun("outer").runId, "outer");
+  });
+  process.env.QLING_JOURNAL_IDLE_MS = "5000";
+  withJournal(file, journal => journal.close());
+  assert.equal(withJournal(file, j => j.getRun("outer").runId), "outer");
+});
+
+test("event appends reuse statements and never deserialize the previous large snapshot", t => {
+  const j = new TaskJournal(":memory:");
+  t.after(() => j.close());
+  const value = { body: "A".repeat(100000) };
+  j.saveSnapshot("s:r", value, 0);
+  const parse = t.mock.method(JSON, "parse");
+  const prepare = t.mock.method(j.db, "prepare");
+  for (let i = 0; i < 30; i++) j.appendEvent("s:r", "tick", { i });
+  const large = parse.mock.calls.filter(c => c.arguments[0]?.length > 90000).length;
+  const count = prepare.mock.callCount();
+  parse.mock.restore();
+  prepare.mock.restore();
+  assert.equal(large, 0);
+  assert.ok(count < 10, String(count));
+  assert.throws(() => j.saveSnapshot("s:r", {}, 1), /conflict/);
+  assert.deepEqual(j.getRun("s:r").checkpoint.value, value);
+  assert.equal(j.getRun("s:r").lastSeq, 31);
+});
+
+test("idle journal pool stays bounded without evicting a borrowed connection", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "qling-lru-"));
+  const old = process.env.QLING_JOURNAL_IDLE_MS;
+  process.env.QLING_JOURNAL_IDLE_MS = "30000";
+  t.after(() => {
+    closeAllJournals();
+    if (old === undefined) delete process.env.QLING_JOURNAL_IDLE_MS;
+    else process.env.QLING_JOURNAL_IDLE_MS = old;
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+  withJournal(path.join(root, "borrowed"), j => {
+    for (let i = 0; i < 20; i++) withJournal(path.join(root, String(i)), db => db.listRuns());
+    assert.deepEqual(j.listRuns(), []);
+  });
+  assert.ok(getJournalPoolStats().activeConnections <= 16);
+});
+
 test("TaskJournal.commit preserves original error when ROLLBACK also throws", () => {
   const journal = new TaskJournal(":memory:");
   try {

@@ -41,6 +41,49 @@ async function withSidebarEnv(fn) {
   }
 }
 
+test("snapshot reads layout before touching refs and starts tab title reads together", async t => {
+  const { getBrowserSessionPool } = await import("../../dist/tools/browser-act-session.js");
+  const { runInNewContext } = await import("node:vm");
+  const order = [];
+  const nodes = [1, 2].map(id => ({
+    tagName: "button", innerText: "button" + id, getAttribute: () => null,
+    getBoundingClientRect: () => { order.push("read"); return { width: 1, height: 1 }; },
+    setAttribute: (_, value) => order.push(value),
+  }));
+  let active = 0, peak = 0;
+  const pages = nodes.map((_, i) => ({
+    url: () => "https://example.com/" + i,
+    title: async () => {
+      peak = Math.max(peak, ++active);
+      await Promise.resolve();
+      active--;
+      return "tab" + i;
+    },
+    evaluate: (fn, limit) => runInNewContext("(" + fn + ")(limit)", {
+      limit, document: { querySelectorAll: q => q.startsWith("[data-") ? [] : nodes },
+      window: { getComputedStyle: () => ({}) },
+    }),
+  }));
+  const handle = { pages, page: pages[0], activePageIndex: 1, consoleErrors: [] };
+  const { snapshotScript } = await import("../../dist/tools/browser-page.js");
+  runInNewContext(snapshotScript(2), {
+    document: { querySelectorAll: q => q.startsWith("[data-") ? [] : nodes },
+    window: { getComputedStyle: () => ({}) },
+  });
+  assert.deepEqual(order.splice(0), ["read", "read", "e1", "e2"]);
+  const pool = getBrowserSessionPool();
+  t.mock.method(pool, "get", () => handle);
+  t.mock.method(pool, "open", async () => handle);
+  await withSidebarEnv(async () => {
+    const snap = await runBrowserAct({ action: "snapshot", session: "perf" });
+    assert.match(snap.output, /button2/);
+    const tabs = await runBrowserAct({ action: "tabs", session: "perf" });
+    assert.match(tabs.output, /tab0[\s\S]*tab1/);
+    assert.deepEqual(order, ["read", "read", "e1", "e2"]);
+    assert.equal(peak, 2);
+  });
+});
+
 test("dispatcher cancellation retires the pending sidebar command and ignores late receipts", async () => {
   const { SidebarBrowserBridge } = await import("../../dist/desktop/browser-bridge.js");
   const { createToolDispatcher } = await import("../../dist/tools/index.js");

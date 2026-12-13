@@ -6,6 +6,23 @@ import path from "node:path";
 
 import { SessionRegistry } from "../../dist/session/session-registry.js";
 
+test("session summaries skip unchanged snapshot parsing and invalidate after peer saves", async t => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-list-"));
+  t.after(() => fs.rm(stateDir, { recursive: true, force: true }));
+  const registry = new SessionRegistry({ stateDir });
+  const peer = new SessionRegistry({ stateDir });
+  const entry = { name: "one", sessionId: "one", messages: [{ role: "user", content: "before" }] };
+  await registry.save(entry);
+  const read = t.mock.method(registry, "readSnapshot");
+  const first = await registry.list();
+  first[0].title = "changed";
+  assert.equal((await registry.list())[0].title, "before");
+  assert.equal(read.mock.callCount(), 1);
+  await peer.save({ ...entry, messages: [{ role: "user", content: "after" }] });
+  assert.equal((await registry.list())[0].title, "after");
+  assert.equal((await registry.list(() => false)).length, 0);
+});
+
 test("session registry: save, list, load by name/sessionId, and resolve latest", async () => {
   const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-session-registry-"));
   const registry = new SessionRegistry({ stateDir });

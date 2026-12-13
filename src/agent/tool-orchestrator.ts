@@ -5,6 +5,7 @@
 
 import { withDeadline } from "../utils/deadline.js";
 import { dispatch } from "../tools/index.js";
+import { runBoundedToolBatch } from "../tools/scheduler.js";
 import { checkPlanModeToolGate } from "./tool-masking.js";
 import type { ToolDispatcher } from "../tools/index.js";
 import type { ToolPipeline } from "../pipeline/hooks.js";
@@ -54,7 +55,7 @@ import { assertOwnedMutationPath } from "../agents/ownership.js";
 import { authorizeActionIntent, deriveUserActionIntent } from "../harness/action-intent.js";
 import { checkFileSyntax } from "../repo-index/syntax-check.js";
 import { getBackgroundTaskRegistry } from "../runtime/background-tasks.js";
-import { resolveProjectProfileIdentity } from "../runtime/project-profile.js";
+import { fingerprintDirtyEntries, resolveProjectProfileIdentity } from "../runtime/project-profile.js";
 import { runWithRuntimeExecutionIdentity } from "../runtime-paths.js";
 import { isUntrackedDiagnosticArtifact } from "../diagnostic-artifact.js";
 
@@ -68,6 +69,12 @@ interface WorkspaceMutationSnapshot {
 }
 
 const backgroundMutationSnapshots = new Map<string, WorkspaceMutationSnapshot>();
+
+async function workspaceFingerprint(workspaceDir: string, snapshot?: WorkspaceMutationSnapshot | null) {
+  if (snapshot?.fingerprint) return snapshot.fingerprint;
+  const identity = await resolveProjectProfileIdentity(workspaceDir);
+  return identity.revision + ":" + identity.dirtyFingerprint;
+}
 
 async function captureWorkspaceMutationSnapshot(workspaceDir: string): Promise<WorkspaceMutationSnapshot> {
   try {
@@ -88,22 +95,9 @@ async function captureWorkspaceMutationSnapshot(workspaceDir: string): Promise<W
       }),
     ]);
     const files = new Map<string, { hash: string; created: boolean }>();
-    for (const entry of result.stdout.split("\0").filter(Boolean)) {
-      const status = entry.slice(0, 2);
-      const relative = entry.slice(3).replace(/\\/g, "/");
-      if (!relative) continue;
-      const target = path.resolve(workspaceDir, relative);
-      let hash = "deleted";
-      try {
-        const stat = await fs.stat(target);
-        hash = stat.size <= 1024 * 1024
-          ? createHash("sha256").update(await fs.readFile(target)).digest("hex")
-          : `large:${stat.size}:${stat.mtimeMs}`;
-      } catch { /* deleted */ }
-      files.set(relative, { hash, created: status === "??" });
-    }
-    const identity = await resolveProjectProfileIdentity(workspaceDir);
-    return { available: true, head: headResult.stdout.trim(), fingerprint: `${identity.revision}:${identity.dirtyFingerprint}`, files };
+    const head = headResult.stdout.trim();
+    const dirty = await fingerprintDirtyEntries(workspaceDir, result.stdout.split("\0").filter(Boolean), files);
+    return { available: true, head, fingerprint: head ? head + ":" + dirty : undefined, files };
   } catch {
     return { available: false, files: new Map() };
   }
@@ -637,7 +631,7 @@ async function executePreparedToolsScoped(
     await callWorkflowRuntime(deps.workflowRuntime, "setPendingTools", preparedCalls.map((p) => p.call));
   }
 
-  for (const prepared of preparedCalls) {
+  const jobs = preparedCalls.map(prepared => {
     const tc = prepared.call;
     const definition = deps.tools.find((tool) => tool.name === tc.name);
     const capability = classifyToolInvocation({
@@ -645,6 +639,16 @@ async function executePreparedToolsScoped(
       arguments: tc.arguments,
       ...(definition ? { definition } : {}),
     });
+    return {
+      value: { prepared, tc, definition, capability },
+      sideEffect: capability.sideEffect,
+      readOnly: definition?.readOnly === true && !definition.destructive,
+      concurrencySafe: !prepared.immediateResult && ["read", "read_anchored", "search"].includes(tc.name)
+        && capability.concurrencyPolicy === "parallel" && definition?.concurrencySafe === true
+        && deps.pipeline.canOverlapReads?.() === true,
+    };
+  });
+  await runBoundedToolBatch(jobs, async ({ prepared, tc, definition, capability }, _, dispatched, previous) => {
     const actionFingerprint = fingerprintToolAction(tc);
     const argumentsHash = actionFingerprint.slice(actionFingerprint.indexOf(":") + 1);
     const mutationArgs = tc.arguments as { path?: string; file?: string; dry_run?: boolean };
@@ -665,12 +669,6 @@ async function executePreparedToolsScoped(
     const normalizeScope = (value: string) => process.platform === "win32" ? path.resolve(value).toLowerCase() : path.resolve(value);
     const bashVerifiesHostWorkspace = bashVerificationCwd !== undefined
       && normalizeScope(bashVerificationCwd) === normalizeScope(deps.workspaceDir || process.cwd());
-    const bashVerificationBase = bashVerificationKind
-      ? await resolveProjectProfileIdentity(deps.workspaceDir || process.cwd())
-      : undefined;
-    const bashVerificationBaseFingerprint = bashVerificationBase
-      ? `${bashVerificationBase.revision}:${bashVerificationBase.dirtyFingerprint}`
-      : undefined;
     const reliabilityEnabled = process.env.QLING_FEATURES_RELIABILITY_V2 === "true";
     const backgroundWaitId = tc.name === "bg_wait" || tc.name === "bg_kill" || tc.name === "bg_reconcile" ? String(tc.arguments.task_id ?? "").trim() : "";
     const backgroundRegistry = getBackgroundTaskRegistry(deps.fileStateDir);
@@ -679,6 +677,9 @@ async function executePreparedToolsScoped(
       ? (backgroundWaitId ? backgroundMutationSnapshots.get(backgroundWaitId) : undefined)
         ?? (persistedBaseline ? deserializeWorkspaceSnapshot(persistedBaseline) : backgroundWaitId ? { available: false, files: new Map() } : await captureWorkspaceMutationSnapshot(deps.workspaceDir || process.cwd()))
       : null;
+    const bashVerificationBaseFingerprint = bashVerificationKind
+      ? await workspaceFingerprint(deps.workspaceDir || process.cwd(), bashSnapshotBefore)
+      : undefined;
     turnToolCalls++;
     await deps.recordRuntimeTool?.({
       toolCallId: tc.id,
@@ -770,7 +771,7 @@ async function executePreparedToolsScoped(
     }
 
     if (!preflightResult && context.sessionMode === "plan") {
-      const planGate = checkPlanModeToolGate(tc.name, tc.arguments, "plan");
+      const planGate = checkPlanModeToolGate(tc.name, tc.arguments, "plan", definition?.readOnly);
       if (!planGate.allowed) {
         preflightResult = {
           tool_call_id: tc.id,
@@ -866,7 +867,11 @@ async function executePreparedToolsScoped(
               () =>
                 deps.pipeline.execute(
                   tc,
-                  (t, sig) => dispatchTool(t, sig ?? callSignal),
+                  (t, sig) => {
+                    const running = dispatchTool(t, sig ?? callSignal);
+                    dispatched?.();
+                    return running;
+                  },
                   { ...executeOpts, signal: callSignal }
                 )
             ),
@@ -891,6 +896,7 @@ async function executePreparedToolsScoped(
             },
           };
         } else if (err instanceof ApprovalRequiredError) {
+          if (previous) await previous;
           if (!deps.channel) {
             result = {
               tool_call_id: tc.id,
@@ -988,6 +994,8 @@ async function executePreparedToolsScoped(
         }
       }
     }
+    const durationMs = result.durationMs ?? Math.max(0, Date.now() - toolStartedAt);
+    if (previous) await previous;
     let directDiagnosticArtifact = result.meta?.diagnosticArtifact === true;
     if (!directDiagnosticArtifact && tc.name === "patch" && mutationTarget && !result.is_error && !mutationArgs.dry_run) {
       let patchedContent = "";
@@ -1006,8 +1014,9 @@ async function executePreparedToolsScoped(
       (tc.name === "write" || tc.name === "patch" || tc.name === "patch_anchored");
     let mutationSucceeded = workspaceMutationApplied;
     let indirectMutation: { changedPaths: string[]; mutation?: "created" | "updated" } = { changedPaths: [] };
-    if (bashSnapshotBefore) {
-      const bashSnapshotAfter = await captureWorkspaceMutationSnapshot(deps.workspaceDir || process.cwd());
+    const bashSnapshotAfter = bashSnapshotBefore
+      ? await captureWorkspaceMutationSnapshot(deps.workspaceDir || process.cwd()) : null;
+    if (bashSnapshotBefore && bashSnapshotAfter) {
       indirectMutation = await excludeDiagnosticMutationPaths(
         diffWorkspaceSnapshots(bashSnapshotBefore, bashSnapshotAfter),
         deps.workspaceDir || process.cwd(),
@@ -1081,7 +1090,6 @@ async function executePreparedToolsScoped(
       policyRedirect: efficiencyRedirect,
       inputDispatchAttempted: typeof desktopMeta?.inputDispatchAttempted === "boolean" ? desktopMeta.inputDispatchAttempted : undefined,
     });
-    const durationMs = result.durationMs ?? Math.max(0, Date.now() - toolStartedAt);
     deps.emit("tool_result", tc.name, result.output, result.is_error ?? false, tc.id, durationMs);
 
     if (!result.is_error && (tc.name === "bash" || tc.name === "write" || tc.name === "read")) {
@@ -1212,11 +1220,8 @@ async function executePreparedToolsScoped(
       completedAt: Date.now(),
     });
     const progressKind = classifyToolProgressKind(tc.name, tc.arguments);
-    const bashVerificationAfter = bashVerificationKind
-      ? await resolveProjectProfileIdentity(deps.workspaceDir || process.cwd())
-      : undefined;
-    const bashVerificationAfterFingerprint = bashVerificationAfter
-      ? `${bashVerificationAfter.revision}:${bashVerificationAfter.dirtyFingerprint}`
+    const bashVerificationAfterFingerprint = bashVerificationKind
+      ? await workspaceFingerprint(deps.workspaceDir || process.cwd(), bashSnapshotAfter)
       : undefined;
     // A successful shell exit alone is insufficient if the check changed its inputs.
     const bashVerificationVerdict = bashVerificationKind && typeof result.meta?.exitCode === "number"
@@ -1229,16 +1234,9 @@ async function executePreparedToolsScoped(
       workspaceFingerprint: bashVerificationAfterFingerprint,
     } : undefined;
     const observationMutation = workspaceMutationApplied ? (mutationExistedBefore ? "updated" : "created") : indirectMutation.mutation;
-    let observationWorkspaceFingerprint: string | undefined;
-    if (observationMutation) {
-      if (bashSnapshotBefore) {
-        observationWorkspaceFingerprint = (await captureWorkspaceMutationSnapshot(deps.workspaceDir || process.cwd())).fingerprint;
-      }
-      if (!observationWorkspaceFingerprint) {
-        const identity = await resolveProjectProfileIdentity(deps.workspaceDir || process.cwd());
-        observationWorkspaceFingerprint = `${identity.revision}:${identity.dirtyFingerprint}`;
-      }
-    }
+    const observationWorkspaceFingerprint = observationMutation
+      ? bashVerificationAfterFingerprint ?? await workspaceFingerprint(deps.workspaceDir || process.cwd(), bashSnapshotAfter)
+      : undefined;
     const normalizedResultOutput = normalizeEvidenceOutput(result.output ?? "");
     const outputLength = normalizedResultOutput.length;
     const outputHash =
@@ -1394,7 +1392,7 @@ async function executePreparedToolsScoped(
     ) {
       latestScreenshotDataUrl = result.structuredData.screenshotDataUrl;
     }
-  }
+  }, { orderedDispatch: true });
 
   if (latestScreenshotDataUrl && process.env.QLING_COMPUTER_USE_NATIVE_VISION !== "0") {
     messages.push({

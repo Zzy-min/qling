@@ -1,6 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+test("shared command distance preserves Unicode topic and UTF-16 slash semantics", async () => {
+  const { commandSimilarity, editDistance } = await import("../../dist/utils/command-match.js");
+  assert.equal(commandSimilarity(" /ABC ", "abc"), 1);
+  assert.equal(commandSimilarity("导出🌿", "/导出"), 1 - 1 / 3);
+  assert.equal(commandSimilarity("🌿任务", "查看任务"), 0.5);
+  assert.equal(editDistance("🌿", ""), 2);
+  assert.equal(commandSimilarity("", ""), 0);
+  assert.equal(editDistance("kitten", "sitting"), 3);
+});
+
 import {
   findHelpTopic,
   formatFocusedHelp,

@@ -1,3 +1,4 @@
+import { commandSimilarity } from "../utils/command-match.js";
 import type { CliGlobalOptions } from "../config.js";
 import { formatFocusedHelp } from "../help-topics.js";
 import { formatLocalGuidancePanel } from "./guidance-panel.js";
@@ -105,60 +106,12 @@ function resolveHelpTopicArgs(mode: CliMode | null, positional: string[]): strin
   return [];
 }
 
-function normalizeCommandName(value: string): string {
-  return value.trim().replace(/^\/+/, "").toLowerCase();
-}
-
-function calculateEditDistance(sourceValue: string, targetValue: string): number {
-  const source = Array.from(sourceValue);
-  const target = Array.from(targetValue);
-  const initialRow = Array.from({ length: target.length + 1 }, (_, index) => index);
-  const finalRow = source.reduce(
-    (previousRow, sourceChar, sourceIndex) =>
-      target.reduce(
-        (currentRow, targetChar, targetIndex) => [
-          ...currentRow,
-          Math.min(
-            currentRow[targetIndex] + 1,
-            previousRow[targetIndex + 1] + 1,
-            previousRow[targetIndex] + (sourceChar === targetChar ? 0 : 1),
-          ),
-        ],
-        [sourceIndex + 1],
-      ),
-    initialRow,
-  );
-
-  return finalRow[target.length];
-}
-
-function countCommandNameCharacters(value: string): number {
-  return Array.from(value).length;
-}
-
-function scoreCommandCandidate(input: string, candidate: string): number {
-  const normalizedInput = normalizeCommandName(input);
-  const normalizedCandidate = normalizeCommandName(candidate);
-  if (!normalizedInput || !normalizedCandidate) return 0;
-  if (normalizedInput === normalizedCandidate) return 1;
-  const inputLength = countCommandNameCharacters(normalizedInput);
-  const candidateLength = countCommandNameCharacters(normalizedCandidate);
-  const maxLength = Math.max(inputLength, candidateLength);
-
-  if (normalizedCandidate.startsWith(normalizedInput) || normalizedInput.startsWith(normalizedCandidate)) {
-    return 1 - Math.abs(inputLength - candidateLength) / maxLength;
-  }
-
-  const distance = calculateEditDistance(normalizedInput, normalizedCandidate);
-  return 1 - distance / maxLength;
-}
-
 function findTopLevelCommandSuggestion(input: string): TopLevelCommandSuggestion | null {
   if (!input.trim() || input.startsWith("-")) return null;
 
   const suggestions = TOP_LEVEL_COMMAND_CANDIDATES.map((candidate) => ({
     ...candidate,
-    score: scoreCommandCandidate(input, candidate.command),
+    score: commandSimilarity(input, candidate.command),
   }))
     .filter((suggestion) => suggestion.score >= TOP_LEVEL_COMMAND_SUGGESTION_THRESHOLD)
     .sort((left, right) => right.score - left.score || left.rank - right.rank || left.command.localeCompare(right.command));

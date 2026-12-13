@@ -35,6 +35,7 @@ test("approval broker expires stale cards so they can never be clicked into a fa
 
     // A late click finds nothing, so it cannot record "allowed" for a tool that never ran.
     assert.equal(broker.resolve("req-expire", "allow"), null);
+    await broker.loadAuditHistory();
   } finally {
     await fs.rm(stateDir, { recursive: true, force: true });
   }
@@ -78,6 +79,7 @@ test("approval audit redacts secrets and is written owner-only", async () => {
 test("allow_session approves once and auto-approves the same tool in that session only", async () => {
   const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-approval-session-"));
   try {
+    await fs.writeFile(path.join(stateDir, "desktop-approval-audit.jsonl"), "");
     const requested = [];
     const broker = new DesktopApprovalBroker(
       stateDir,
@@ -133,6 +135,8 @@ test("allow_session approves once and auto-approves the same tool in that sessio
 
     broker.clearSessionAllowances("sess-a");
     assert.equal(broker.isAllowedForSession("sess-a", "bash"), false);
+    const history = await broker.loadAuditHistory();
+    assert.deepEqual(history.map(item => item.requestId), ["req-4", "req-3", "req-2", "req-1"]);
   } finally {
     await fs.rm(stateDir, { recursive: true, force: true });
   }
@@ -152,6 +156,7 @@ test("a plain allow never creates a session allowance", async () => {
     assert.equal((await pending).decision, "allow");
     assert.equal(broker.isAllowedForSession("sess-c", "bash"), false);
     assert.deepEqual(broker.listSessionAllowances(), []);
+    await broker.loadAuditHistory();
   } finally {
     await fs.rm(stateDir, { recursive: true, force: true });
   }

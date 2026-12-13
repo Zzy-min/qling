@@ -50,13 +50,15 @@ function isTsLike(file: string): boolean {
 
 // A query can return hundreds of spans in one file. Share a line map only within
 // that query so the next request always observes edits, even with unchanged mtime.
-function querySources(ts: TsModule) {
+function querySources({ ts, service }: ServiceBundle) {
+  const program = service.getProgram?.();
   const files = new Map<string, import("typescript").SourceFile>();
   return (file: string) => {
     let source = files.get(file);
     if (!source) {
       const text = existsSync(file) ? readFileSync(file, "utf8") : "";
-      source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
+      const parsed = program?.getSourceFile(file);
+      source = parsed?.text === text ? parsed : ts.createSourceFile(file, text, ts.ScriptTarget.Latest);
       files.set(file, source);
     }
     return source;
@@ -74,6 +76,7 @@ function location(source: import("typescript").SourceFile, offset: number) {
 }
 
 interface ServiceBundle {
+  include: (file: string) => void;
   ts: TsModule;
   service: import("typescript").LanguageService;
   workspaceDir: string;
@@ -130,8 +133,8 @@ function createLanguageService(ts: TsModule, workspaceDir: string): ServiceBundl
     },
     getScriptVersion: (fileName) => {
       try {
-        const stat = statSync(fileName);
-        return `${stat.mtimeMs}:${stat.size}`;
+        const stat = statSync(fileName, { bigint: true });
+        return `${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}:${stat.ino}`;
       } catch {
         return "0";
       }
@@ -152,15 +155,18 @@ function createLanguageService(ts: TsModule, workspaceDir: string): ServiceBundl
 
   const service = ts.createLanguageService(host, ts.createDocumentRegistry());
 
-  return {
-    ts,
-    service,
-    workspaceDir: root,
-    dispose: () => {
+  let disposed = false;
+  const bundle: ServiceBundle = {
+    ts, service, workspaceDir: root,
+    include(file) { extraFiles.add(file); },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (cache.get(root) === bundle) cache.delete(root);
       service.dispose();
-      cache.delete(root);
     },
   };
+  return bundle;
 }
 
 export function getTsService(
@@ -168,18 +174,18 @@ export function getTsService(
   workspaceDir: string
 ): ServiceBundle {
   const root = resolve(workspaceDir);
-  let bundle = cache.get(root);
-  if (!bundle) {
-    bundle = createLanguageService(ts, root);
-    cache.set(root, bundle);
-  }
+  const bundle = cache.get(root) ?? createLanguageService(ts, root);
+  cache.delete(root);
+  cache.set(root, bundle);
+  // The tool acquires and queries synchronously; no eviction during a query.
+  if (cache.size > 3) cache.values().next().value?.dispose();
   return bundle;
 }
 
 export function resetTsServiceCache(): void {
   for (const b of cache.values()) {
     try {
-      b.service.dispose();
+      b.dispose();
     } catch {
       // ignore
     }
@@ -200,7 +206,7 @@ export function lspDefinition(
 ): LspLocation[] {
   const { ts, service, workspaceDir } = bundle;
   if (!isTsLike(absFile) || !existsSync(absFile)) return [];
-  const source = querySources(ts);
+  const source = querySources(bundle);
   const pos = position(source(absFile), line, character);
   const defs = service.getDefinitionAtPosition(absFile, pos) ?? [];
   return defs.map((d) => {
@@ -227,7 +233,7 @@ export function lspHover(
 ): LspHoverResult | null {
   const { ts, service } = bundle;
   if (!isTsLike(absFile) || !existsSync(absFile)) return null;
-  const source = querySources(ts);
+  const source = querySources(bundle);
   const pos = position(source(absFile), line, character);
   const info = service.getQuickInfoAtPosition(absFile, pos);
   if (!info) return null;
@@ -245,7 +251,7 @@ export function lspReferences(
 ): LspLocation[] {
   const { ts, service, workspaceDir } = bundle;
   if (!isTsLike(absFile) || !existsSync(absFile)) return [];
-  const source = querySources(ts);
+  const source = querySources(bundle);
   const pos = position(source(absFile), line, character);
   const refs =
     service.findReferences(absFile, pos)?.flatMap((r) => r.references) ?? [];
@@ -268,7 +274,7 @@ export function lspDocumentSymbols(
   const { ts, service } = bundle;
   if (!isTsLike(absFile) || !existsSync(absFile)) return [];
   const nav = service.getNavigationBarItems(absFile);
-  const source = querySources(ts)(absFile);
+  const source = querySources(bundle)(absFile);
   const out: LspSymbolItem[] = [];
 
   const walk = (items: import("typescript").NavigationBarItem[], depth = 0) => {
@@ -291,74 +297,14 @@ export function lspDocumentSymbols(
   return out;
 }
 
-/** 无 tsconfig 时：为单文件创建临时 service */
+/** Reuse a workspace service, including for loose files outside tsconfig. */
 export function getOrCreateServiceForFile(
   ts: TsModule,
   workspaceDir: string,
   absFile: string
 ): ServiceBundle {
-  const root = resolve(workspaceDir);
-  const existing = cache.get(root);
-  if (existing) return existing;
-
-  // 若有 tsconfig，正常创建
-  const configPath = ts.findConfigFile(root, ts.sys.fileExists.bind(ts.sys), "tsconfig.json");
-  if (configPath) {
-    return getTsService(ts, root);
-  }
-
-  // 单文件项目
-  const file = resolve(absFile);
-  const options: import("typescript").CompilerOptions = {
-    allowJs: true,
-    target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext,
-    moduleResolution: ts.ModuleResolutionKind.Bundler,
-    skipLibCheck: true,
-  };
-  const host: import("typescript").LanguageServiceHost = {
-    getCompilationSettings: () => options,
-    getScriptFileNames: () => [file],
-    getScriptVersion: () => {
-      try {
-        return String(statSync(file).mtimeMs);
-      } catch {
-        return "0";
-      }
-    },
-    getScriptSnapshot: (fileName) => {
-      try {
-        return ts.ScriptSnapshot.fromString(readFileSync(fileName, "utf8"));
-      } catch {
-        return undefined;
-      }
-    },
-    getCurrentDirectory: () => root,
-    getDefaultLibFileName: (opts) => ts.getDefaultLibFilePath(opts),
-    fileExists: (f) => existsSync(f),
-    readFile: (f) => {
-      try {
-        return readFileSync(f, "utf8");
-      } catch {
-        return undefined;
-      }
-    },
-    readDirectory: ts.sys.readDirectory,
-    directoryExists: ts.sys.directoryExists,
-    getDirectories: ts.sys.getDirectories,
-  };
-  const service = ts.createLanguageService(host, ts.createDocumentRegistry());
-  const bundle: ServiceBundle = {
-    ts,
-    service,
-    workspaceDir: root,
-    dispose: () => {
-      service.dispose();
-      cache.delete(root + "::" + file);
-    },
-  };
-  // 使用 workspace key 仍可能冲突；用 root 即可覆盖无 tsconfig 场景
-  cache.set(root, bundle);
+  const bundle = getTsService(ts, workspaceDir);
+  bundle.include(resolve(absFile));
   return bundle;
 }
 

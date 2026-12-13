@@ -4,7 +4,7 @@
 // 剔除宿主机敏感凭证环境变量并注入本地 ZeroCredentialEgressProxy 代理变量。
 // ============================================================
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import {
@@ -90,21 +90,28 @@ export function detectMxcRuntime(
 
 const DOCKER_DAEMON_PROBE_TTL_MS = 30_000;
 const dockerDaemonProbeCache = new Map<string, { ok: boolean; checkedAt: number }>();
+const pendingProbes = new Map<string, Promise<boolean>>();
+const probeArgs = ["info", "--format", "{{.ServerVersion}}"];
+
+function probeKey(binaryPath: string, env: NodeJS.ProcessEnv) {
+  return JSON.stringify([binaryPath, env.DOCKER_HOST, env.DOCKER_CONTEXT, env.DOCKER_CONFIG, env.DOCKER_TLS_VERIFY, env.DOCKER_CERT_PATH]);
+}
 
 export function clearDockerDaemonProbeCache(): void {
   dockerDaemonProbeCache.clear();
+  pendingProbes.clear();
 }
 
 function isDockerDaemonReachable(binaryPath: string, env: NodeJS.ProcessEnv): boolean {
   if (env.QLING_DOCKER_DAEMON_PROBE === "skip") return true;
-  const cacheKey = `${binaryPath}\0${env.DOCKER_HOST ?? ""}\0${env.DOCKER_CONTEXT ?? ""}`;
+  const cacheKey = probeKey(binaryPath, env);
   const now = Date.now();
   const cached = dockerDaemonProbeCache.get(cacheKey);
   if (cached && now - cached.checkedAt < DOCKER_DAEMON_PROBE_TTL_MS) {
     return cached.ok;
   }
   try {
-    execFileSync(binaryPath, ["info", "--format", "{{.ServerVersion}}"], {
+    execFileSync(binaryPath, probeArgs, {
       env,
       timeout: 1500,
       stdio: "ignore",
@@ -118,10 +125,52 @@ function isDockerDaemonReachable(binaryPath: string, env: NodeJS.ProcessEnv): bo
   }
 }
 
+async function probeDocker(binaryPath: string, env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (env.QLING_DOCKER_DAEMON_PROBE === "skip") return true;
+  const key = probeKey(binaryPath, env);
+  const cached = dockerDaemonProbeCache.get(key);
+  if (cached && Date.now() - cached.checkedAt < DOCKER_DAEMON_PROBE_TTL_MS) return cached.ok;
+  const inflight = pendingProbes.get(key);
+  if (inflight) return inflight;
+  const probe = new Promise<boolean>(done => {
+    execFile(binaryPath, probeArgs, { env, timeout: 1500, windowsHide: true }, error => done(!error));
+  }).catch(() => false);
+  pendingProbes.set(key, probe);
+  const ok = await probe;
+  if (pendingProbes.get(key) === probe) {
+    pendingProbes.delete(key);
+    dockerDaemonProbeCache.set(key, { ok, checkedAt: Date.now() });
+  }
+  return ok;
+}
+
+export async function detectOsContainerRuntimeAsync(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): Promise<MxcRuntimeDetection> {
+  const probes = new Map<string, boolean>();
+  // Preserve candidate order, including fallback after an unavailable Docker binary.
+  for (;;) {
+    let pending: string | undefined;
+    const found = findRuntime(env, platform, binary => {
+      if (probes.has(binary)) return probes.get(binary)!;
+      pending = binary;
+      return true;
+    });
+    if (!pending) return found;
+    if (await probeDocker(pending, env)) return found;
+    probes.set(pending, false);
+  }
+}
+
 export function detectOsContainerRuntime(
   env: NodeJS.ProcessEnv = process.env,
   platform: NodeJS.Platform = process.platform
 ): MxcRuntimeDetection {
+  return findRuntime(env, platform, binary => isDockerDaemonReachable(binary, env));
+}
+
+function findRuntime(env: NodeJS.ProcessEnv, platform: NodeJS.Platform, reachable: (binary: string) => boolean): MxcRuntimeDetection {
   const mxc = detectMxcRuntime(env, platform);
   if (mxc.available) return mxc;
 
@@ -145,7 +194,7 @@ export function detectOsContainerRuntime(
     for (const c of candidates) {
       const candidate = path.join(dir, c.exe);
       if (existsSync(candidate)) {
-        if (c.backend === "docker" && !isDockerDaemonReachable(candidate, env)) {
+        if (c.backend === "docker" && !reachable(candidate)) {
           unreachableDockerReason ??= `docker binary found at ${candidate}, but daemon is not reachable`;
           continue;
         }

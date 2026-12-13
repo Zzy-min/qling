@@ -10,16 +10,16 @@ import { MetricsCollector } from "../../dist/metrics/collector.js";
 import { DurableSessionSupervisor } from "../../dist/agent/durable-session-supervisor.js";
 import { SessionScheduler } from "../../dist/session/session-scheduler.js";
 
-function interceptIntervals(t) {
-  const original = globalThis.setInterval;
+function interceptTimers(t, name = "setInterval") {
+  const original = globalThis[name];
   const created = [];
-  globalThis.setInterval = ((...args) => {
+  globalThis[name] = ((...args) => {
     const handle = original(...args);
     created.push(handle);
     return handle;
   });
   t.after(() => {
-    globalThis.setInterval = original;
+    globalThis[name] = original;
     for (const handle of created) {
       clearInterval(handle);
     }
@@ -33,7 +33,7 @@ test("ProjectionWorker.start unrefs its background interval timer", async (t) =>
   const wal = new WriteAheadLog({ walDir: dir });
   await wal.init();
 
-  const created = interceptIntervals(t);
+  const created = interceptTimers(t);
   const worker = new ProjectionWorker(
     wal,
     { applyEntry: () => {}, getEntries: () => [] },
@@ -53,7 +53,7 @@ test("MetricsCollector.startAutoFlush unrefs its background interval timer", asy
   const collector = new MetricsCollector(dir, "session-unref-test", 60_000);
   await collector.init();
 
-  const created = interceptIntervals(t);
+  const created = interceptTimers(t);
   const timer = collector.startAutoFlush();
   t.after(() => collector.stopAutoFlush(timer));
 
@@ -67,7 +67,7 @@ test("DurableSessionSupervisor.start unrefs its background interval timer", asyn
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const supervisor = new DurableSessionSupervisor({ stateDir: dir, tickIntervalMs: 60_000 });
 
-  const created = interceptIntervals(t);
+  const created = interceptTimers(t);
   supervisor.start();
   t.after(() => supervisor.stop());
 
@@ -75,7 +75,7 @@ test("DurableSessionSupervisor.start unrefs its background interval timer", asyn
   assert.equal(created[0].hasRef(), false);
 });
 
-test("SessionScheduler.start unrefs its background interval timer", async (t) => {
+test("SessionScheduler.start unrefs its one-shot wake timer", async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-unref-sched-"));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const scheduler = new SessionScheduler({
@@ -85,7 +85,7 @@ test("SessionScheduler.start unrefs its background interval timer", async (t) =>
   });
   await scheduler.init();
 
-  const created = interceptIntervals(t);
+  const created = interceptTimers(t, "setTimeout");
   scheduler.start();
   t.after(() => scheduler.stop());
 

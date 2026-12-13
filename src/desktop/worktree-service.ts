@@ -111,6 +111,8 @@ export async function createManagedWorktree(
   workspaceDir: string,
   input: { name: string; baseBranch?: string },
 ): Promise<DesktopWorktreeItem> {
+  const base = input.baseBranch?.trim();
+  if (base?.startsWith("-")) throw new Error("Invalid base branch");
   const repoRoot = await resolveGitRepoRoot(workspaceDir);
   const safeName = sanitizeWorktreeName(input.name);
   const managedRoot = resolveManagedWorktreesRoot(repoRoot);
@@ -122,10 +124,8 @@ export async function createManagedWorktree(
   }
 
   const branchName = `qling/${safeName}`;
-  const args = ["worktree", "add", "-b", branchName, targetPath];
-  if (input.baseBranch && input.baseBranch.trim()) {
-    args.push(input.baseBranch.trim());
-  }
+  const args = ["worktree", "add", "-b", branchName, "--", targetPath];
+  if (base) args.push(base);
   await execFileAsync("git", args, { cwd: repoRoot, timeout: 30_000 });
   const { stdout: headOut } = await execFileAsync("git", ["rev-parse", "--short", "HEAD"], {
     cwd: targetPath,
@@ -139,6 +139,22 @@ export async function createManagedWorktree(
   };
 }
 
+// A session may refer to a not-yet-created subdirectory of an aliased workspace.
+async function canonicalLeasePath(input: string): Promise<string> {
+  let ancestor = path.resolve(input);
+  const suffix: string[] = [];
+  for (;;) {
+    try {
+      return path.join(await realpath(ancestor), ...suffix);
+    } catch (error) {
+      const parent = path.dirname(ancestor);
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === ancestor) throw error;
+      suffix.unshift(path.basename(ancestor));
+      ancestor = parent;
+    }
+  }
+}
+
 export async function removeManagedWorktree(
   workspaceDir: string,
   worktreePath: string,
@@ -148,7 +164,8 @@ export async function removeManagedWorktree(
   const managedRoot = resolveManagedWorktreesRoot(repoRoot);
   const resolvedTarget = path.resolve(repoRoot, worktreePath);
 
-  if (!isInsideDirectory(managedRoot, resolvedTarget)) {
+  const parent = await canonicalLeasePath(path.dirname(resolvedTarget));
+  if (!isInsideDirectory(managedRoot, path.join(parent, path.basename(resolvedTarget)))) {
     throw new Error("Refusing to remove worktree outside managed worktrees directory");
   }
 
@@ -164,19 +181,20 @@ export async function removeManagedWorktree(
     }
   }
 
-  const normTarget = normalizePlatformPath(resolvedTarget);
-  const targetPrefix = normTarget.endsWith(path.sep) ? normTarget : normTarget + path.sep;
+  const canonical = await canonicalLeasePath(resolvedTarget);
+  if (!isInsideDirectory(managedRoot, canonical)) throw new Error("Refusing to remove worktree outside managed worktrees directory");
+  const covers = (target: string, workspace: string) =>
+    normalizePlatformPath(target) === normalizePlatformPath(workspace) || isInsideDirectory(target, workspace);
   for (const active of options.activeSessionWorkspaces ?? []) {
     if (!active) continue;
-    const normActive = normalizePlatformPath(active);
-    if (normActive === normTarget || normActive.startsWith(targetPrefix)) {
+    if (covers(resolvedTarget, active) || covers(canonical, await canonicalLeasePath(active))) {
       throw new Error("Cannot remove worktree currently in use by an active session");
     }
   }
 
   const args = ["worktree", "remove"];
   if (options.force) args.push("--force");
-  args.push(resolvedTarget);
+  args.push("--", canonical);
   await execFileAsync("git", args, { cwd: repoRoot, timeout: 30_000 });
   return { removed: true, path: resolvedTarget };
 }

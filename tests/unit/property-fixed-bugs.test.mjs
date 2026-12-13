@@ -9,6 +9,7 @@ import { checkPlanModeToolGate, isBashCommandReadOnly } from "../../dist/agent/t
 import { hasUntrustedProxyHeaders, isAllowedLoopbackHostHeader } from "../../dist/daemon-security.js";
 import {
   resolveManagedWorktreesRoot,
+  createManagedWorktree,
   sanitizeWorktreeName,
   removeManagedWorktree,
 } from "../../dist/desktop/worktree-service.js";
@@ -247,6 +248,11 @@ describe("Property-Based Bug & Invariant Suite (I2-I8)", () => {
       await fs.mkdir(managedRoot, { recursive: true });
       const activeTarget = path.join(managedRoot, "wt-active");
       await fs.mkdir(activeTarget, { recursive: true });
+      const alias = path.join(tmpDir, "alias");
+      await fs.symlink(activeTarget, alias, process.platform === "win32" ? "junction" : "dir");
+      await assert.rejects(removeManagedWorktree(tmpDir, activeTarget, {
+        activeSessionWorkspaces: [path.join(alias, "missing-child")],
+      }), /active session/);
       await assert.rejects(
         () =>
           removeManagedWorktree(tmpDir, activeTarget, {
@@ -265,6 +271,10 @@ describe("Property-Based Bug & Invariant Suite (I2-I8)", () => {
 // P8-P16: properties derived from the post-7e53a98 invariant audit.
 // Every case below fails on the pre-fix tree and passes only when the invariant holds.
 // ---------------------------------------------------------------------------
+
+it("worktree base branch options are rejected before repository access", async () => {
+  await assert.rejects(createManagedWorktree(import.meta.url, { name: "test", baseBranch: " --force" }), /invalid base branch/i);
+});
 
 describe("Property 8 (97269e4 / I-BB1): a settled bridge command releases its abort listener", () => {
   function makeSignal() {
@@ -401,6 +411,277 @@ describe("Property 13 (7e53a98): a refusing CUA driver is retried at most once",
       assert.ok(closes <= 1, `driver was reconnected ${closes} times`);
     }
   });
+});
+
+it("I-11/I-12 independent Node writers retain exact totals and audit sequence", async t => {
+  const { execFile } = await import("node:child_process");
+  const { promisify } = await import("node:util");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "qling-ee-writers-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const budget = path.join(root, "budget.json"), archive = path.join(root, "audit.jsonl");
+  const ledger = new TeamBudgetEnforcer({ storagePath: budget });
+  ledger.setCap("team", 24);
+  const worker = `
+    import { EnterpriseAuditArchive } from "${new URL("../../ee/dist/audit/audit-archive.js", import.meta.url)}";
+    import { TeamBudgetEnforcer } from "${new URL("../../ee/dist/budget/team-budget-proxy.js", import.meta.url)}";
+    const [budget, archive, actor] = process.argv.slice(1);
+    const ledger = new TeamBudgetEnforcer({ storagePath: budget });
+    const log = new EnterpriseAuditArchive({ storagePath: archive });
+    for (let n = 0; n < 8; n++) {
+      ledger.recordUsage("team", 1);
+      log.append({ actor, endpointId: "fixture", action: "check", traceId: actor + ":" + n });
+    }`;
+  const jobs = await Promise.allSettled(["a", "b", "c"].map(id =>
+    promisify(execFile)(process.execPath, ["--input-type=module", "-e", worker, budget, archive, id], { timeout: 15000 })));
+  for (const job of jobs) if (job.status === "rejected") throw job.reason;
+  assert.equal(ledger.check("team").spentUsd, 24);
+  assert.equal(ledger.check("team").blocked, true);
+  const log = new EnterpriseAuditArchive({ storagePath: archive });
+  assert.equal(log.verifyChain().valid, true);
+  assert.equal(new Set(log.list().map(r => r.traceId)).size, 24);
+  const rng = mulberry32(1112);
+  const rows = (await fs.readFile(archive, "utf8")).trimEnd().split("\n");
+  for (let i = 0; i < 32; i++) {
+    const index = Math.floor(rng() * rows.length);
+    const damaged = rows.slice();
+    damaged[index] = i % 2 ? "{" : JSON.stringify({ ...JSON.parse(rows[index]), seq: index + 2 });
+    await fs.writeFile(archive, damaged.join("\n"));
+    const loaded = new EnterpriseAuditArchive({ storagePath: archive });
+    assert.deepEqual(loaded.verifyChain(), { valid: false, brokenAtSeq: index + 1 });
+    assert.throws(() => loaded.append({ actor: "x" }), /corrupt/i);
+  }
+});
+
+it("I-1 nested borrowers survive retirement and exceptions at arbitrary depth", async t => {
+  const { withJournal, closeJournal } = await import("../../dist/persistence/task-journal.js");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "qling-borrow-"));
+  const file = path.join(root, "test.db");
+  const old = process.env.QLING_JOURNAL_IDLE_MS;
+  process.env.QLING_JOURNAL_IDLE_MS = "0";
+  t.after(async () => {
+    closeJournal(file);
+    if (old === undefined) delete process.env.QLING_JOURNAL_IDLE_MS;
+    else process.env.QLING_JOURNAL_IDLE_MS = old;
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const rng = mulberry32(109);
+  for (let i = 0; i < 20; i++) {
+    let outer;
+    const retire = rng() < 0.5;
+    const borrow = depth => withJournal(file, journal => {
+      outer ??= journal;
+      assert.equal(journal, outer);
+      try {
+        if (depth > 0) return borrow(depth - 1);
+        if (retire) closeJournal(file);
+        throw new Error("inner failure");
+      } finally {
+        assert.deepEqual(journal.listRuns(), []);
+      }
+    });
+    assert.throws(() => borrow(1 + Math.floor(rng() * 6)), /inner failure/);
+    assert.equal(outer.isClosed(), true);
+  }
+});
+
+it("standalone compaction isolates its prefix from parent and user content", async () => {
+  const { configureCompactorSummarizer } = await import("../../dist/agent/agent-compaction.js");
+  const { createHash } = await import("node:crypto");
+  const rng = mulberry32(101);
+  for (let i = 0; i < 60; i++) {
+    const parent = { cacheKey: "session:" + rng(), stablePrefix: "parent" };
+    const systemPrompt = "摘要:" + rng(), text = "private:" + rng();
+    const calls = [];
+    let summarize;
+    configureCompactorSummarizer({
+      config: { model: "fixture" }, killSwitch: { isActive: () => false },
+      messages: i % 2 ? [{ role: "user", content: text }] : [],
+      lastPromptCache: parent, lastSystemPrompt: "parent",
+      compactor: { setSummarizer(fn) { summarize = fn; } },
+      llmClient: { async chatCompletions(input) {
+        calls.push(input);
+        return { content: input.systemPrompt === "parent" ? "" : "summary" };
+      } },
+    }, { isCostBudgetExhausted: () => false, noteModelRetry() {} });
+    assert.equal(await summarize({ systemPrompt, text, maxTokens: 32, promptCache: parent }), "summary");
+    assert.equal(calls.length, 1 + i % 2);
+    const stableHash = createHash("sha256").update("compaction:" + systemPrompt).digest("hex");
+    assert.deepEqual(calls.at(-1).promptCache, {
+      stablePrefix: systemPrompt, stableHash, cacheKey: "qling:compact:" + stableHash.slice(0, 24),
+    });
+  }
+});
+
+it("P15 challenge nonces reject tampering, replay and expiration", async () => {
+  const { GatewayChallengeStore, signGatewayChallenge } = await import("../../dist/daemon-security.js");
+  const rng = mulberry32(15);
+  for (let i = 0; i < 300; i++) {
+    const now = Math.floor(rng() * 1e12);
+    const store = new GatewayChallengeStore();
+    const key = String(rng());
+    const issued = store.issue(1000 + rng() * 60000, now);
+    assert.equal("signature" in issued, false);
+    const signed = signGatewayChallenge(issued, key);
+    const bad = { ...signed, signature: (signed.signature[0] === "0" ? "1" : "0") + signed.signature.slice(1) };
+    assert.equal(store.consumeAndVerify(bad, key, now), false);
+    const fresh = signGatewayChallenge(store.issue(2000, now), key);
+    assert.equal(store.consumeAndVerify(fresh, key, now + 1), true);
+    assert.equal(store.consumeAndVerify(fresh, key, now + 2), false);
+    const expired = signGatewayChallenge(store.issue(1000, now), key);
+    assert.equal(store.consumeAndVerify(expired, key, expired.expiresAt + 1), false);
+  }
+});
+
+it("P16 simultaneous commit and rollback failures retain the exact primary error", async () => {
+  const { TaskJournal } = await import("../../dist/persistence/task-journal.js");
+  const rng = mulberry32(16);
+  for (let i = 0; i < 20; i++) {
+    const j = new TaskJournal(":memory:");
+    try {
+      j.startRun("r", "s");
+      const exec = j.db.exec.bind(j.db);
+      const original = new Error(String(rng()));
+      j.db.exec = sql => {
+        if (sql === "COMMIT") throw original;
+        if (sql === "ROLLBACK") throw new Error(String(rng()));
+        return exec(sql);
+      };
+      assert.throws(() => j.appendEvent("r", "e", {}), e => e === original);
+    } finally { j.close(); }
+  }
+});
+
+it("P17 replaced journal reopens the new file without inheriting old runs", async t => {
+  const { withJournal, closeJournal, TaskJournal } = await import("../../dist/persistence/task-journal.js");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "qling-swap-"));
+  const file = path.join(root, "live.db");
+  const old = process.env.QLING_JOURNAL_IDLE_MS;
+  process.env.QLING_JOURNAL_IDLE_MS = "30000";
+  t.after(async () => {
+    closeJournal(file);
+    if (old === undefined) delete process.env.QLING_JOURNAL_IDLE_MS;
+    else process.env.QLING_JOURNAL_IDLE_MS = old;
+    await fs.rm(root, { recursive: true, force: true });
+  });
+  const rng = mulberry32(17);
+  for (let i = 0; i < 5; i++) {
+    const name = String(rng());
+    withJournal(file, j => j.listRuns());
+    const next = path.join(root, "new.db");
+    const replacement = new TaskJournal(next);
+    try { replacement.startRun(name, "s"); } finally { replacement.close(); }
+    // Windows disallows renaming open SQLite files. Release before replacing there.
+    if (process.platform === "win32") closeJournal(file);
+    await fs.rename(next, file);
+    assert.deepEqual(withJournal(file, j => j.listRuns().map(run => run.runId)), [name]);
+  }
+});
+
+it("P18 pre-abort cancels every registered tool", async () => {
+  const { ALL_TOOLS, createToolDispatcher } = await import("../../dist/tools/index.js");
+  const dispatch = createToolDispatcher();
+  const rng = mulberry32(18);
+  assert.ok(ALL_TOOLS.length >= 20);
+  for (const { name } of ALL_TOOLS) {
+    const out = await dispatch({ id: String(rng()), name, arguments: {} }, AbortSignal.abort());
+    assert.match(out.output, /TOOL_CANCELED/, name);
+  }
+});
+
+it("P19 environment latch survives reset and malformed disk states fail closed", async t => {
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-stop-"));
+  t.after(() => fs.rm(stateDir, { recursive: true, force: true }));
+  const env = { QLING_KILL_SWITCH: "1" };
+  const gate = new KillSwitchController({ stateDir, env });
+  const rng = mulberry32(19);
+  for (const content of ["{", "null", "{}", "[]", '{"active":0}']) {
+    await gate.engage(String(rng()));
+    assert.equal((await gate.reset()).active, true);
+    await fs.writeFile(path.join(stateDir, "kill-switch.json"), content);
+    assert.equal(new KillSwitchController({ stateDir, env: {} }).isActive(), true, content);
+  }
+});
+
+it("P20 ownerless lease grace protects fresh directories and sweeps abandoned ones", async t => {
+  const { SessionLease, SessionLeaseConflictError } = await import("../../dist/runtime/session-lease.js");
+  const stateDir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-ownerless-"));
+  t.after(() => fs.rm(stateDir, { recursive: true, force: true }));
+  const rng = mulberry32(20);
+  const now = 1800000000000;
+  t.mock.method(Date, "now", () => now);
+  for (const age of [4999, 5000, ...Array.from({ length: 12 }, () => Math.floor(rng() * 10000))]) {
+    const opts = { stateDir, workspaceDir: stateDir, sessionId: String(rng()) };
+    const first = SessionLease.acquire(opts);
+    const lock = first.lockDir;
+    first.release();
+    await fs.mkdir(lock);
+    await fs.utimes(lock, new Date(now - age), new Date(now - age));
+    if (age < 5000) assert.throws(() => SessionLease.acquire(opts), SessionLeaseConflictError);
+    else {
+      const next = SessionLease.acquire(opts);
+      next.release();
+      assert.equal((await fs.readdir(path.dirname(lock))).some(n => n.includes(".stale.")), false);
+    }
+  }
+});
+
+it("P21 provider switches never carry origin credentials into a different destination", async () => {
+  const { resolveSwitchCredential } = await import("../../dist/providers/resolve-llm.js");
+  const rng = mulberry32(21);
+  for (let i = 0; i < 60; i++) {
+    const source = { provider: "deepseek", endpoint: "https://api.deepseek.com", apiKey: String(rng()) };
+    const target = { provider: "mistral", endpoint: "https://api.mistral.ai/v1" };
+    const env = { DEEPSEEK_API_KEY: source.apiKey };
+    assert.equal(resolveSwitchCredential(target, source, env).ok, false);
+    const destination = String(rng());
+    assert.equal(resolveSwitchCredential(target, source, { ...env, MISTRAL_API_KEY: destination }).apiKey, destination);
+    assert.deepEqual(resolveSwitchCredential({ provider: "ollama", endpoint: "http://localhost:11434/v1" }, source, env),
+      { ok: true, apiKey: "" });
+  }
+});
+
+it("P22 long diagnostics retain auth failures and pending predictions never score", async () => {
+  const { parseHeadlessRunOutput } = await import("../../dist/eval/swebench-runner.js");
+  const { aggregateBenchmarkScoreboard } = await import("../../dist/eval/benchmark-scoreboard.js");
+  const rng = mulberry32(22);
+  const records = [];
+  for (let i = 0; i < 60; i++) {
+    const result = "x".repeat(241 + Math.floor(rng() * 5000)) + " HTTP 401 Unauthorized";
+    assert.equal(parseHeadlessRunOutput(JSON.stringify({ type: "result", ok: false, result }), "", false).authError, true);
+    records.push({ suite: "swe-bench-verified", taskId: String(i), resolved: true, patchGenerated: true,
+      evaluationStatus: "pending_official_eval", durationMs: 1, cacheHitRate: 0, costUsd: 0 });
+  }
+  const [suite] = aggregateBenchmarkScoreboard(records).suites;
+  assert.equal(suite.resolvedTasks, 0);
+  assert.equal(suite.patchGeneratedTasks, records.length);
+});
+
+it("P23 warmed token estimates match cold estimates under in-place edits", async () => {
+  const { ContextCompactor } = await import("../../dist/context-compactor.js");
+  const rng = mulberry32(23);
+  const hot = new ContextCompactor();
+  const call = { id: "c", type: "function", function: { name: "read", arguments: "{}" } };
+  const messages = [{ role: "assistant", content: "", tool_calls: [call] }];
+  for (let i = 0; i < 150; i++) {
+    if (rng() < 0.5) messages[0].content = "中文".repeat(Math.floor(rng() * 250));
+    else call.function.arguments = JSON.stringify({ path: String(rng()) });
+    assert.equal(hot.estimateTokens(messages), new ContextCompactor().estimateTokens(structuredClone(messages)));
+  }
+});
+
+it("P24 rejected file operations do not reorder or poison queued successors", async () => {
+  const { enqueueFileOperation } = await import("../../dist/persistence/atomic-json.js");
+  const rng = mulberry32(24);
+  const trace = [];
+  const failures = Array.from({ length: 100 }, () => rng() < 0.4);
+  const results = await Promise.allSettled(failures.map((fail, i) =>
+    enqueueFileOperation(i % 2 ? "./p24" : "p24", async () => {
+      if (i % 3) await new Promise(resolve => setImmediate(resolve));
+      trace.push(i);
+      if (fail) throw new Error("interrupted");
+    })));
+  assert.deepEqual(trace, failures.map((_, i) => i));
+  assert.deepEqual(results.map(r => r.status === "rejected"), failures);
 });
 
 describe("Property 14 (I-WS): workspace saves are path-safe and never lose a concurrent write", () => {

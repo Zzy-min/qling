@@ -1,5 +1,5 @@
 import * as fs from "node:fs/promises";
-import { mkdirSync, openSync, writeFileSync, fsyncSync, closeSync, renameSync, rmSync } from "node:fs";
+import { mkdirSync, openSync, writeFileSync, fsyncSync, closeSync, renameSync, rmSync, statSync } from "node:fs";
 import * as path from "node:path";
 import * as crypto from "node:crypto";
 
@@ -14,6 +14,12 @@ export interface JsonReadResult<T> {
 }
 
 const fileQueues = new Map<string, Promise<unknown>>();
+
+/** Cache key for atomically published state; distinguish replacements even with identical mtimes. */
+export function stateFileStamp(file: string): string | undefined {
+  const s = statSync(file, { bigint: true, throwIfNoEntry: false });
+  return s && [s.dev, s.ino, s.size, s.mtimeNs, s.ctimeNs].join(":");
+}
 
 export async function atomicWriteJson(
   filePath: string,
@@ -32,7 +38,6 @@ export async function readJsonWithBackup<T>(filePath: string): Promise<JsonReadR
     return { value: JSON.parse(await fs.readFile(filePath, "utf8")) as T, source: "primary" };
   } catch (error) {
     const primaryError = error as Error;
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     try {
       return {
         value: JSON.parse(await fs.readFile(`${filePath}.bak`, "utf8")) as T,
@@ -80,7 +85,7 @@ export function atomicWriteTextSync(filePath: string, content: string): void {
 
 async function atomicWriteSerialized(
   filePath: string,
-  serialized: string,
+  serialized: string | Buffer,
   options: AtomicJsonWriteOptions
 ): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
@@ -94,11 +99,11 @@ async function atomicWriteSerialized(
       await handle.close();
     }
     if (options.backup) {
-      try {
-        await fs.copyFile(filePath, `${filePath}.bak`);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
+      const previous = await fs.readFile(filePath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== "ENOENT") throw error;
+        return undefined;
+      });
+      if (previous) await atomicWriteSerialized(`${filePath}.bak`, previous, {});
     }
     await fs.rename(tempPath, filePath);
   } catch (error) {

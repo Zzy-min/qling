@@ -51,6 +51,20 @@ test("atomic JSON writes are serialized per path and leave no temp files", async
   }
 });
 
+test("missing primary recovers backup; updating backup never mutates old inode", async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "qling-backup-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "state");
+  const original = path.join(root, "snapshot");
+  await fs.writeFile(original, "1");
+  await fs.link(original, file + ".bak");
+  assert.equal((await readJsonWithBackup(file))?.value, 1);
+  await atomicWriteJson(file, 2);
+  await atomicWriteJson(file, 3, { backup: true });
+  assert.equal(await fs.readFile(original, "utf8"), "1");
+  assert.equal(await fs.readFile(file + ".bak", "utf8"), "2");
+});
+
 test("JSON reads fall back to a complete backup after primary corruption", async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "qling-atomic-backup-"));
   const file = path.join(dir, "state.json");

@@ -531,6 +531,15 @@ function suggestedToolsForDomain(domain: TaskExecutionDomain, activeMutationId: 
   }
 }
 
+// Only observations may age out. Never evict unresolved writes or verification requirements.
+class RecentObservations extends Set<string> {
+  override add(value: string): this {
+    super.add(value);
+    if (this.size > 2000) this.delete(this.values().next().value!);
+    return this;
+  }
+}
+
 export class RunEfficiencyGuard {
   private readonly sameFailureLimit: number;
   private readonly totalFailureLimit: number;
@@ -553,11 +562,11 @@ export class RunEfficiencyGuard {
   private compactions = 0;
   private lastCompactionTurn: number | null = null;
   private noProgressActions = 0;
-  private readonly evidenceFingerprints = new Set<string>();
+  private readonly evidenceFingerprints = new RecentObservations();
   private readonly blockedActionFingerprints = new Set<string>();
-  private readonly seenNovelActionFingerprints = new Set<string>();
-  private readonly seenNovelOutputHashes = new Set<string>();
-  private readonly seenStateFingerprints = new Set<string>();
+  private readonly seenNovelActionFingerprints = new RecentObservations();
+  private readonly seenNovelOutputHashes = new RecentObservations();
+  private readonly seenStateFingerprints = new RecentObservations();
   private readonly stateHistory: string[] = [];
   private readonly recentSteps: RecentStepEntry[] = [];
   private stateBounceCount = 0;

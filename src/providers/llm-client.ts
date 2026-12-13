@@ -3,7 +3,7 @@
 // foundation 层：仅 axios + token-usage，无业务副作用。
 // ============================================================
 
-import { canceledRequestError, readNextStreamChunk } from "./stream-reader.js";
+import { canceledRequestError, readNextStreamChunk, sseFrames } from "./stream-reader.js";
 import { managedRequestHeaders, isManagedProvider } from "./managed-auth.js";
 import { responsesPayload, streamResponses } from "./responses.js";
 import {
@@ -424,13 +424,10 @@ export class LlmHttpClient {
     let content = "";
     let reasoningContent: string | undefined;
     let usage: ChatUsage | undefined;
-    let buffer = "";
     let receivedBytes = 0;
     let sawDone = false;
     let finishReason: string | undefined;
-    const decoder = new TextDecoder();
     const stream = resp.data as AsyncIterable<Uint8Array> & { destroy?: () => void };
-    const iterator = stream[Symbol.asyncIterator]();
     const idleMs = resolveStreamIdleMs();
     const interrupted = (cause?: unknown) => this.providerError({
       code: "stream_interrupted",
@@ -439,17 +436,7 @@ export class LlmHttpClient {
       cause,
     });
     try {
-      while (true) {
-        if (input.signal?.aborted) throw canceledRequestError();
-        const next = await readNextStreamChunk(iterator, idleMs, input.signal, stream);
-        if (next.done) break;
-        const chunk = next.value;
-        receivedBytes += chunk?.byteLength ?? 0;
-        buffer = (buffer + decoder.decode(chunk, { stream: true })).replace(/\r\n/g, "\n");
-        let boundary: number;
-        while ((boundary = buffer.indexOf("\n\n")) >= 0) {
-          const frame = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
+      for await (const frame of sseFrames(stream, idleMs, input.signal, "", size => { receivedBytes += size; })) {
           const data = frame
             .split("\n")
             .filter((line) => line.startsWith("data:"))
@@ -505,7 +492,6 @@ export class LlmHttpClient {
             toolParts.set(index, current);
           }
           usage = extractProviderUsage(parsed.usage) ?? usage;
-        }
       }
     } catch (error) {
       if (input.signal?.aborted || (error instanceof Error && error.name === "AgentRunCanceledError")) {

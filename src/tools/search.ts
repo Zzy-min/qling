@@ -7,7 +7,8 @@
 import { readdir, readFile, stat } from "fs/promises";
 import { existsSync, Dirent } from "fs";
 import { basename, join, relative } from "path";
-import { execFile } from "child_process";
+import { execFile, spawn } from "child_process";
+import { createInterface } from "node:readline";
 import { ToolResult } from "../types.js";
 import { getErrorMessage, toolError, toolSuccess } from "./error-utils.js";
 import { getRuntimeRootsFromEnv, isWithinAllowedRoots, resolveToolPath } from "../runtime-paths.js";
@@ -165,68 +166,77 @@ async function searchWithRipgrep(
   context: number,
   limit: number
 ): Promise<ToolResult | null> {
-  return new Promise((resolve) => {
-    let args = ["--color=never"];
+  let args = ["--color=never"];
 
-    // Add default ignores explicitly to rg
-    for (const folder of DEFAULT_IGNORES) {
-      args.push("--glob", `!**/${folder}/**`);
+  // Add default ignores explicitly to rg
+  for (const folder of DEFAULT_IGNORES) {
+    args.push("--glob", `!**/${folder}/**`);
+  }
+
+  // Add .gitignore explicitly if it exists
+  const gitignorePath = join(absPath, ".gitignore");
+  if (existsSync(gitignorePath)) {
+    args.push("--ignore-file", gitignorePath);
+  }
+
+  if (target === "files") {
+    args.push("--files");
+    if (fileGlob) {
+      args.push("--glob", fileGlob);
     }
-
-    // Add .gitignore explicitly if it exists
-    const gitignorePath = join(absPath, ".gitignore");
-    if (existsSync(gitignorePath)) {
-      args.push("--ignore-file", gitignorePath);
+  } else {
+    args.push("--line-number", "--with-filename", "--null");
+    if (context > 0) {
+      args.push("-C", String(context));
     }
-
-    if (target === "files") {
-      args.push("--files");
-      if (fileGlob) {
-        args.push("--glob", fileGlob);
-      }
-    } else {
-      args.push("--line-number", "--with-filename", "--null");
-      if (context > 0) {
-        args.push("-C", String(context));
-      }
-      if (fileGlob) {
-        args.push("--glob", fileGlob);
-      }
-      args.push("-e", pattern);
+    if (fileGlob) {
+      args.push("--glob", fileGlob);
     }
-    args.push(absPath);
+    args.push("-e", pattern);
+  }
+  args.push(absPath);
 
-    execFile("rg", args, { maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err && (err as any).code !== 1 && (err as any).code !== 0) {
-        // Ripgrep not installed/available, fallback
-        resolve(null);
-        return;
-      }
-
-      if (target === "content") return resolve(formatGrep(stdout, context, limit));
-      const rawLines = stdout.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-      if (rawLines.length === 0) {
-        resolve(toolSuccess("No matches found."));
-        return;
-      }
-
-      if (target === "files") {
-        const flags = process.platform === "win32" ? "i" : "";
-        const matcher = globToRegExp(pattern, flags);
-        const filteredLines = rawLines.filter(l => matcher.test(basename(l)));
-        if (filteredLines.length === 0) {
-          resolve(toolSuccess("No files found matching pattern."));
-          return;
-        }
-        const truncated = filteredLines.length > limit;
-        const sliced = filteredLines.slice(0, limit);
-        const suffix = truncated ? `\n... (truncated at ${limit} results)` : "";
-        resolve(toolSuccess(`Found ${truncated ? `${limit}+` : filteredLines.length} file(s):\n${sliced.join("\n")}${suffix}`));
-        return;
-      }
-
-    });
+  const child = spawn("rg", args, { windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+  const exit = new Promise<number | null>(done => {
+    child.once("error", () => done(null));
+    child.once("close", done);
   });
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const matches: string[] = [];
+  const matcher = target === "files" ? globToRegExp(pattern, process.platform === "win32" ? "i" : "") : null;
+  try {
+    let count = 0, remaining = 0, sawLine = false;
+    for await (const line of lines) {
+      if (!line) continue;
+      sawLine = true;
+      if (matcher) {
+        if (!matcher.test(basename(line))) continue;
+        matches.push(line);
+        if (matches.length > limit) break;
+      } else {
+        const nul = line.indexOf("\0");
+        if (nul < 0) continue;
+        const prefix = /^\d+([:-])/.exec(line.slice(nul + 1));
+        if (!prefix) continue;
+        // Preserve path and line number; formatGrep applies the final display cap.
+        matches.push(line.slice(0, nul + prefix[0].length + SEARCH_MAX_LINE_CHARS + 2));
+        if (count >= limit && remaining > 0) remaining--;
+        if (prefix[1] === ":" && ++count === limit) remaining = context;
+        if (count > limit && !remaining) break;
+      }
+    }
+    const truncated = matcher ? matches.length > limit : count > limit;
+    if (truncated) child.kill();
+    const code = await exit;
+    if (!truncated && code !== 0 && code !== 1) return null;
+    if (!matcher) return formatGrep(matches.join("\n"), context, limit);
+    if (!matches.length) return toolSuccess(sawLine ? "No files found matching pattern." : "No matches found.");
+    const suffix = truncated ? `\n... (truncated at ${limit} results)` : "";
+    return toolSuccess(`Found ${truncated ? limit + "+" : matches.length} file(s):\n${matches.slice(0, limit).join("\n")}${suffix}`);
+  } finally {
+    lines.close();
+    if (child.exitCode === null && !child.killed) child.kill();
+  }
 }
 
 async function loadGitignores(absPath: string): Promise<((p: string) => boolean)[]> {
@@ -387,37 +397,38 @@ async function searchContentNative(
   let budgetExceeded = false;
 
   try {
-    await walkFiles(absPath, async (filePath) => {
-      if (fileMatcher && !fileMatcher.test(basename(filePath))) {
-        return true;
-      }
-
-      let text: string;
-      try {
-        const fileStat = await stat(filePath);
-        if (fileStat.size > MAX_SEARCH_FILE_BYTES) {
-          return true;
-        }
-        text = await readFile(filePath, "utf-8");
-      } catch {
-        return true;
-      }
-
-      const lines = text.split(/\r?\n/);
-      for (let i = 0; i < lines.length; i++) {
-        const line = lines[i];
-        if (!contentRegex.test(line)) continue;
-
-        matches++;
-        outputs.push(formatMatch(filePath, lines, i, context));
-        if (matches >= limit) {
-          truncated = true;
-          return false;
+    const mayMatch = new RegExp(contentRegex.source, flags + "m");
+    const batch: string[] = [];
+    const flush = async () => {
+      const results = await Promise.all(batch.splice(0).map(async filePath => {
+        try {
+          if ((await stat(filePath)).size > MAX_SEARCH_FILE_BYTES) return;
+          const text = await readFile(filePath, "utf-8");
+          return { filePath, text };
+        } catch { return; }
+      }));
+      for (const result of results) {
+        if (!result || !mayMatch.test(result.text)) continue;
+        const lines = result.text.split(/\r?\n/);
+        for (let i = 0; i < lines.length; i++) {
+          if (!contentRegex.test(lines[i])) continue;
+          outputs.push(formatMatch(result.filePath, lines, i, context));
+          if (++matches >= limit) {
+            truncated = true;
+            return false;
+          }
         }
       }
-
       return true;
-    });
+    };
+    try {
+      await walkFiles(absPath, async filePath => {
+        if (!fileMatcher || fileMatcher.test(basename(filePath))) batch.push(filePath);
+        return batch.length < 16 || flush();
+      });
+    } finally {
+      if (batch.length) await flush();
+    }
   } catch (err: unknown) {
     if (err instanceof Error && err.message === "TRAVERSAL_BUDGET_EXCEEDED") {
       budgetExceeded = true;

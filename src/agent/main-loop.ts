@@ -323,8 +323,8 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
       }
     }
 
-    const conflicts = host.compactor.scanConflicts(host.messages);
-    if (conflicts.length > 0) console.error("⚠️ 检测到 " + conflicts.length + " 处指令冲突");
+    const conflicts = host.compactor.countConflicts(host.messages);
+    if (conflicts > 0) console.error("⚠️ 检测到 " + conflicts + " 处指令冲突");
     const poison = host.compactor.scanPoison(host.messages);
     if (poison.length > 0) console.error("🚨 检测到 " + poison.length + " 处可能的提示注入");
 

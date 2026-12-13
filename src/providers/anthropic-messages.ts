@@ -8,7 +8,7 @@ import { extractProviderUsage, type ChatUsage } from "../token-usage.js";
 import type { Message, PromptCacheEnvelope, RawToolCall, ToolDefinition } from "../types.js";
 import { toAnthropicUserBlocks } from "./multimodal.js";
 import type { LlmChatOverrides, LlmChatResponse, LlmStreamCallbacks } from "./llm-types.js";
-import { readNextStreamChunk } from "./stream-reader.js";
+import { sseFrames } from "./stream-reader.js";
 import { resolveStreamIdleMs } from "./model-retry.js";
 
 export function shouldUseAnthropicMessagesWire(provider?: string, endpoint?: string): boolean {
@@ -216,8 +216,6 @@ export async function streamAnthropicMessages(
   });
 
   const stream = response.data as AsyncIterable<Uint8Array> & { destroy?: () => void };
-  const decoder = new TextDecoder();
-  let buffer = "";
   let content = "";
   let thinking = "";
   let stopReason: string | undefined;
@@ -275,23 +273,8 @@ export async function streamAnthropicMessages(
     }
   };
 
-  const idleMs = resolveStreamIdleMs();
-  const iterator = stream[Symbol.asyncIterator]();
-  try {
-    while (true) {
-      const next = await readNextStreamChunk(iterator, idleMs, input.signal, stream, "Anthropic");
-      if (next.done) break;
-      buffer += decoder.decode(next.value, { stream: true }).replace(/\r\n/g, "\n");
-      let boundary: number;
-      while ((boundary = buffer.indexOf("\n\n")) >= 0) {
-        consumeEvent(buffer.slice(0, boundary));
-        buffer = buffer.slice(boundary + 2);
-      }
-    }
-    buffer += decoder.decode().replace(/\r\n/g, "\n");
-    if (buffer.trim()) consumeEvent(buffer);
-  } finally {
-    stream.destroy?.();
+  for await (const frame of sseFrames(stream, resolveStreamIdleMs(), input.signal, "Anthropic")) {
+    consumeEvent(frame);
   }
 
   const tool_calls: RawToolCall[] = Array.from(toolBlocks.entries())

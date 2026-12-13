@@ -189,22 +189,51 @@ async function listFallbackWorkspaceFiles(root: string, limit = 10_000): Promise
   return files.sort();
 }
 
-async function hashFileState(root: string, relativePath: string, hash: ReturnType<typeof createHash>): Promise<void> {
-  const absolutePath = path.resolve(root, relativePath);
-  const relative = path.relative(root, absolutePath);
-  if (relative.startsWith("..") || path.isAbsolute(relative)) return;
-  hash.update(relativePath.replace(/\\/g, "/"));
-  try {
-    const stat = await fs.stat(absolutePath);
-    if (!stat.isFile()) {
-      hash.update("<not-file>");
-      return;
+// Hash the same ordered bytes as the profile verifier while collecting optional mutation evidence.
+// Bound in-flight file contents to 16 MiB and never retain them in a snapshot.
+export async function fingerprintDirtyEntries(
+  root: string, entries: string[], files?: Map<string, { hash: string; created: boolean }>,
+): Promise<string> {
+  const hash = createHash("sha256").update(PROJECT_PROFILE_PARSER_VERSION);
+  let source = false;
+  const ordered = entries.map(entry => {
+    const status = !source && /^[ MADRCU?!]{2} /.test(entry) ? entry.slice(0, 2) : "";
+    source = /[RC]/.test(status);
+    return { entry, name: status ? entry.slice(3) : entry, created: status === "??" };
+  }).sort((a, b) => a.entry < b.entry ? -1 : a.entry > b.entry ? 1 : 0);
+  for (let i = 0; i < ordered.length; i += 16) {
+    const batch = await Promise.all(ordered.slice(i, i + 16).map(async item => {
+      const absolute = path.resolve(root, item.name);
+      const rel = path.relative(root, absolute);
+      if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) return;
+      const ignored = shouldIgnoreIdentityPath(item.name);
+      if (ignored && !files) return;
+      let data: Buffer | string = "<missing>";
+      let digest = "deleted";
+      try {
+        const stat = await fs.lstat(absolute);
+        if (stat.isSymbolicLink()) {
+          data = "<link>:" + await fs.readlink(absolute);
+          digest = data;
+        } else if (!stat.isFile()) data = "<not-file>";
+        else if (stat.size > 1024 * 1024) {
+          data = `${stat.size}:${stat.mtimeMs}`;
+          digest = "large:" + data;
+        } else {
+          data = await fs.readFile(absolute);
+          if (files) digest = createHash("sha256").update(data).digest("hex");
+        }
+      } catch { /* deleted during status capture */ }
+      return { ...item, ignored, data, digest };
+    }));
+    for (const item of batch) {
+      if (!item) continue;
+      const relative = item.name.replace(/\\/g, "/");
+      files?.set(relative, { hash: item.digest, created: item.created });
+      if (!item.ignored) hash.update(item.entry).update(relative).update(item.data);
     }
-    if (stat.size <= 1024 * 1024) hash.update(await fs.readFile(absolutePath));
-    else hash.update(`${stat.size}:${stat.mtimeMs}`);
-  } catch {
-    hash.update("<missing>");
   }
+  return hash.digest("hex");
 }
 
 export async function resolveProjectProfileIdentity(workspaceDir: string): Promise<{
@@ -232,15 +261,7 @@ export async function resolveProjectProfileIdentity(workspaceDir: string): Promi
     dirtyEntries = (await listFallbackWorkspaceFiles(root)).map((name) => `?? ${name}`);
   }
 
-  const hash = createHash("sha256");
-  hash.update(PROJECT_PROFILE_PARSER_VERSION);
-  for (const entry of dirtyEntries.sort()) {
-    const candidate = /^[ MADRCU?!]{2} /.test(entry) ? entry.slice(3) : entry;
-    if (shouldIgnoreIdentityPath(candidate)) continue;
-    hash.update(entry);
-    await hashFileState(root, candidate, hash);
-  }
-  return { revision, dirtyFingerprint: hash.digest("hex") };
+  return { revision, dirtyFingerprint: await fingerprintDirtyEntries(root, dirtyEntries) };
 }
 
 export async function inspectProjectProfileCached(input: {

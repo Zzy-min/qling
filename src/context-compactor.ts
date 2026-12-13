@@ -118,24 +118,47 @@ interface ConflictPair {
 }
 
 // --- 冲突检测 ---
+const conflictMasks = new WeakMap<Message, { text: string; left: number; right: number }>();
+function conflictMask(msg: Message) {
+  const text = msg.content;
+  const cached = conflictMasks.get(msg);
+  if (cached && cached.text === text) return cached;
+  let left = 0, right = 0;
+  for (const [k, [a, b]] of CONFLICTING_PATTERNS.entries()) {
+    if (a.test(text)) left |= 1 << k;
+    if (b.test(text)) right |= 1 << k;
+  }
+  const result = { text, left, right };
+  conflictMasks.set(msg, result);
+  return result;
+}
+
+// Accumulate by earlier message so the result retains (i, j, pattern) order.
+// The main loop only needs a count and never materializes these pairs.
 function detectConflicts(messages: Message[]): ConflictPair[] {
-  const conflicts: ConflictPair[] = [];
-  for (let i = 0; i < messages.length; i++) {
-    for (let j = i + 1; j < messages.length; j++) {
-      const a = messages[i].content;
-      const b = messages[j].content;
-      for (const [patA, patB] of CONFLICTING_PATTERNS) {
-        if (patA.test(a) && patB.test(b)) {
-          conflicts.push({
-            msgA: i,
-            msgB: j,
-            reason: `模式冲突: ${patA} vs ${patB}`,
-          });
+  const byLeft = new Map<number, number[]>();
+  const groups: ConflictPair[][] = [];
+  for (const [j, message] of messages.entries()) {
+    const { left, right } = conflictMask(message);
+    if (right) for (const [mask, indices] of byLeft) {
+      const matches = mask & right;
+      if (!matches) continue;
+      for (const i of indices) {
+        const group = groups[i] ??= [];
+        for (let k = 0; k < CONFLICTING_PATTERNS.length; k++) {
+          if (!(matches & (1 << k))) continue;
+          const [a, b] = CONFLICTING_PATTERNS[k];
+          group.push({ msgA: i, msgB: j, reason: `模式冲突: ${a} vs ${b}` });
         }
       }
     }
+    if (left) {
+      const indices = byLeft.get(left) ?? [];
+      indices.push(j);
+      byLeft.set(left, indices);
+    }
   }
-  return conflicts;
+  return groups.flat();
 }
 
 // --- 防毒检测 ---
@@ -1026,6 +1049,19 @@ export class ContextCompactor {
   }
 
   // 扫描上下文中的冲突（供 AgentLoop 主动警告）
+  countConflicts(messages: Message[]): number {
+    const prior = CONFLICTING_PATTERNS.map(() => 0);
+    let count = 0;
+    for (const msg of messages) {
+      const { left, right } = conflictMask(msg);
+      for (let k = 0; k < prior.length; k++) {
+        if (right & (1 << k)) count += prior[k];
+        if (left & (1 << k)) prior[k]++;
+      }
+    }
+    return count;
+  }
+
   scanConflicts(messages: Message[]): ConflictPair[] {
     return detectConflicts(messages);
   }

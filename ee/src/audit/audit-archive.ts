@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { withStateLock } from "../state-lock.js";
 
 export interface EnterpriseAuditEventInput {
   actor: string;
@@ -29,25 +30,55 @@ function hashAuditRecord(body: Omit<EnterpriseAuditRecord, "hash">): string {
 }
 
 export class EnterpriseAuditArchive {
-  private readonly records: EnterpriseAuditRecord[] = [];
+  private records: EnterpriseAuditRecord[] = [];
   private readonly storagePath?: string;
+  private corrupt = false;
+  private stamp?: string;
+  private needsSeparator = false;
 
   constructor(options: { storagePath?: string } = {}) {
-    this.storagePath = options.storagePath;
-    if (this.storagePath && fs.existsSync(this.storagePath)) {
-      try {
-        const lines = fs.readFileSync(this.storagePath, "utf8").split(/\r?\n/);
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          this.records.push(JSON.parse(line) as EnterpriseAuditRecord);
+    this.storagePath = options.storagePath && path.resolve(options.storagePath);
+    this.refresh();
+  }
+
+  private fileStamp(): string | undefined {
+    const stat = fs.statSync(this.storagePath!, { bigint: true, throwIfNoEntry: false });
+    return stat && [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join(":");
+  }
+
+  private refresh(): void {
+    if (!this.storagePath || this.corrupt) return;
+    try {
+      const stamp = this.fileStamp();
+      if (stamp === this.stamp) return;
+      const previous = this.records;
+      const raw = stamp ? fs.readFileSync(this.storagePath, "utf8") : "";
+      this.needsSeparator = raw.length > 0 && !raw.endsWith("\n");
+      const lines = raw.split(/\r?\n/);
+      if (!this.needsSeparator) lines.pop();
+      this.records = [];
+      for (const line of lines) {
+        const value = JSON.parse(line);
+        const known = previous[this.records.length];
+        if (!value || typeof value !== "object" || (known && known.hash !== value.hash)) {
+          throw new Error("Invalid audit prefix");
         }
-      } catch {
-        // ignore unreadable archive on init
+        this.records.push(value);
       }
+      this.corrupt = previous.length > this.records.length || !this.validate().valid;
+      this.stamp = stamp;
+    } catch {
+      this.corrupt = true;
     }
   }
 
   append(input: EnterpriseAuditEventInput): EnterpriseAuditRecord {
+    return this.storagePath ? withStateLock(this.storagePath, () => this.appendLocked(input)) : this.appendLocked(input);
+  }
+
+  private appendLocked(input: EnterpriseAuditEventInput): EnterpriseAuditRecord {
+    this.refresh();
+    if (this.corrupt) throw new Error("Cannot append to a corrupt audit archive");
     const prevHash = this.records.length > 0 ? this.records[this.records.length - 1].hash : "0".repeat(64);
     const unsigned: Omit<EnterpriseAuditRecord, "hash"> = {
       seq: this.records.length + 1,
@@ -62,26 +93,34 @@ export class EnterpriseAuditArchive {
       prevHash,
     };
     const record: EnterpriseAuditRecord = { ...unsigned, hash: hashAuditRecord(unsigned) };
-    this.records.push(record);
     if (this.storagePath) {
-      fs.mkdirSync(path.dirname(this.storagePath), { recursive: true });
-      fs.appendFileSync(this.storagePath, `${JSON.stringify(record)}\n`, "utf8");
+      fs.appendFileSync(this.storagePath, `${this.needsSeparator ? "\n" : ""}${JSON.stringify(record)}\n`, { mode: 0o600 });
+      this.needsSeparator = false;
+      this.stamp = this.fileStamp();
     }
+    this.records.push(structuredClone(record));
     return record;
   }
 
   list(limit = 100): EnterpriseAuditRecord[] {
-    return this.records.slice(-Math.max(1, limit));
+    this.refresh();
+    return structuredClone(this.records.slice(-Math.max(1, limit)));
   }
 
   verifyChain(): { valid: boolean; brokenAtSeq?: number } {
+    this.refresh();
+    return this.validate();
+  }
+
+  private validate(): { valid: boolean; brokenAtSeq?: number } {
     let expectedPrev = "0".repeat(64);
-    for (const rec of this.records) {
+    for (const [index, rec] of this.records.entries()) {
+      if (rec.seq !== index + 1) return { valid: false, brokenAtSeq: index + 1 };
       if (rec.prevHash !== expectedPrev) return { valid: false, brokenAtSeq: rec.seq };
       const { hash, ...unsigned } = rec;
       if (hashAuditRecord(unsigned) !== hash) return { valid: false, brokenAtSeq: rec.seq };
       expectedPrev = hash;
     }
-    return { valid: true };
+    return this.corrupt ? { valid: false, brokenAtSeq: this.records.length + 1 } : { valid: true };
   }
 }

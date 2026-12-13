@@ -5,6 +5,16 @@ import { runBoundedToolBatch } from "../../dist/tools/scheduler.js";
 const read = (id) => ({ value: id, readOnly: true, concurrencySafe: true, sideEffect: "none" });
 const write = (id) => ({ value: id, readOnly: false, concurrencySafe: false, sideEffect: "workspace" });
 
+test("a failed batch drains outstanding reads before rejection and never starts the write", async () => {
+  const events = [];
+  await assert.rejects(runBoundedToolBatch([read("slow"), read("fail"), write("never")], async id => {
+    if (id === "fail") throw new Error("reader failed");
+    await new Promise(resolve => setTimeout(resolve, 25));
+    events.push(id);
+  }), /reader failed/);
+  assert.deepEqual(events, ["slow"]);
+});
+
 test("bounded scheduler parallelizes read-only calls and serializes writes as barriers", async () => {
   const events = [];
   const active = new Set();

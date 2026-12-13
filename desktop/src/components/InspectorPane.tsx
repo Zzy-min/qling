@@ -135,7 +135,23 @@ function fileStatusBadge(status: DesktopGitFileChange["status"]): { letter: stri
   }
 }
 
-export const InspectorPane: React.FC<InspectorPaneProps> = ({
+function sameFields<T extends object>(a: T, b: T) {
+  const keys = Object.keys(a) as (keyof T)[];
+  return keys.length === Object.keys(b).length &&
+    keys.every(key => Object.hasOwn(b, key) && Object.is(a[key], b[key]));
+}
+
+function sameInspectorProps(a: InspectorPaneProps, b: InspectorPaneProps) {
+  const { session: left, ...prev } = a;
+  const { session: right, ...next } = b;
+  if (!sameFields(prev, next)) return false;
+  if (left === right) return true;
+  const { messages: _old, ...before } = left;
+  const { messages: _new, ...after } = right;
+  return sameFields(before, after);
+}
+
+export const InspectorPane = React.memo<InspectorPaneProps>(({
   width,
   activeTab,
   onSelectTab,
@@ -1107,7 +1123,7 @@ export const InspectorPane: React.FC<InspectorPaneProps> = ({
       </div>
     </aside>
   );
-};
+}, sameInspectorProps);
 
 function parseFileDiff(rawDiff: string) {
   return { parsed: parseUnifiedDiff(rawDiff).filter(line => !line.isMeta), hunks: parseDiffHunks(rawDiff) };

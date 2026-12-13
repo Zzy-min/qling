@@ -2,6 +2,23 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
+// Capture native paths in the isolated world. Renderer arguments are never path grants.
+let pendingDrop;
+window.addEventListener("drop", (event) => {
+  if (!event.isTrusted) return;
+  const paths = [];
+  pendingDrop = paths;
+  setTimeout(() => { if (pendingDrop === paths) pendingDrop = undefined; }, 0);
+  for (const file of Array.from(event.dataTransfer?.files ?? []).slice(0, 8)) {
+    try {
+      const path = webUtils.getPathForFile(file);
+      if (path) paths.push(path);
+    } catch {
+      // Virtual files may not have native paths.
+    }
+  }
+}, true);
+
 const desktopApi = {
   rpc: (method, params = {}) => ipcRenderer.invoke("qling:rpc", { method, params }),
 
@@ -55,18 +72,9 @@ const desktopApi = {
 
   pickDirectory: () => ipcRenderer.invoke("qling:dialog:pick-directory"),
   pickFiles: () => ipcRenderer.invoke("qling:dialog:pick-files"),
-  resolveDroppedFiles: (files) => {
-    const filePaths = [];
-    for (const file of Array.from(files || []).slice(0, 8)) {
-      try {
-        const p = webUtils && typeof webUtils.getPathForFile === "function"
-          ? webUtils.getPathForFile(file)
-          : "";
-        if (p) filePaths.push(p);
-      } catch {
-        // ignore unresolvable dropped item
-      }
-    }
+  resolveDroppedFiles: () => {
+    const filePaths = pendingDrop ?? [];
+    pendingDrop = undefined;
     if (filePaths.length === 0) return Promise.resolve([]);
     return ipcRenderer.invoke("qling:dialog:resolve-dropped-files", { filePaths });
   },

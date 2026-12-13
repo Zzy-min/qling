@@ -325,7 +325,7 @@ export class AgentLoop extends AgentEventEmitter {
     this.sessionRegistry = new SessionRegistry({ stateDir: this.runtimeRootDir });
     this.hookManager = new HookManager(this.config.tools, this.guardConfig);
     this.hookManager.setWorkspaceDir(this.getWorkspaceDir());
-    this.pipeline = new ToolPipeline(this.config.tools, this.hookManager);
+    this.pipeline = new ToolPipeline(this.config.tools, this.hookManager, this.killSwitch);
     this.pipeline.setSessionId(this.sessionId);
     this.memoryStore = new MemoryStore(this.memoryDir, {
       workspaceDir: this.config.runtime?.workspaceDir || undefined,

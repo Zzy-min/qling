@@ -13,7 +13,7 @@ import {
   isWriteBlockedByProfile,
   resolveSandboxProfile,
 } from "../runtime/sandbox-profile.js";
-import { resolveSandboxDriver } from "../guard/sandbox-driver.js";
+import { resolveSandboxDriverAsync } from "../guard/sandbox-driver.js";
 
 const MAX_WRITE_BYTES = 256 * 1024; // 256KB
 
@@ -75,7 +75,7 @@ export async function runWrite(args: {
     );
   }
   if (!diagnosticArtifact && profile === "workspace") {
-    const { driver } = resolveSandboxDriver();
+    const { driver } = await resolveSandboxDriverAsync();
     const sandboxCheck = driver.checkWritePath(
       resolvedPath,
       roots.workspaceDir ?? process.cwd(),

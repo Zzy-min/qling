@@ -366,7 +366,7 @@ export class DesktopSessionSupervisor {
     if (this.activeSessionId && this.managedSessions.has(this.activeSessionId)) {
       return this.managedSessions.get(this.activeSessionId)!;
     }
-    const existing = await this.sessionRegistry.list(isDesktopMainSession);
+    const existing = await this.sessionRegistry.list(isDesktopMainSession, true);
     const latest = existing.find((session) => session.turnCount > 0 || session.messageCount > 0) ?? existing[0];
     if (latest) {
       const loaded = await this.loadSessionById(latest.sessionId);
@@ -906,7 +906,7 @@ export class DesktopSessionSupervisor {
     return this.ensureInitialSession();
   }
 
-  private buildSessionDetail(managed: ManagedSession): DesktopSessionDetail {
+  private buildSessionSummary(managed: ManagedSession): Omit<DesktopSessionDetail, "messages" | "timeline"> {
     const stats = managed.agent.getSessionStats();
     const costSummary = managed.agent.getTaskCostSummary?.();
     const model = managed.agent.getModel();
@@ -932,12 +932,6 @@ export class DesktopSessionSupervisor {
       runStatus: managed.runStatus,
       activeRunId: managed.activeRunId,
       recoveryState: managed.agent.getRecoveryState(),
-      messages: managed.messages.map((m) => ({
-        ...m,
-        toolCalls: m.toolCalls?.map((tc) => ({ ...tc })),
-        attachments: m.attachments?.map((a) => ({ ...a })),
-      })),
-      timeline: [...managed.timeline],
       pendingApprovals: this.approvalBroker.listPending(managed.sessionId),
       interruptedRunNotice: managed.interruptedRunNotice,
       toolCount: managed.agent.getToolCount(),
@@ -946,8 +940,20 @@ export class DesktopSessionSupervisor {
     };
   }
 
+  private buildSessionDetail(managed: ManagedSession): DesktopSessionDetail {
+    return {
+      ...this.buildSessionSummary(managed),
+      messages: managed.messages.map((m) => ({
+        ...m,
+        toolCalls: m.toolCalls?.map((tc) => ({ ...tc })),
+        attachments: m.attachments?.map((a) => ({ ...a })),
+      })),
+      timeline: [...managed.timeline],
+    };
+  }
+
   async listSessions(): Promise<DesktopSessionListItem[]> {
-    const disk = await this.sessionRegistry.list(isDesktopMainSession);
+    const disk = await this.sessionRegistry.list(isDesktopMainSession, true);
     return this.buildSessionList(disk);
   }
 
@@ -1028,14 +1034,29 @@ export class DesktopSessionSupervisor {
     void this.broadcastSessionList().catch(() => undefined);
   }
 
-  private async broadcastSessionList(): Promise<void> {
+  private broadcastPending?: Promise<void>;
+  private broadcastDirty = false;
+
+  private broadcastSessionList(): Promise<void> {
+    this.broadcastDirty = true;
+    return this.broadcastPending ??= Promise.resolve().then(async () => {
+      try {
+        while (this.broadcastDirty) {
+          this.broadcastDirty = false;
+          await this.pushSessionList();
+        }
+      } finally { this.broadcastPending = undefined; }
+    });
+  }
+
+  private async pushSessionList(): Promise<void> {
     const sessions = await this.listSessionsSafely();
     const active = this.activeSessionId ? this.managedSessions.get(this.activeSessionId) : null;
     this.onPushEvent({
       type: "session.updated",
       sessionId: this.activeSessionId ?? "",
       sessions,
-      activeSessionSummary: active ? this.buildSessionDetail(active) : undefined,
+      activeSessionSummary: active ? this.buildSessionSummary(active) : undefined,
     });
   }
 
@@ -1186,6 +1207,18 @@ export class DesktopSessionSupervisor {
         managed.streamBuffer = "";
       }
 
+      const terminal = status === "exhausted" ? "failed" : status;
+      if (!this.setRunStatus(managed, terminal, "run finished")) {
+        finalText = "";
+        if (managed.runStatus === "paused" || managed.runStatus === "canceled" || managed.runStatus === "succeeded") {
+          status = managed.runStatus;
+          errorMessage = undefined;
+        } else {
+          status = "failed";
+          errorMessage = `运行状态不一致：${managed.runStatus} → ${terminal}`;
+          this.setRunStatus(managed, "failed", "invalid terminal outcome");
+        }
+      }
       const assistant = this.findMessage(managed, assistantMessageId);
       if (assistant) {
         // Authoritative final text prevents duplicate/dropped stream chunks
@@ -1203,14 +1236,6 @@ export class DesktopSessionSupervisor {
         }
       }
 
-      managed.runStatus =
-        status === "succeeded"
-          ? "succeeded"
-          : status === "paused"
-            ? "paused"
-            : status === "canceled"
-              ? "canceled"
-              : "failed";
       try {
         await managed.agent.saveSession(managed.name);
       } catch {
@@ -1243,15 +1268,16 @@ export class DesktopSessionSupervisor {
    * Single write funnel for `runStatus`. Illegal canonical jumps are refused and logged rather than
    * silently applied, so the UI can never render a state the transition table forbids.
    */
-  private setRunStatus(managed: ManagedSession, next: DesktopRunStatus, reason: string): void {
+  private setRunStatus(managed: ManagedSession, next: DesktopRunStatus, reason: string): boolean {
     const transition = resolveRunStatusTransition(managed.runStatus, next);
     if (!transition.accepted) {
       console.warn(
         `[desktop] 拒绝非法运行状态跃迁 ${managed.runStatus} -> ${next}（${reason}）：${transition.error}`
       );
-      return;
+      return false;
     }
     managed.runStatus = next;
+    return true;
   }
   async dispatch(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
     switch (method) {
@@ -1260,7 +1286,7 @@ export class DesktopSessionSupervisor {
         const workspace = this.workspaceDir;
         const [gitBranch, disk] = await Promise.all([
           getGitBranch(workspace),
-          this.sessionRegistry.list(isDesktopMainSession),
+          this.sessionRegistry.list(isDesktopMainSession, true),
         ]);
         await this.missionManager.refresh();
         const preferred = typeof params.sessionId === "string" ? this.managedSessions.get(params.sessionId) : undefined;

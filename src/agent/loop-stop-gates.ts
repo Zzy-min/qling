@@ -7,7 +7,7 @@ import { assertSessionLeaseToken } from "../runtime/session-lease.js";
 import { buildFactLedger, unresolvedVerifications } from "../context-compactor.js";
 import {
   classifyTaskDomain,
-  evaluateTaskResult,
+  evaluateTaskResultAsync,
   hasHonestPartialOrBlockedReport,
   type ToolExecutionEvidenceItem,
 } from "../session/outcome-evidence.js";
@@ -251,7 +251,7 @@ export async function handleAssistantStopGates(ctx: StopGateContext): Promise<St
   }
 
   const todoState = host.workspaceDir ? loadWorkspaceTodoState(host.workspaceDir) : null;
-  const resultEvaluation = evaluateTaskResult({
+  const resultEvaluation = await evaluateTaskResultAsync({
     userPrompt: initialTaskPrompt || lastUserMsg,
     finalText,
     workspaceDir: host.workspaceDir,
@@ -273,6 +273,7 @@ export async function handleAssistantStopGates(ctx: StopGateContext): Promise<St
       d.kind === "missing_target_file_on_disk" ||
       d.kind === "empty_target_file_on_disk" ||
       d.kind === "invalid_file_format_on_disk" ||
+      d.kind === "file_validation_unavailable" ||
       d.kind === "unbacked_verification_claim",
   );
   const hasPrematureStop = resultEvaluation.prematureStop !== null;

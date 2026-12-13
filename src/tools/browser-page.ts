@@ -30,9 +30,8 @@ export interface SidebarSnapshotResult {
 export function collectInteractiveElements(limit: number): SidebarSnapshotResult {
   const doc = (globalThis as any).document;
   const win = (globalThis as any).window;
-  doc.querySelectorAll("[data-qling-ref]").forEach((el: any) => {
-    el.removeAttribute("data-qling-ref");
-  });
+  const previous = doc.querySelectorAll("[data-qling-ref]");
+  const selected: any[] = [];
 
   const query = [
     "a[href]",
@@ -81,7 +80,7 @@ export function collectInteractiveElements(limit: number): SidebarSnapshotResult
 
     counter++;
     const ref = `e${counter}`;
-    el.setAttribute("data-qling-ref", ref);
+    selected.push(el);
 
     const explicitRole = el.getAttribute("role");
     const role =
@@ -130,7 +129,7 @@ export function collectInteractiveElements(limit: number): SidebarSnapshotResult
     results.push(item);
   }
 
-  return {
+  const snapshot = {
     url: String(win.location?.href || ""),
     title: String(doc.title || ""),
     scrollY: Math.round(win.scrollY || 0),
@@ -139,6 +138,9 @@ export function collectInteractiveElements(limit: number): SidebarSnapshotResult
     viewportHeight: Math.round(win.innerHeight || 0),
     elements: results,
   };
+  previous.forEach((el: any) => el.removeAttribute("data-qling-ref"));
+  selected.forEach((el, i) => el.setAttribute("data-qling-ref", results[i].ref));
+  return snapshot;
 }
 
 export type BrowserPageAction =

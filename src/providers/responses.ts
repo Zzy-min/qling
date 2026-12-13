@@ -3,7 +3,7 @@ import type { Message, PromptCacheEnvelope, ToolDefinition, RawToolCall } from '
 import { toResponsesUserContent } from '../providers/multimodal.js';
 import { extractProviderUsage } from '../token-usage.js';
 import type { LlmChatResponse, LlmStreamCallbacks } from './llm-types.js';
-import { readNextStreamChunk } from "./stream-reader.js";
+import { sseFrames } from "./stream-reader.js";
 import { resolveStreamIdleMs } from './model-retry.js';
 
 export function responsesPayload(input: { model: string; systemPrompt: string; messages: Message[]; tools: ToolDefinition[]; promptCache?: PromptCacheEnvelope }): Record<string, unknown> {
@@ -32,8 +32,7 @@ export async function streamResponses(client: AxiosInstance, payload: Record<str
   const response = await client.post('/responses', payload, { responseType: 'stream', signal: input.signal });
   if (!String(response.headers['content-type']).includes('text/event-stream')) throw Object.assign(Error('Responses requires SSE'), { code: 'invalid_stream' });
   const stream = response.data as AsyncIterable<Uint8Array> & { destroy?: () => void };
-  const decoder = new TextDecoder();
-  let buffer = '', content = '', completed = false, usage: LlmChatResponse['usage'];
+  let content = '', completed = false, usage: LlmChatResponse['usage'];
   const calls = new Map<string, Item>(); const indexes = new Map<number, string>();
   const merge = (item: Item, index?: number) => {
     if (item.type !== 'function_call') return;
@@ -63,26 +62,11 @@ export async function streamResponses(client: AxiosInstance, payload: Record<str
       usage = extractProviderUsage(event.response?.usage); completed = true;
     }
   };
-  const iterator = stream[Symbol.asyncIterator]();
-  const idleMs = resolveStreamIdleMs();
   try {
-    while (true) {
-      const next = await readNextStreamChunk(iterator, idleMs, input.signal, stream, "Responses");
-      if (next.done) break;
-      buffer += decoder.decode(next.value, { stream: true });
-      if (buffer.length > 8 * 1024 * 1024 || content.length > 16 * 1024 * 1024 || [...calls.values()].reduce((n, c) => n + (c.arguments?.length ?? 0), 0) > 8 * 1024 * 1024) throw Error('Responses stream exceeds limit');
-      buffer = buffer.replace(/\r\n/g, '\n');
-      let boundary: number;
-      while ((boundary = buffer.indexOf('\n\n')) >= 0) {
-        consume(buffer.slice(0, boundary));
-        buffer = buffer.slice(boundary + 2);
-        if (completed) break;
-      }
+    for await (const frame of sseFrames(stream, resolveStreamIdleMs(), input.signal, "Responses")) {
+      consume(frame);
+      if (content.length > 16 * 1024 * 1024 || [...calls.values()].reduce((n, c) => n + (c.arguments?.length ?? 0), 0) > 8 * 1024 * 1024) throw Error('Responses stream exceeds limit');
       if (completed) break;
-    }
-    if (!completed) {
-      buffer += decoder.decode();
-      if (buffer.trim()) consume(buffer.replace(/\r\n/g, '\n'));
     }
     if (!completed) throw Object.assign(Error('Responses stream interrupted before completed'), { code: 'stream_interrupted' });
     const tool_calls: RawToolCall[] = [];
@@ -95,5 +79,5 @@ export async function streamResponses(client: AxiosInstance, payload: Record<str
   } catch (error) {
     // An accepted account SSE turn must never be replayed by the outer retry loop.
     throw Object.assign(error instanceof Error ? error : Error('Responses stream failed'), { nonReplayable: true });
-  } finally { stream.destroy?.(); }
+  }
 }

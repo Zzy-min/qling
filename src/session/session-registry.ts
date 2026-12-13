@@ -5,7 +5,7 @@ import * as path from "path";
 import type { Message } from "../types.js";
 import { deriveSessionTitle } from "./session-title.js";
 import type { RecoveryState } from "../execution/types.js";
-import { atomicWriteJson, readJsonWithBackup } from "../persistence/atomic-json.js";
+import { atomicWriteJson, readJsonWithBackup, stateFileStamp } from "../persistence/atomic-json.js";
 
 export interface SavedActiveRun {
   runId: string;
@@ -73,6 +73,12 @@ function toSummary(snapshot: SavedSessionSnapshot): SavedSessionSummary {
 }
 
 export class SessionRegistry {
+  private readonly summaries = new Map<string, {
+    stamp: string;
+    summary: SavedSessionSummary;
+    filter?: (snapshot: SavedSessionSnapshot) => boolean;
+    visible: boolean;
+  }>();
   private readonly sessionsDir: string;
 
   constructor(options: SessionRegistryOptions) {
@@ -86,16 +92,34 @@ export class SessionRegistry {
     return filePath;
   }
 
-  async list(include?: (snapshot: SavedSessionSnapshot) => boolean): Promise<SavedSessionSummary[]> {
+  async list(include?: (snapshot: SavedSessionSnapshot) => boolean, stableFilter = false): Promise<SavedSessionSummary[]> {
     await fs.mkdir(this.sessionsDir, { recursive: true });
     const files = await fs.readdir(this.sessionsDir);
     const snapshots: SavedSessionSummary[] = [];
 
+    const present = new Set(files);
+    for (const key of this.summaries.keys()) if (!present.has(key)) this.summaries.delete(key);
     for (const file of files) {
       if (!file.endsWith(".json")) continue;
-      const snapshot = await this.readSnapshot(path.join(this.sessionsDir, file));
-      if (!snapshot || (include && !include(snapshot))) continue;
-      snapshots.push(toSummary(snapshot));
+      const target = path.join(this.sessionsDir, file);
+      // Dynamic predicates may depend on external state. Only reuse explicitly stable filters.
+      const cacheable = !include || stableFilter;
+      let stamp: string | undefined;
+      if (cacheable) {
+        try { stamp = stateFileStamp(target) + "/" + stateFileStamp(target + ".bak"); }
+        catch { /* fall back to the normal read path */ }
+      }
+      const cached = this.summaries.get(file);
+      if (stamp && cached?.stamp === stamp && (!include || cached.filter === include)) {
+        if (!include || cached.visible) snapshots.push({ ...cached.summary });
+        continue;
+      }
+      const snapshot = await this.readSnapshot(target);
+      if (!snapshot) continue;
+      const visible = !include || include(snapshot);
+      const summary = toSummary(snapshot);
+      if (stamp) this.summaries.set(file, { stamp, summary, filter: include, visible });
+      if (visible) snapshots.push({ ...summary });
     }
 
     return snapshots.sort((left, right) => {

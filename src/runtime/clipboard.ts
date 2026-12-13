@@ -68,7 +68,7 @@ export async function readClipboardText(): Promise<string> {
         "-NoProfile",
         "-NonInteractive",
         "-Command",
-        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
+        "$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); [Console]::Write([string](Get-Clipboard -Raw))",
       ],
       { encoding: "utf8", timeout: 3_000, windowsHide: true }
     );

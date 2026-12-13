@@ -5,33 +5,29 @@
 
 import * as fs from "fs/promises";
 import * as path from "path";
-import { existsSync } from "fs";
+import { atomicWriteJson, enqueueFileOperation } from "./persistence/atomic-json.js";
 import { WorkflowDefinition, WorkflowCheckpoint } from "./workflow-types.js";
 import { Message, ToolCall, ToolResult } from "./types.js";
 
 export class WorkflowRuntime {
   private checkpointDir: string;
   private currentCheckpoint: WorkflowCheckpoint | null = null;
-  private workflow: WorkflowDefinition | null = null;
 
   constructor(checkpointDir: string) {
     this.checkpointDir = checkpointDir;
   }
 
   async init(): Promise<void> {
-    if (!existsSync(this.checkpointDir)) {
-      await fs.mkdir(this.checkpointDir, { recursive: true });
-    }
+    await fs.mkdir(this.checkpointDir, { recursive: true });
   }
 
   /**
    * 开启一个新任务流
    */
   async start(workflow: WorkflowDefinition, sessionId: string, initialContext: Message[]): Promise<WorkflowCheckpoint> {
-    this.workflow = workflow;
     const runId = `run_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-    this.currentCheckpoint = {
+    const initial: WorkflowCheckpoint = {
       runId,
       workflowId: workflow.id,
       workflowDefinition: workflow,
@@ -45,8 +41,8 @@ export class WorkflowRuntime {
       updatedAt: Date.now(),
     };
 
-    await this.saveCheckpoint();
-    return this.currentCheckpoint;
+    const snapshot = structuredClone(initial);
+    return structuredClone(await this.publish(() => snapshot));
   }
 
   /**
@@ -56,118 +52,88 @@ export class WorkflowRuntime {
     if (!/^[A-Za-z0-9_-]+$/.test(runId)) {
       throw new Error(`Invalid workflow runId: ${runId}`);
     }
-    const cpPath = this.getCheckpointPath(runId);
-    if (!existsSync(cpPath)) {
-      throw new Error(`Checkpoint not found for runId: ${runId}`);
-    }
-
-    const raw = await fs.readFile(cpPath, "utf-8");
-    const checkpoint = JSON.parse(raw) as WorkflowCheckpoint;
-    if (!checkpoint.workflowDefinition || checkpoint.workflowDefinition.id !== checkpoint.workflowId) {
-      throw new Error(
-        `Checkpoint ${runId} cannot be resumed: workflow definition is missing or inconsistent`
-      );
-    }
-    this.workflow = checkpoint.workflowDefinition;
-    this.currentCheckpoint = checkpoint;
-
-    this.currentCheckpoint.status = "running";
-    this.currentCheckpoint.updatedAt = Date.now();
-    await this.saveCheckpoint();
-
-    return this.currentCheckpoint;
+    return structuredClone(await this.publish(async () => {
+      const raw = await fs.readFile(this.getCheckpointPath(runId), "utf8").catch(error => {
+        if (error.code === "ENOENT") throw new Error(`Checkpoint not found for runId: ${runId}`);
+        throw error;
+      });
+      const cp = JSON.parse(raw) as WorkflowCheckpoint;
+      if (cp.runId !== runId) throw new Error("Checkpoint runId mismatch");
+      if (!cp.workflowDefinition || cp.workflowDefinition.id !== cp.workflowId) {
+        throw new Error(`Checkpoint ${runId} cannot be resumed: workflow definition is missing or inconsistent`);
+      }
+      const settled = new Set(cp.completedToolResults.map(result => result.tool_call_id));
+      cp.pendingToolCalls = cp.pendingToolCalls.filter(call => !settled.has(call.id));
+      if (cp.status !== "awaiting_approval") cp.status = "running";
+      return cp;
+    }));
   }
 
   /**
    * 状态迁移
    */
   async transitionTo(nextStateId: string, action?: string): Promise<void> {
-    if (!this.currentCheckpoint || !this.workflow) return;
-
-    const fromState = this.currentCheckpoint.currentState;
-    this.currentCheckpoint.history.push({
-      timestamp: Date.now(),
-      fromState,
-      toState: nextStateId,
-      action,
-    });
-
-    this.currentCheckpoint.currentState = nextStateId;
-    this.currentCheckpoint.updatedAt = Date.now();
-
-    // 检查是否到达终点
-    const stateDef = this.workflow.states[nextStateId];
-    if (stateDef?.type === "end") {
-      this.currentCheckpoint.status = "completed";
-    }
-
-    await this.saveCheckpoint();
+    return this.change(cp => ({
+      currentState: nextStateId,
+      status: cp.workflowDefinition?.states[nextStateId]?.type === "end" ? "completed" : "running",
+      history: [...cp.history, { timestamp: Date.now(), fromState: cp.currentState, toState: nextStateId, action }],
+    }));
   }
 
-  /**
-   * 更新上下文快照
-   */
-  async updateContext(messages: Message[]): Promise<void> {
-    if (!this.currentCheckpoint) return;
-    this.currentCheckpoint.contextSnapshot = messages;
-    this.currentCheckpoint.updatedAt = Date.now();
-    await this.saveCheckpoint();
+  updateContext(messages: Message[]): Promise<void> {
+    if (!this.currentCheckpoint) return Promise.resolve();
+    const contextSnapshot = structuredClone(messages);
+    return this.change(() => ({ contextSnapshot }));
   }
 
-  /**
-   * 记录待执行工具
-   */
-  async setPendingTools(toolCalls: ToolCall[]): Promise<void> {
-    if (!this.currentCheckpoint) return;
-    this.currentCheckpoint.pendingToolCalls = toolCalls;
-    this.currentCheckpoint.updatedAt = Date.now();
-    await this.saveCheckpoint();
+  setPendingTools(toolCalls: ToolCall[]): Promise<void> {
+    if (!this.currentCheckpoint) return Promise.resolve();
+    const pendingToolCalls = structuredClone(toolCalls);
+    return this.change(() => ({ pendingToolCalls }));
   }
 
-  /**
-   * 记录已完成工具结果
-   */
-  async addToolResult(result: ToolResult): Promise<void> {
-    if (!this.currentCheckpoint) return;
-    this.currentCheckpoint.completedToolResults.push(result);
-    this.currentCheckpoint.updatedAt = Date.now();
-    await this.saveCheckpoint();
+  addToolResult(result: ToolResult): Promise<void> {
+    if (!this.currentCheckpoint) return Promise.resolve();
+    const settled = structuredClone(result);
+    return this.change(cp => ({
+      pendingToolCalls: cp.pendingToolCalls.filter(call => call.id !== settled.tool_call_id),
+      completedToolResults: [...cp.completedToolResults, settled],
+      status: cp.status === "awaiting_approval" ? "running" : cp.status,
+    }));
   }
 
-  /**
-   * 标记为等待审批
-   */
-  async awaitApproval(): Promise<void> {
-    if (!this.currentCheckpoint) return;
-    this.currentCheckpoint.status = "awaiting_approval";
-    this.currentCheckpoint.updatedAt = Date.now();
-    await this.saveCheckpoint();
+  awaitApproval(): Promise<void> {
+    return this.change(() => ({ status: "awaiting_approval" }));
   }
 
-  /**
-   * 标记执行失败
-   */
-  async fail(message: string, stack?: string): Promise<void> {
-    if (!this.currentCheckpoint) return;
-    this.currentCheckpoint.status = "failed";
-    this.currentCheckpoint.error = {
-      message,
-      stack,
-      stateId: this.currentCheckpoint.currentState,
-    };
-    this.currentCheckpoint.updatedAt = Date.now();
-    await this.saveCheckpoint();
+  fail(message: string, stack?: string): Promise<void> {
+    return this.change(cp => ({ status: "failed", error: { message, stack, stateId: cp.currentState } }));
   }
 
   getCheckpoint(): WorkflowCheckpoint | null {
-    return this.currentCheckpoint;
+    return structuredClone(this.currentCheckpoint);
   }
 
-  private async saveCheckpoint(): Promise<void> {
+  private async change(update: (cp: WorkflowCheckpoint) => Partial<WorkflowCheckpoint>): Promise<void> {
     if (!this.currentCheckpoint) return;
-    const cpPath = this.getCheckpointPath(this.currentCheckpoint.runId);
-    await fs.writeFile(cpPath, JSON.stringify(this.currentCheckpoint, null, 2), "utf-8");
+    await this.publish(() => {
+      const cp = this.currentCheckpoint!;
+      return { ...cp, ...update(cp) };
+    });
   }
+
+  // Serialize transitions on the directory, and atomic publication on the file.
+  // A failed write must not be visible to the next transition or Dashboard.
+  private publish(build: () => WorkflowCheckpoint | Promise<WorkflowCheckpoint>): Promise<WorkflowCheckpoint> {
+    return enqueueFileOperation(this.checkpointDir, async () => {
+      const cp = await build();
+      cp.updatedAt = Date.now();
+      await atomicWriteJson(this.getCheckpointPath(cp.runId), cp);
+      this.currentCheckpoint = cp;
+      return cp;
+    });
+  }
+
 
   private getCheckpointPath(runId: string): string {
     return path.join(this.checkpointDir, `${runId}.checkpoint.json`);

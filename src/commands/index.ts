@@ -1,3 +1,4 @@
+import { editDistance as levenshteinDistance, normalizeCommandName as normalizeSlashName } from "../utils/command-match.js";
 import { loginCommand, logoutCommand, authCommand } from "./auth.js";
 import { SlashCommand } from "./types.js";
 import { helpCommand } from "./help.js";
@@ -155,10 +156,6 @@ export interface SlashCommandCatalogItem {
   claudeCompatibleName?: string;
 }
 
-function normalizeSlashName(value: string): string {
-  return value.trim().replace(/^\/+/, "").toLowerCase();
-}
-
 function isSlashHelpFlag(value: string): boolean {
   return value === "--help" || value === "-h";
 }
@@ -167,27 +164,6 @@ function writeFocusedSlashHelp(topic: string, context: SlashCommandContext): voi
   for (const line of formatFocusedHelp(topic, { surface: "slash" })) {
     context.writeLine(line);
   }
-}
-
-function levenshteinDistance(left: string, right: string): number {
-  if (left === right) return 0;
-  if (!left) return right.length;
-  if (!right) return left.length;
-
-  let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
-  for (let i = 0; i < left.length; i++) {
-    const current = [i + 1];
-    for (let j = 0; j < right.length; j++) {
-      const substitutionCost = left[i] === right[j] ? 0 : 1;
-      current[j + 1] = Math.min(
-        current[j] + 1,
-        previous[j + 1] + 1,
-        previous[j] + substitutionCost
-      );
-    }
-    previous = current;
-  }
-  return previous[right.length];
 }
 
 function scoreSlashCandidate(input: string, candidate: string): number | null {

@@ -255,6 +255,23 @@ test("LlmHttpClient falls back once before any delta when streaming is unsupport
   }
 });
 
+test("Anthropic SSE handles byte-split CRLF, Unicode and an unterminated final frame", async t => {
+  const { streamAnthropicMessages } = await import("../../dist/providers/anthropic-messages.js");
+  const { signal } = new AbortController();
+  const add = t.mock.method(signal, "addEventListener");
+  const remove = t.mock.method(signal, "removeEventListener");
+  const frames = ["青", "竹🌿"].map(text => "data: " + JSON.stringify({
+    type: "content_block_delta", index: 0, delta: { type: "text_delta", text },
+  }));
+  async function* bytes() {
+    for (const b of Buffer.from(frames.join("\r\n\r\n"))) yield Uint8Array.of(b);
+  }
+  const result = await streamAnthropicMessages({ post: async () => ({ data: bytes() }) }, {}, {}, { signal });
+  assert.equal(result.content, "青竹🌿");
+  assert.equal(add.mock.callCount(), 1);
+  assert.equal(remove.mock.callCount(), 1);
+});
+
 test("LlmHttpClient aborts an active SSE stream immediately", async () => {
   let requests = 0;
   let markDelta;

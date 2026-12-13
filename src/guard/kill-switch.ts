@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
+import { homedir } from "node:os";
 
 export type AuthorizationTier =
   | "L0_READ_ONLY"
@@ -35,7 +36,6 @@ const L0_TOOLS = new Set([
   "list_dir",
   "code_symbols",
   "skill",
-  "todo",
   "memory_search",
   "browser_fetch",
   "url_fetch",
@@ -150,7 +150,8 @@ export class KillSwitchController {
     let state: KillSwitchState | null;
     try {
       const parsed = JSON.parse(readFileSync(this.stateFilePath, "utf8")) as KillSwitchState;
-      state = parsed && parsed.active ? parsed : null;
+      if (typeof parsed?.active !== "boolean") throw new Error("Missing boolean kill switch state");
+      state = parsed.active ? parsed : null;
     } catch {
       state = { active: true, reason: "corrupt_kill_switch_file", triggeredBy: "disk" };
     }
@@ -257,7 +258,9 @@ export function evaluateGovernanceGate(
   const tier = classifyToolAuthorizationTier(toolName, args);
   const killSwitch =
     options.killSwitch ??
-    sharedKillSwitchController(env, env.QLING_STATE_DIR?.trim() || undefined);
+    sharedKillSwitchController(env, path.resolve(
+      env.QLING_FILE_STATE_DIR || env.QLING_STATE_DIR?.trim() || path.join(homedir(), ".qling")
+    ));
 
   const killState = killSwitch.getState();
   if (killState.active && tier !== "L0_READ_ONLY") {

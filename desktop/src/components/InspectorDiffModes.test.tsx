@@ -70,10 +70,31 @@ function renderPane(overrides: Partial<React.ComponentProps<typeof InspectorPane
     onCompact: vi.fn(),
     ...overrides,
   };
-  return render(<InspectorPane {...props} />);
+  return { ...render(<InspectorPane {...props} />), props };
 }
 
 describe("Inspector diff annotation and side-by-side mode", () => {
+  it("skips chat-only frames but refreshes timeline, status, callbacks and approvals", () => {
+    const reads = vi.fn(() => true);
+    const { props, rerender } = renderPane({ gitDiff: { ...makeDiff(), get isGitRepo() { return reads(); } } });
+    expect(reads).toHaveBeenCalled();
+    reads.mockClear();
+    const session = { ...props.session, messages: [...props.session.messages] };
+    rerender(<InspectorPane {...props} session={session} />);
+    expect(reads).not.toHaveBeenCalled();
+    for (const update of [
+      { session: { ...session, timeline: [] } },
+      { session: { ...session, runStatus: "running" as const } },
+      { onSelectTab: vi.fn() },
+      { allPendingApprovals: [] },
+    ]) {
+      reads.mockClear();
+      rerender(<InspectorPane {...props} {...update} />);
+      expect(reads).toHaveBeenCalled();
+      rerender(<InspectorPane {...props} />);
+    }
+  });
+
   it("does not parse unchanged diffs when switching views", () => {
     const parse = vi.spyOn(diff, "parseUnifiedDiff");
     try {
@@ -83,6 +104,28 @@ describe("Inspector diff annotation and side-by-side mode", () => {
       expect(parse).toHaveBeenCalledTimes(1);
     } finally {
       parse.mockRestore();
+    }
+  });
+
+  it("does not renormalize committed Markdown and matches a cold render across split CRLF", () => {
+    const prefix = "已确认".repeat(500) + "\r\n\r\n";
+    const view = render(<MarkdownRenderer content={prefix} />);
+    const replace = vi.spyOn(String.prototype, "replace");
+    let rescanned = false;
+    try {
+      view.rerender(<MarkdownRenderer content={prefix + "新内容"} />);
+      rescanned = replace.mock.contexts.some(value => String(value) === prefix + "新内容");
+    } finally {
+      replace.mockRestore();
+    }
+    expect(rescanned).toBe(false);
+    let text = prefix;
+    for (const part of ["正文\r\n\r", "\n```ts\r", "\nlet x=1;\r\n```\n\n", "[文档](https://example.org)"]) {
+      text += part;
+      view.rerender(<MarkdownRenderer content={text} />);
+      const cold = render(<MarkdownRenderer content={text} />);
+      expect(view.container.innerHTML).toBe(cold.container.innerHTML);
+      cold.unmount();
     }
   });
 

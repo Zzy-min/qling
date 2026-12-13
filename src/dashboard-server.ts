@@ -27,7 +27,7 @@ import type { WorkflowRuntime } from "./workflow-runtime.js";
 import { daemonAuthHeaders, isAllowedLoopbackOrigin } from "./daemon-security.js";
 import { formatAgUiSseFrame } from "./execution/ag-ui-protocol.js";
 import { KillSwitchController } from "./guard/kill-switch.js";
-import { resolveSandboxDriver } from "./guard/sandbox-driver.js";
+import { resolveSandboxDriverAsync } from "./guard/sandbox-driver.js";
 import { buildA2AAgentCard } from "./channels/a2a-agent-card.js";
 import { getRuntimeRootsFromEnv } from "./runtime-paths.js";
 
@@ -298,7 +298,7 @@ export class DashboardServer {
         return;
       }
       if (url.pathname === "/api/governance" && req.method === "GET") {
-        sendJson(res, 200, this.buildGovernanceSnapshot());
+        sendJson(res, 200, await this.buildGovernanceSnapshot());
         return;
       }
       if (url.pathname === "/api/governance/kill-switch" && req.method === "POST") {
@@ -317,11 +317,11 @@ export class DashboardServer {
           sendJson(res, 400, { error: "action must be 'engage' or 'reset'" });
           return;
         }
-        sendJson(res, 200, this.buildGovernanceSnapshot());
+        sendJson(res, 200, await this.buildGovernanceSnapshot());
         return;
       }
       if (url.pathname === "/api/ag-ui/stream" && req.method === "GET") {
-        this.handleAgUiStream(req, res, url.searchParams.get("once") === "1");
+        await this.handleAgUiStream(req, res, url.searchParams.get("once") === "1");
         return;
       }
       if (url.pathname === "/api/doctor" && req.method === "GET") {
@@ -370,10 +370,10 @@ export class DashboardServer {
     }
   }
 
-  private buildGovernanceSnapshot(): Record<string, unknown> {
+  private async buildGovernanceSnapshot(): Promise<Record<string, unknown>> {
     const roots = getRuntimeRootsFromEnv();
     const killSwitch = new KillSwitchController({ stateDir: roots.fileStateDir }).getState();
-    const sandbox = resolveSandboxDriver();
+    const sandbox = await resolveSandboxDriverAsync();
     const card = buildA2AAgentCard();
     return {
       killSwitch,
@@ -391,11 +391,13 @@ export class DashboardServer {
     };
   }
 
-  private handleAgUiStream(
+  private async handleAgUiStream(
     req: http.IncomingMessage,
     res: http.ServerResponse,
     once: boolean
-  ): void {
+  ): Promise<void> {
+    const governance = await this.buildGovernanceSnapshot();
+    if (res.destroyed) return;
     res.writeHead(200, {
       "Content-Type": "text/event-stream; charset=utf-8",
       "Cache-Control": "no-cache",
@@ -406,7 +408,7 @@ export class DashboardServer {
       snapshot: {
         sessionId: this.getSessionId(),
         daemonHealthy: this.daemonHealthy,
-        governance: this.buildGovernanceSnapshot(),
+        governance,
       },
       timestamp: Date.now(),
     };

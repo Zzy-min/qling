@@ -85,6 +85,16 @@ function mapEventRow(row: RawEventRow): DurableEventRecord {
 
 export class TaskJournal {
   protected readonly db: DatabaseSync;
+  private readonly statements = new Map<string, ReturnType<DatabaseSync["prepare"]>>();
+
+  private statement(sql: string) {
+    let stmt = this.statements.get(sql);
+    if (!stmt) {
+      stmt = this.db.prepare(sql);
+      this.statements.set(sql, stmt);
+    }
+    return stmt;
+  }
   private closed = false;
 
   constructor(dbPath: string) {
@@ -117,6 +127,7 @@ export class TaskJournal {
       CREATE UNIQUE INDEX IF NOT EXISTS idx_durable_events_idem
         ON durable_events(run_id, idempotency_key)
         WHERE idempotency_key IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS durable_runs_session_updated ON durable_runs(session_id, updated_at DESC);
     `);
   }
 
@@ -125,12 +136,13 @@ export class TaskJournal {
     sessionId: string,
     initialCheckpoint?: Record<string, unknown>
   ): DurableRunRecord {
-    const now = Date.now();
-    const existing = this.getRun(runId);
-    if (existing) return existing;
+    this.ensureRun(runId, sessionId, initialCheckpoint);
+    return this.getRunOrThrow(runId);
+  }
 
-    this.db
-      .prepare(
+  private ensureRun(runId: string, sessionId: string, initialCheckpoint?: Record<string, unknown>) {
+    const now = Date.now();
+    this.statement(
         `INSERT OR IGNORE INTO durable_runs (run_id, session_id, status, last_seq, checkpoint_json, created_at, updated_at)
          VALUES (?, ?, 'running', 0, ?, ?, ?)`
       )
@@ -141,7 +153,6 @@ export class TaskJournal {
         now,
         now
       );
-    return this.getRunOrThrow(runId);
   }
 
   appendEvent(runId: string, eventType: string, payload: Record<string, unknown>, options?: { idempotencyKey?: string }) {
@@ -156,22 +167,24 @@ export class TaskJournal {
     snapshot?: { value: object; expected: number }) {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      if (snapshot) this.startRun(runId, runId.split(":")[0]);
-      const run = this.getRunOrThrow(runId);
-      if (snapshot && snapshot.expected !== run.lastSeq) throw Error(`Checkpoint conflict: ${runId}`);
+      if (snapshot) this.ensureRun(runId, runId.split(":")[0]);
+      const run = this.statement("SELECT last_seq FROM durable_runs WHERE run_id = ?")
+        .get(runId) as { last_seq: number } | undefined;
+      if (!run) throw new Error(`Durable run not found: ${runId}`);
+      if (snapshot && snapshot.expected !== run.last_seq) throw Error(`Checkpoint conflict: ${runId}`);
       if (key) {
-        const row = this.db.prepare("SELECT * FROM durable_events WHERE run_id = ? AND idempotency_key = ?")
+        const row = this.statement("SELECT * FROM durable_events WHERE run_id = ? AND idempotency_key = ?")
           .get(runId, key) as RawEventRow | undefined;
         if (row) {
           this.db.exec("COMMIT");
           return { event: mapEventRow(row), deduplicated: true };
         }
       }
-      const seq = run.lastSeq + 1, createdAt = Date.now();
-      this.db.prepare(`INSERT INTO durable_events
+      const seq = run.last_seq + 1, createdAt = Date.now();
+      this.statement(`INSERT INTO durable_events
         (run_id, seq, event_type, payload_json, idempotency_key, created_at) VALUES (?, ?, ?, ?, ?, ?)`)
         .run(runId, seq, eventType, JSON.stringify(payload), key || null, createdAt);
-      this.db.prepare(`UPDATE durable_runs SET last_seq = ?, updated_at = ?,
+      this.statement(`UPDATE durable_runs SET last_seq = ?, updated_at = ?,
         checkpoint_json = COALESCE(?, checkpoint_json) WHERE run_id = ?`)
         .run(seq, createdAt, snapshot ? JSON.stringify({ version: 1, value: snapshot.value }) : null, runId);
       this.db.exec("COMMIT");
@@ -224,9 +237,12 @@ export class TaskJournal {
     return rows.map(mapRunRow);
   }
 
+  isClosed(): boolean { return this.closed; }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.statements.clear();
     this.db.close();
   }
 
@@ -240,6 +256,8 @@ export class TaskJournal {
 }
 
 interface JournalPoolEntry {
+  inUse: number;
+  retire?: boolean;
   journal: TaskJournal;
   identity: string | null;
   timer?: ReturnType<typeof setTimeout>;
@@ -292,7 +310,8 @@ export function closeJournal(file: string): void {
     entry.timer = undefined;
   }
   journalPool.delete(key);
-  entry.journal.close();
+  if (entry.inUse) entry.retire = true;
+  else entry.journal.close();
 }
 
 export function closeAllJournals(): void {
@@ -320,7 +339,7 @@ export function withJournal<T>(file: string, operation: (journal: TaskJournal) =
       entry.timer = undefined;
     }
     const currentId = fileIdentity(key);
-    if (!currentId || currentId !== entry.identity) {
+    if (entry.journal.isClosed() || !currentId || currentId !== entry.identity) {
       closeJournal(key);
       entry = undefined;
     }
@@ -329,27 +348,33 @@ export function withJournal<T>(file: string, operation: (journal: TaskJournal) =
   if (!entry) {
     const journal = new TaskJournal(key);
     journalOpenCount += 1;
-    entry = { journal, identity: fileIdentity(key) };
+    entry = { journal, identity: fileIdentity(key), inUse: 0 };
     journalPool.set(key, entry);
   }
 
+  entry.inUse++;
   try {
     return operation(entry.journal);
   } finally {
-    entry.identity = fileIdentity(key);
-    const idleMs = resolveIdlePolicy(key);
-    if (idleMs === 0) {
-      closeJournal(key);
-    } else {
-      const captured = entry;
-      captured.timer = setTimeout(() => {
-        if (journalPool.get(key) === captured) {
-          closeJournal(key);
-        }
-      }, idleMs);
-      captured.timer.unref?.();
-    }
+    if (--entry.inUse === 0) releaseJournal(key, entry);
   }
+}
+
+function releaseJournal(key: string, entry: JournalPoolEntry): void {
+  if (entry.retire) return entry.journal.close();
+  const idleMs = resolveIdlePolicy(key);
+  if (idleMs === 0 || entry.journal.isClosed()) return closeJournal(key);
+  journalPool.delete(key);
+  journalPool.set(key, entry);
+  for (const [candidate, idle] of journalPool) {
+    if (journalPool.size <= 16) break;
+    if (!idle.inUse) closeJournal(candidate);
+  }
+  if (entry.journal.isClosed()) return;
+  entry.timer = setTimeout(() => {
+    if (journalPool.get(key) === entry) closeJournal(key);
+  }, idleMs);
+  entry.timer.unref?.();
 }
 
 export function checkpoint<T>(run: DurableRunRecord): T {

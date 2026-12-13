@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, statSync, type Stats } from "node:fs";
+import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import type { TaskCompletionStatus } from "../execution/types.js";
 import type { TaskExecutionDomain, ToolProgressActionKind } from "../types.js";
@@ -227,6 +228,7 @@ export interface ClaimAuditFinding {
     | "missing_target_file_on_disk"
     | "empty_target_file_on_disk"
     | "invalid_file_format_on_disk"
+    | "file_validation_unavailable"
     | "unbacked_verification_claim"
     | "unresolved_tool_failure"
     | "unresolved_gui_action_failure";
@@ -602,12 +604,49 @@ function userExplicitlyRequiresFileMutation(prompt: string): boolean {
 /**
  * Audits model completion prose against actual tool execution evidence and workspace filesystem.
  */
-export function auditClaimsAgainstEvidence(
-  input: Pick<
-    ResultEvaluationInput,
-    "userPrompt" | "finalText" | "workspaceDir" | "toolExecutions" | "latestVerificationVerdict"
-  >
-): ClaimAuditFinding[] {
+type ClaimInput = Pick<ResultEvaluationInput,
+  "userPrompt" | "finalText" | "workspaceDir" | "toolExecutions" | "latestVerificationVerdict">;
+interface DiskTarget { file: string; claim: string; relative: string; }
+const JSON_CHECK_LIMIT = 2 * 1024 * 1024;
+
+function inspectTarget(input: ClaimInput, target: DiskTarget, info: Stats, json?: string): ClaimAuditFinding[] {
+  const { claim, relative } = target;
+  if (!info.isFile()) return [];
+  if (!info.size && !/空文件|empty\s+file/i.test(input.userPrompt)) {
+    return [{ kind: "empty_target_file_on_disk", claim, detail: `目标文件存在但内容为空 (0 bytes): ${relative}` }];
+  }
+  if (info.size && target.file.toLowerCase().endsWith(".json")) {
+    if (json === undefined) return [{ kind: "file_validation_unavailable", claim, detail: `JSON 超出 2 MiB 自动校验上限，尚未验证: ${relative}` }];
+    try { JSON.parse(json); } catch {
+      return [{ kind: "invalid_file_format_on_disk", claim, detail: `目标 JSON 文件格式非法 (${relative})。` }];
+    }
+  }
+  return [];
+}
+
+function needsJson(file: string, info: Stats) {
+  return info.isFile() && info.size > 0 && info.size <= JSON_CHECK_LIMIT && file.toLowerCase().endsWith(".json");
+}
+
+function inaccessible(target: DiskTarget, error: unknown): ClaimAuditFinding {
+  return (error as NodeJS.ErrnoException).code === "ENOENT"
+    ? { kind: "missing_target_file_on_disk", claim: target.claim, detail: `目标文件不存在于工作区磁盘: ${target.relative}` }
+    : { kind: "file_validation_unavailable", claim: target.claim, detail: `无法验证目标文件: ${target.relative}` };
+}
+
+export function auditClaimsAgainstEvidence(input: ClaimInput): ClaimAuditFinding[] {
+  const targets: DiskTarget[] = [];
+  const findings = collectClaims(input, targets);
+  for (const target of targets) {
+    try {
+      const info = statSync(target.file);
+      findings.push(...inspectTarget(input, target, info, needsJson(target.file, info) ? readFileSync(target.file, "utf8") : undefined));
+    } catch (error) { findings.push(inaccessible(target, error)); }
+  }
+  return findings;
+}
+
+function collectClaims(input: ClaimInput, targets: DiskTarget[]): ClaimAuditFinding[] {
   const findings: ClaimAuditFinding[] = [];
   const { userPrompt, finalText, workspaceDir, toolExecutions, latestVerificationVerdict } = input;
 
@@ -682,36 +721,7 @@ export function auditClaimsAgainstEvidence(
       if (relToWorkspace.startsWith("..") || path.isAbsolute(relToWorkspace)) {
         continue;
       }
-      if (!existsSync(absPath)) {
-        findings.push({
-          kind: "missing_target_file_on_disk",
-          claim: relOrAbs,
-          detail: `目标文件不存在于工作区磁盘: ${relToWorkspace}`,
-        });
-      } else {
-        try {
-          const stat = statSync(absPath);
-          if (stat.isFile() && stat.size === 0 && !/空文件|empty\s+file/i.test(userPrompt)) {
-            findings.push({
-              kind: "empty_target_file_on_disk",
-              claim: relOrAbs,
-              detail: `目标文件存在但内容为空 (0 bytes): ${relToWorkspace}`,
-            });
-          } else if (stat.isFile() && stat.size > 0 && absPath.toLowerCase().endsWith(".json")) {
-            try {
-              JSON.parse(readFileSync(absPath, "utf-8"));
-            } catch {
-              findings.push({
-                kind: "invalid_file_format_on_disk",
-                claim: relOrAbs,
-                detail: `目标 JSON 文件格式非法 (${relToWorkspace})。`,
-              });
-            }
-          }
-        } catch {
-          // ignore stat errors
-        }
-      }
+      targets.push({ file: absPath, claim: relOrAbs, relative: relToWorkspace });
     }
   }
 
@@ -789,6 +799,22 @@ export function auditClaimsAgainstEvidence(
 }
 
 export function evaluateTaskResult(input: ResultEvaluationInput): ResultEvaluationReport {
+  return evaluateAuditedResult(input, auditClaimsAgainstEvidence(input));
+}
+
+export async function evaluateTaskResultAsync(input: ResultEvaluationInput): Promise<ResultEvaluationReport> {
+  const targets: DiskTarget[] = [];
+  const findings = collectClaims(input, targets);
+  for (const target of targets) {
+    try {
+      const info = await stat(target.file);
+      findings.push(...inspectTarget(input, target, info, needsJson(target.file, info) ? await readFile(target.file, "utf8") : undefined));
+    } catch (error) { findings.push(inaccessible(target, error)); }
+  }
+  return evaluateAuditedResult(input, findings);
+}
+
+function evaluateAuditedResult(input: ResultEvaluationInput, claimAuditFindings: ClaimAuditFinding[]): ResultEvaluationReport {
   if (input.enforce === false) {
     return {
       completionStatus: "unknown",
@@ -893,7 +919,6 @@ export function evaluateTaskResult(input: ResultEvaluationInput): ResultEvaluati
   }
 
   // 6. Claim-vs-Evidence audit
-  const claimAuditFindings = auditClaimsAgainstEvidence(input);
   for (const finding of claimAuditFindings) {
     unmetCriteria.push(finding.detail);
   }
@@ -929,6 +954,7 @@ export function evaluateTaskResult(input: ResultEvaluationInput): ResultEvaluati
         f.kind === "missing_target_file_on_disk" ||
         f.kind === "empty_target_file_on_disk" ||
         f.kind === "invalid_file_format_on_disk" ||
+        f.kind === "file_validation_unavailable" ||
         f.kind === "unbacked_verification_claim"
     );
   if (honestPartial && unmetCriteria.length === 0) unmetCriteria.push("模型报告仍有未完成或阻塞步骤");
@@ -952,6 +978,7 @@ export function evaluateTaskResult(input: ResultEvaluationInput): ResultEvaluati
         f.kind === "missing_target_file_on_disk" ||
         f.kind === "empty_target_file_on_disk" ||
         f.kind === "invalid_file_format_on_disk" ||
+        f.kind === "file_validation_unavailable" ||
         f.kind === "unbacked_verification_claim"
     ) ||
     prematureStop !== null

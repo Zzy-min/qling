@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -16,6 +16,68 @@ import {
   stableStringify,
 } from "../../dist/agent/tool-orchestrator.js";
 import { ExecutionEventBus } from "../../dist/execution/event-bus.js";
+import { HookManager, ToolPipeline } from "../../dist/pipeline/hooks.js";
+import { readTool } from "../../dist/tools/manifest.js";
+
+test("a failed durable start does not launch more reads", async () => {
+  const tools = [readTool], started = [];
+  await assert.rejects(executePreparedTools({
+    tools, pipeline: new ToolPipeline(tools, new HookManager(tools)), workspaceDir: process.cwd(),
+    recordRuntimeTool: async record => {
+      started.push(record.toolCallId);
+      throw new Error("journal unavailable");
+    },
+  }, {
+    preparedCalls: ["a", "b"].map(id => ({ call: { id, name: "read", arguments: { path: id } } })),
+    runId: "read-batch", attemptId: "a", messages: [],
+  }), /journal unavailable/);
+  assert.deepEqual(started, ["a"]);
+});
+
+for (const custom of [false, true]) {
+  test("ordered local reads respect barriers and custom hooks: " + custom, async () => {
+    const tools = [readTool];
+    const hooks = new HookManager(tools);
+    if (custom) hooks.register("PostToolUse", async () => {});
+    const messages = [], starts = [], results = [], finished = [];
+    let active = 0, peak = 0;
+    let release;
+    const fourth = new Promise(resolve => { release = resolve; });
+    const names = ["read", "read", "read", "read", "read", "exclusive", "read"];
+    const ids = names.map((_, i) => String(i));
+    const result = await executePreparedTools({
+      tools, pipeline: new ToolPipeline(tools, hooks), guardConfig: { enabled: false },
+      channel: null, approvalGate: {}, workspaceDir: process.cwd(), workflowRuntime: {},
+      executionEventBus: new ExecutionEventBus(), memoryStore: { link() {} },
+      knowledgeAdapter: { onToolCall() {}, onToolResult() {} },
+      emit(event, ...args) {
+        if (event === "tool_start") starts.push(args[2]);
+        if (event === "tool_result") results.push(args[3]);
+      },
+      dispatchTool: async tc => {
+        peak = Math.max(peak, ++active);
+        if (tc.id === "3") release();
+        if (!custom && Number(tc.id) < 3) {
+          const fallback = setTimeout(release, 1500);
+          await fourth;
+          clearTimeout(fallback);
+        }
+        active--;
+        finished.push(tc.id);
+        return { tool_call_id: tc.id, output: "ok", is_error: false };
+      },
+    }, {
+      preparedCalls: names.map((name, i) => ({ call: { id: ids[i], name, arguments: { path: ids[i] + ".ts" } } })),
+      runId: "read-batch", attemptId: "a", messages,
+    });
+    assert.equal(result.turnToolFailures, 0);
+    assert.equal(peak, custom ? 1 : 4);
+    assert.deepEqual(starts, ids);
+    assert.deepEqual(results, ids);
+    assert.deepEqual(messages.map(m => m.tool_call_id), ids);
+    assert.deepEqual(finished.slice(-3), ["4", "5", "6"]);
+  });
+}
 
 test("parseToolArguments accepts object JSON and rejects arrays", () => {
   assert.deepEqual(parseToolArguments('{"path":"a.ts"}').value, { path: "a.ts" });
@@ -271,6 +333,9 @@ test("executePreparedTools does not count arbitrary-name patch updates to an unt
 });
 
 test("executePreparedTools detects workspace mutations made indirectly by bash", async () => {
+  const traceDir = mkdtempSync(path.join(os.tmpdir(), "qling-git-trace-"));
+  const trace = path.join(traceDir, "git.jsonl");
+  const oldTrace = process.env.GIT_TRACE2_EVENT;
   const workspaceDir = mkdtempSync(path.join(os.tmpdir(), "qling-bash-mutation-"));
   const previousReliability = process.env.QLING_FEATURES_RELIABILITY_V2;
   process.env.QLING_FEATURES_RELIABILITY_V2 = "true";
@@ -281,6 +346,7 @@ test("executePreparedTools detects workspace mutations made indirectly by bash",
     execFileSync("git", ["config", "user.name", "Qling Eval"], { cwd: workspaceDir });
     execFileSync("git", ["add", "source.py"], { cwd: workspaceDir });
     execFileSync("git", ["commit", "-qm", "fixture"], { cwd: workspaceDir });
+    process.env.GIT_TRACE2_EVENT = trace;
     const result = await executePreparedTools({
       pipeline: {
         execute: async () => {
@@ -308,7 +374,15 @@ test("executePreparedTools detects workspace mutations made indirectly by bash",
     assert.equal(result.observations[0].mutation, "updated");
     assert.deepEqual(result.observations[0].changedPaths, ["source.py"]);
     assert.match(result.observations[0].mutationId ?? "", /^bash:/);
+    const calls = readFileSync(trace, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    assert.equal(calls.filter(c => c.event === "cmd_name" && c.name === "status").length, 2);
+    const { resolveProjectProfileIdentity } = await import("../../dist/runtime/project-profile.js");
+    const identity = await resolveProjectProfileIdentity(workspaceDir);
+    assert.equal(result.observations[0].workspaceFingerprint, identity.revision + ":" + identity.dirtyFingerprint);
   } finally {
+    if (oldTrace === undefined) delete process.env.GIT_TRACE2_EVENT;
+    else process.env.GIT_TRACE2_EVENT = oldTrace;
+    rmSync(traceDir, { recursive: true, force: true });
     if (previousReliability === undefined) delete process.env.QLING_FEATURES_RELIABILITY_V2;
     else process.env.QLING_FEATURES_RELIABILITY_V2 = previousReliability;
     rmSync(workspaceDir, { recursive: true, force: true });

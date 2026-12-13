@@ -3,8 +3,7 @@
 // 实现标准 Channel 接口：支持 Embed 分级卡片、SSRF 校验与审批挂起恢复。
 // ============================================================
 
-import axios from "axios";
-import { assertSafeHttpUrl } from "../utils/ssrf-guard.js";
+import { WebhookBase } from "./webhook-base.js";
 import type { ApprovalRequest, ApprovalResponse, Channel } from "./types.js";
 
 export interface DiscordChannelOptions {
@@ -41,47 +40,9 @@ export function buildDiscordEmbedPayload(options: {
   };
 }
 
-export class DiscordWebhookChannel implements Channel {
+export class DiscordWebhookChannel extends WebhookBase<DiscordChannelOptions> implements Channel {
   readonly name = "discord";
-  private userMessageHandler: ((msg: string) => Promise<void>) | null = null;
-  private pendingApprovals = new Map<string, (resp: ApprovalResponse) => void>();
-  private started = false;
-
-  constructor(private readonly options: DiscordChannelOptions) {}
-
-  async start(): Promise<void> {
-    this.started = true;
-  }
-
-  async stop(): Promise<void> {
-    this.started = false;
-    for (const [requestId, resolve] of this.pendingApprovals) {
-      resolve({ requestId, decision: "deny", timestamp: Date.now() });
-    }
-    this.pendingApprovals.clear();
-  }
-
-  isStarted(): boolean {
-    return this.started;
-  }
-
-  onUserMessage(handler: (msg: string) => Promise<void>): void {
-    this.userMessageHandler = handler;
-  }
-
-  async receiveUserMessage(msg: string): Promise<void> {
-    if (this.userMessageHandler) {
-      await this.userMessageHandler(msg);
-    }
-  }
-
-  resolveApproval(requestId: string, response: ApprovalResponse): boolean {
-    const resolver = this.pendingApprovals.get(requestId);
-    if (!resolver) return false;
-    this.pendingApprovals.delete(requestId);
-    resolver(response);
-    return true;
-  }
+  protected readonly provider = "Discord";
 
   async sendText(text: string): Promise<void> {
     await this.postPayload(
@@ -128,7 +89,7 @@ export class DiscordWebhookChannel implements Channel {
   }
 
   async requestApproval(request: ApprovalRequest): Promise<ApprovalResponse> {
-    await this.postPayload(
+    return this.ask(request.id,
       buildDiscordEmbedPayload({
         title: `⚠️ Approval Required: ${request.toolName}`,
         description: `**Reason**: ${request.reason}\n**Request ID**: \`${request.id}\``,
@@ -136,33 +97,5 @@ export class DiscordWebhookChannel implements Channel {
         username: this.options.username,
       })
     );
-
-    const timeoutMs = this.options.approvalTimeoutMs ?? 60_000;
-    return new Promise<ApprovalResponse>((resolve) => {
-      const timer = setTimeout(() => {
-        if (this.pendingApprovals.delete(request.id)) {
-          resolve({ requestId: request.id, decision: "deny", timestamp: Date.now() });
-        }
-      }, timeoutMs);
-      timer.unref();
-      this.pendingApprovals.set(request.id, (resp) => {
-        clearTimeout(timer);
-        resolve(resp);
-      });
-    });
-  }
-
-  private async postPayload(payload: Record<string, unknown>): Promise<void> {
-    const safeUrl = await assertSafeHttpUrl(this.options.webhookUrl, {
-      allowLoopback: this.options.allowLoopback === true,
-    });
-    const resp = await axios.post(safeUrl.toString(), payload, {
-      timeout: this.options.timeoutMs ?? 10_000,
-      maxRedirects: 0,
-      validateStatus: () => true,
-    });
-    if (resp.status < 200 || resp.status >= 300) {
-      throw new Error(`Discord webhook HTTP ${resp.status}`);
-    }
   }
 }

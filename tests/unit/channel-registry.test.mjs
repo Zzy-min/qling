@@ -6,6 +6,29 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { ChannelRegistry } from "../../dist/channels/registry.js";
 
+for (const provider of ["feishu", "discord", "dingtalk", "wecom"]) {
+  it(provider + " registers approval before delivery and denies outstanding requests on stop", async () => {
+    const mod = await import("../../dist/channels/" + provider + "-channel.js");
+    const Webhook = Object.values(mod).find(value => value.name?.endsWith("WebhookChannel"));
+    const channel = new Webhook({ webhookUrl: "https://example.invalid" });
+    await channel.start();
+    channel.postPayload = async () => {};
+    const request = { id: "req", reason: "test", toolName: "read" };
+    const pending = channel.requestApproval(request);
+    const allow = { requestId: "req", decision: "allow", timestamp: Date.now() };
+    assert.equal(channel.resolveApproval("req", { ...allow, requestId: "other" }), false);
+    assert.equal(channel.resolveApproval("req", allow), true);
+    assert.deepEqual(await pending, allow);
+    const next = channel.requestApproval({ ...request, id: "second" });
+    await channel.stop();
+    assert.equal((await next).decision, "deny");
+    channel.postPayload = async () => { throw new Error("offline"); };
+    await channel.start();
+    await assert.rejects(channel.requestApproval(request), /offline/);
+    assert.equal(channel.resolveApproval("req", allow), false);
+  });
+}
+
 class MockChannel {
   name;
   started = false;

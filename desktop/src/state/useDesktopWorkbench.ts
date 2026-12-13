@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { readStored, writeStored } from "./stored-preferences";
 import type {
   DesktopBrowserCommandAction,
   DesktopAgentMode,
@@ -57,23 +58,6 @@ function inspectorSize(width: number) {
   return Number.isFinite(width) ? Math.max(300, Math.min(Math.max(360, viewport - 300), Math.round(width))) : 348;
 }
 
-function readStored<T>(key: string, fallback: T): T {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? (JSON.parse(raw) as T) : fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-function writeStored(key: string, value: unknown): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // ignore storage quota errors
-  }
-}
-
 function appendOrUpdateTimeline(list: DesktopTimelineNode[], node: DesktopTimelineNode): DesktopTimelineNode[] {
   const idx = list.findIndex((item) => item.id === node.id);
   if (idx >= 0) {
@@ -112,6 +96,9 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
   const [sessions, setSessions] = useState<DesktopSessionListItem[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>("");
   const [sessionCache, setSessionCache] = useState<Record<string, DesktopSessionDetail>>({});
+  const cacheRef = useRef(sessionCache);
+  useEffect(() => { cacheRef.current = sessionCache; }, [sessionCache]);
+  const flushPending = useRef<() => void>(() => {});
   const [pendingApprovals, setPendingApprovals] = useState<DesktopApprovalItem[]>([]);
   const [settings, setSettings] = useState<DesktopSettingsSnapshot | null>(null);
   const [gitDiff, setGitDiff] = useState<DesktopGitDiffPayload | null>(null);
@@ -807,17 +794,21 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
   }, [openDocumentInSidebar, pushToast, refreshGitDiff]);
 
   const bootstrap = useCallback(() => {
+    flushPending.current();
     if (snapshotRequest.current) return snapshotRequest.current;
     ++sessionSelection.current;
     setLoading(true);
     setBootError(null);
     const sync = eventSync.current;
+    let request: Promise<void>;
     const work = (async () => {
       // The host can restart while the very first snapshot is in flight; two attempts ran out and left
       // the window on a stale view (I-SYNC). Retry with bounded backoff, then fail loudly.
       for (let attempt = 0; attempt < BOOTSTRAP_ATTEMPTS; attempt++) {
         if (attempt > 0) {
           await new Promise((resolve) => setTimeout(resolve, Math.min(1000, 60 * 2 ** (attempt - 1))));
+          // A disconnect, unmount or newer bootstrap retired this retry.
+          if (snapshotRequest.current !== request!) return;
         }
         const token = sync.beginSnapshot();
         const boot = await client.rpc<DesktopBootstrapPayload>("app.bootstrap", {
@@ -850,7 +841,7 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
         `本地事件在 ${BOOTSTRAP_ATTEMPTS} 次重连后仍未同步，请手动重新连接以更新会话状态。`
       );
     })();
-    const request = work.then(
+    request = work.then(
       () => {
         if (snapshotRequest.current !== request) return;
         snapshotRequest.current = null;
@@ -869,8 +860,19 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
 
   useEffect(() => {
     const sync = eventSync.current;
+    let pending: Extract<DesktopPushEvent, { type: "chat.delta" }> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const flush = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      const batch = pending;
+      pending = undefined;
+      if (batch) applyEvent(batch);
+    };
+    flushPending.current = flush;
     const unsub = client.onEvent((frame: DesktopEventFrame) => {
       if (frame.type === "host.disconnected") {
+        flush();
         sync.disconnect();
         snapshotRequest.current = null;
         setLoading(false);
@@ -878,6 +880,15 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
         return;
       }
       const decision = sync.receive(frame);
+      // Validate each cursor first. Never coalesce across a run or snapshot boundary.
+      if (decision === "apply" && frame.type === "chat.delta") {
+        if (pending && (pending.runId !== frame.runId || pending.sessionId !== frame.sessionId ||
+          pending.assistantMessageId !== frame.assistantMessageId)) flush();
+        pending = { ...frame, delta: (pending?.delta ?? "") + frame.delta };
+        timer ??= setTimeout(flush, 16);
+        return;
+      }
+      if (decision !== "drop") flush();
       if (frame.type === "browser.command" && decision !== "drop") {
         // Agent 驱动侧边栏网页：切到「网页」Tab 并交给 BrowserPane 执行
         setInspectorOpen(true);
@@ -917,6 +928,8 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
     });
 
     return () => {
+      clearTimeout(timer);
+      flushPending.current = () => {};
       sync.disconnect();
       snapshotRequest.current = null;
       unsub();
@@ -951,7 +964,7 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
     async (sessionId: string) => {
       const selection = ++sessionSelection.current;
       setActiveView("chat");
-      if (sessionCache[sessionId]) {
+      if (cacheRef.current[sessionId]) {
         setActiveSessionId(sessionId);
         void refreshGitDiff(sessionId);
         return;
@@ -968,7 +981,7 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
         }
       }
     },
-    [client, pushToast, sessionCache]
+    [client, pushToast]
   );
 
   const deleteSession = useCallback(

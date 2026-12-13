@@ -23,6 +23,54 @@ async function withTempDir(fn) {
   }
 }
 
+test("workflow restart cannot replay settled calls or accept a different run identity", async () => {
+  await withTempDir(async dir => {
+    const runtime = new WorkflowRuntime(dir);
+    const wf = { id: "wf", initialState: "work", states: { work: { type: "task" } } };
+    const { runId } = await runtime.start(wf, "session", []);
+    const calls = ["one", "two", "three"].map(id => ({ id, name: "read", arguments: {} }));
+    await runtime.setPendingTools(calls);
+    await Promise.all(calls.slice(0, 2).map(call => runtime.addToolResult({ tool_call_id: call.id, output: "ok" })));
+    const restored = await new WorkflowRuntime(dir).resume(runId);
+    assert.deepEqual(restored.pendingToolCalls.map(c => c.id), ["three"]);
+    assert.deepEqual(restored.completedToolResults.map(c => c.tool_call_id), ["one", "two"]);
+    await writeFile(join(dir, "other.checkpoint.json"), JSON.stringify(restored));
+    await assert.rejects(new WorkflowRuntime(dir).resume("other"), /runId/i);
+  });
+});
+
+test("workflow callers cannot mutate committed context through request or response references", async () => {
+  await withTempDir(async dir => {
+    const runtime = new WorkflowRuntime(dir);
+    const wf = { id: "wf", initialState: "work", states: { work: { type: "task" } } };
+    const messages = [{ role: "user", content: "original" }];
+    const cp = await runtime.start(wf, "session", messages);
+    messages[0].content = "changed";
+    cp.contextSnapshot.push({ role: "user", content: "extra" });
+    runtime.getCheckpoint().history.push({});
+    assert.deepEqual(runtime.getCheckpoint().contextSnapshot, [{ role: "user", content: "original" }]);
+    assert.equal(runtime.getCheckpoint().history.length, 0);
+    const save = runtime.updateContext(messages);
+    messages[0].content = "too late";
+    await save;
+    assert.equal(runtime.getCheckpoint().contextSnapshot[0].content, "changed");
+  });
+});
+
+test("workflow failed checkpoint publication does not advance memory", async () => {
+  await withTempDir(async dir => {
+    const runtime = new WorkflowRuntime(dir);
+    const wf = { id: "wf", initialState: "work", states: { work: { type: "task" } } };
+    await runtime.start(wf, "session", []);
+    const circular = {};
+    circular.self = circular;
+    await assert.rejects(runtime.updateContext([circular]), /circular/i);
+    assert.deepEqual(runtime.getCheckpoint().contextSnapshot, []);
+    await runtime.updateContext([{ role: "user", content: "ok" }]);
+    assert.equal(runtime.getCheckpoint().contextSnapshot.length, 1);
+  });
+});
+
 test("Qling v0.3 - Workflow & Checkpoints", async () => {
   await withTempDir(async (dir) => {
     const builder = new WorkflowBuilder("test-wf", "Test Workflow");

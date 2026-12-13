@@ -3,6 +3,8 @@
 // 保持工具 Schema 冻结以保护 Prompt Cache 前缀，在执行前强拦截变更操作。
 // ============================================================
 
+import { isPlanObservation } from "../guard/plan-tools.js";
+
 const SHELL_METACHAR_RE = /[;&|`<>()\r\n\0]|\$\(|\$\{/;
 
 const READONLY_HEAD_COMMANDS = new Set([
@@ -47,25 +49,6 @@ const READONLY_GIT_SUBCOMMANDS = new Set([
   "shortlog",
 ]);
 
-const PLAN_MUTATING_TOOLS = new Set([
-  "write",
-  "edit",
-  "patch",
-  "patch_anchored",
-  "multiedit",
-  "apply_patch",
-  "delete",
-  "rm",
-  "move",
-  "rename",
-  "mkdir",
-  "browser_act",
-  "bg_kill",
-  "bg_reconcile",
-  "subtask",
-  "use_tool",
-]);
-
 const READONLY_GIT_BRANCH_FLAGS = new Set([
   "-a",
   "--all",
@@ -105,13 +88,17 @@ export function isBashCommandReadOnly(cmd: string): boolean {
   const head = (tokens[0] ?? "").toLowerCase();
   if (!READONLY_HEAD_COMMANDS.has(head)) return false;
 
-  if (head === "find" && /\s-(delete|exec|execdir|ok|okdir|fprint|fprintf|fls)\b/i.test(trimmed)) {
-    return false;
-  }
+  if (tokens.some(t => /[\\$^%]/.test(t) || (/['"]/.test(t) && !/^'[^'"]+'$/.test(t)))) return false;
+  const args = tokens.slice(1).map(t => t.replace(/^'|'$/g, ""));
+  if (head === "date") return args.length === 0;
+  if (head === "find") return args.every(t => !t.startsWith("-") ||
+    /^-(?:name|iname|path|ipath|type|maxdepth|mindepth|print0?|size|mtime|empty)$/.test(t));
+  if (head === "rg") return args.every(t => !t.startsWith("-") ||
+    /^(?:-[niwslFHhvgm]+|--(?:files|hidden|line-number|ignore-case|fixed-strings|glob|type))$/.test(t));
   if (head === "git") {
     const sub = (tokens[1] ?? "").toLowerCase();
     if (!READONLY_GIT_SUBCOMMANDS.has(sub)) return false;
-    const rest = tokens.slice(2);
+    const rest = args.slice(1);
     if (rest.some((tok) => tok === "--output" || tok.startsWith("--output=") || tok === "-o" || tok.startsWith("-o="))) {
       return false;
     }
@@ -156,10 +143,11 @@ export function checkPlanModeToolGate(
   toolName: string,
   args: Record<string, unknown>,
   sessionMode: "agent" | "plan" = "agent",
+  declaredReadOnly = false,
 ): { allowed: boolean; reason?: string } {
   if (sessionMode !== "plan") return { allowed: true };
 
-  if (PLAN_MUTATING_TOOLS.has(toolName)) {
+  if (toolName !== "bash" && !isPlanObservation(toolName, declaredReadOnly)) {
     return {
       allowed: false,
       reason: `PLAN_MODE_READONLY_BLOCKED: tool '${toolName}' is blocked in plan mode`,

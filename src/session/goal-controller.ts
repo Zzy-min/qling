@@ -287,6 +287,7 @@ export class SessionGoalController extends EventEmitter {
                 f.kind === "missing_target_file_on_disk" ||
                 f.kind === "empty_target_file_on_disk" ||
                 f.kind === "invalid_file_format_on_disk" ||
+                f.kind === "file_validation_unavailable" ||
                 f.kind === "unbacked_verification_claim" ||
                 f.kind === "unresolved_gui_action_failure"
             ))

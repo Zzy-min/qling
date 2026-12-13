@@ -1,6 +1,7 @@
 import * as fs from "fs/promises";
+import { watch, type FSWatcher } from "node:fs";
 import { existsSync, mkdirSync, readFileSync, openSync, writeFileSync, fsyncSync, closeSync, rmSync } from "fs";
-import { atomicWriteTextSync } from "../persistence/atomic-json.js";
+import { atomicWriteTextSync, stateFileStamp } from "../persistence/atomic-json.js";
 import Database from "better-sqlite3";
 import * as path from "path";
 import { randomUUID } from "node:crypto";
@@ -71,7 +72,13 @@ export class SessionScheduler {
   private readonly tasks = new Map<string, SessionTask>();
   private readonly inFlight = new Set<string>();
   private busy = false;
-  private timer: ReturnType<typeof setInterval> | null = null;
+  private timer?: NodeJS.Timeout;
+  private watcher?: FSWatcher;
+  private started = false;
+  private ticking = false;
+  private wakeRequested = false;
+  private idleUntil = -Infinity;
+  private idleStamp?: string;
 
   constructor(options: SessionSchedulerOptions) {
     this.tasksDir = path.join(options.stateDir, "session-tasks");
@@ -79,7 +86,7 @@ export class SessionScheduler {
     this.claimDir = path.join(this.tasksDir, "claims");
     this.onDue = options.onDue ?? (async () => {});
     this.clock = options.clock ?? (() => Date.now());
-    this.pollIntervalMs = options.pollIntervalMs ?? 1000;
+    this.pollIntervalMs = options.pollIntervalMs ?? 30_000;
     this.runner = options.runner ?? "session";
     this.ownerId = options.instanceId ?? `${process.pid}:${randomUUID()}`;
     this.claimLeaseMs = options.claimLeaseMs;
@@ -91,22 +98,63 @@ export class SessionScheduler {
   }
 
   start(): void {
-    if (this.timer) return;
-    this.timer = setInterval(() => {
-      void this.runDueTasksOnce();
-    }, this.pollIntervalMs);
-    this.timer.unref?.();
+    if (this.started) return;
+    this.started = true;
+    // Atomic writes replace the inode. Watch the directory, not the old file.
+    try {
+      const file = path.basename(this.stateFile);
+      const watcher = watch(this.tasksDir, { persistent: false }, (_, name) => {
+        if (this.watcher === watcher && (!name || name === file)) this.arm(0);
+      });
+      this.watcher = watcher;
+      watcher.on("error", () => {
+        watcher.close();
+        if (this.watcher !== watcher) return;
+        this.watcher = undefined;
+        this.arm(0);
+      });
+    } catch { /* Filesystems without watch support retain the short poll. */ }
+    this.arm(0);
   }
 
-  async stop(): Promise<void> {
-    if (this.timer) {
-      clearInterval(this.timer);
-      this.timer = null;
+  private arm(delay: number): void {
+    if (!this.started) return;
+    if (this.ticking) { this.wakeRequested = true; return; }
+    clearTimeout(this.timer);
+    const fallback = this.watcher ? this.pollIntervalMs : Math.min(1000, this.pollIntervalMs);
+    this.timer = setTimeout(() => void this.tick(), Math.max(1, Math.min(delay, fallback, 2_147_483_647)));
+    this.timer.unref();
+  }
+
+  private async tick(): Promise<void> {
+    this.ticking = true;
+    this.wakeRequested = false;
+    let delay = 1000;
+    try {
+      await this.runDueTasksOnce();
+      if (this.idleUntil > this.clock()) delay = this.idleUntil - this.clock();
+    } catch {
+      process.emitWarning("Session scheduler could not check task state; retrying.");
+    } finally {
+      this.ticking = false;
+      this.arm(this.wakeRequested ? 0 : delay);
     }
   }
 
+  async stop(): Promise<void> {
+    this.started = false;
+    clearTimeout(this.timer);
+    this.watcher?.close();
+    this.watcher = undefined;
+  }
+
   setBusy(value: boolean): void {
+    if (value === this.busy) return;
     this.busy = value;
+    if (!value) {
+      this.idleUntil = -Infinity;
+      this.arm(0);
+    }
   }
 
   async createLoopTask(options: {
@@ -178,10 +226,23 @@ export class SessionScheduler {
   }
 
   async runDueTasksOnce(): Promise<DueRunResult> {
+    if (this.clock() < this.idleUntil && this.idleStamp === stateFileStamp(this.stateFile)) {
+      return { triggered: 0 };
+    }
     const ids = this.withTaskState(() => {
       const now = this.clock();
-      return Array.from(this.tasks.values()).filter(task => this.needsAttempt(task, now))
+      const due = Array.from(this.tasks.values()).filter(task => this.needsAttempt(task, now))
         .sort((a, b) => a.nextRunAt - b.nextRunAt).map(task => task.id);
+      if (!due.length) {
+        this.idleStamp = stateFileStamp(this.stateFile);
+        this.idleUntil = Infinity;
+        for (const task of this.tasks.values()) {
+          if (task.runner !== this.runner) continue;
+          if (task.status === "active" && !task.pending) this.idleUntil = Math.min(this.idleUntil, Math.max(task.nextRunAt, task.backoffUntil ?? 0));
+          if (task.status === "running") this.idleUntil = Math.min(this.idleUntil, (task.attempt?.claimedAt ?? task.updatedAt) + this.leaseFor(task));
+        }
+      }
+      return due;
     });
     let triggered = 0;
     for (const id of ids) {
@@ -239,7 +300,7 @@ export class SessionScheduler {
     if (task.status === "running") {
       return !this.inFlight.has(task.id) && now - (task.attempt?.claimedAt ?? task.updatedAt) >= this.leaseFor(task);
     }
-    return task.status === "active" && (task.pending || (task.nextRunAt <= now && (task.backoffUntil ?? 0) <= now));
+    return task.status === "active" && (task.pending ? !this.busy : task.nextRunAt <= now && (task.backoffUntil ?? 0) <= now);
   }
 
   /** Recheck after locking: another instance may have claimed or canceled the candidate. */
@@ -371,6 +432,7 @@ export class SessionScheduler {
    * blocking a lock holder paused at an await. JSON remains the task format.
    */
   private withTaskState<T>(action: () => T): T {
+    this.idleUntil = -Infinity;
     mkdirSync(this.tasksDir, { recursive: true });
     const db = new Database(`${this.stateFile}.coord.sqlite`, { timeout: 5_000 });
     try {
@@ -401,6 +463,7 @@ export class SessionScheduler {
   private saveTasks(): void {
     const payload = Array.from(this.tasks.values()).sort((a, b) => a.createdAt - b.createdAt).map(cloneTask);
     atomicWriteTextSync(this.stateFile, JSON.stringify(payload, null, 2));
+    this.arm(0);
   }
 
 }

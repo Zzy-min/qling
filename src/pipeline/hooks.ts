@@ -22,7 +22,8 @@ import {
   type PermissionResult,
 } from "../guard/permissions.js";
 import { RateLimiter, type RateLimitResult } from "../guard/rate-limit.js";
-import { evaluateGovernanceGate } from "../guard/kill-switch.js";
+import { evaluateGovernanceGate, type KillSwitchController } from "../guard/kill-switch.js";
+import { isPlanObservation } from "../guard/plan-tools.js";
 import { appendGuardAudit } from "../guard.js";
 import type { GuardConfig } from "../config.js";
 import {
@@ -253,6 +254,10 @@ export class HookManager {
     return this.workspaceDir;
   }
 
+  hasToolHooks(): boolean {
+    return !!(this.preHooks.length || this.postHooks.length || this.failureHooks.length);
+  }
+
   /**
    * Plan Mode 硬拒绝规则（不含 write/patch：二者仅允许计划目录产物）。
    */
@@ -356,7 +361,8 @@ export class HookManager {
     if (this.planMode) {
       // 未声明 readOnlyHint 的 MCP 工具（ctx.isReadOnly=false）在 Plan Mode 下一律拒绝。
       const isUnmarkedMcpTool = ctx.toolName.startsWith("mcp__") && !ctx.isReadOnly;
-      if ((PLAN_MODE_HARD_DENY_TOOLS as readonly string[]).includes(ctx.toolName) || isUnmarkedMcpTool) {
+      const artifactTool = ctx.toolName === "write" || ctx.toolName === "patch";
+      if (!artifactTool && !isPlanObservation(ctx.toolName, ctx.isReadOnly)) {
         const reason = isUnmarkedMcpTool
           ? `Plan Mode: MCP 工具 ${ctx.toolName} 未声明只读（annotations.readOnlyHint），已禁用（只读规划）。使用 /plan off 或 /plan approve 退出。`
           : `Plan Mode: 工具 ${ctx.toolName} 已禁用（只读规划）。使用 /plan off 或 /plan approve 退出。`;
@@ -536,11 +542,16 @@ export class HookManager {
 // --- 4. Tool Pipeline Orchestrator（3.3 节）---
 
 export class ToolPipeline {
+  canOverlapReads(): boolean {
+    return !this.hookManager.hasToolHooks();
+  }
+
   private sessionId: string | null = null;
 
   constructor(
     private toolDefs: ToolDefinition[],
-    private hookManager: HookManager
+    private hookManager: HookManager,
+    private readonly killSwitch?: KillSwitchController
   ) {}
 
   setSessionId(id: string): void {
@@ -562,7 +573,8 @@ export class ToolPipeline {
   ): Promise<ToolResult> {
     assertActive(undefined, options.signal);
     const def = this.toolDefs.find((t) => t.name === toolCall.name);
-    const governance = evaluateGovernanceGate(toolCall.name, toolCall.arguments);
+    const governance = evaluateGovernanceGate(toolCall.name, toolCall.arguments,
+      this.killSwitch ? { killSwitch: this.killSwitch } : {});
     if (!governance.allowed) {
       return {
         tool_call_id: toolCall.id,

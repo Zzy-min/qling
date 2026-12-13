@@ -3,6 +3,8 @@
 // 对照 Grok tool_calls.rs：资源冲突先声明，再决定并发
 // ============================================================
 
+import { TaskRunner } from "../utils/task-graph.js";
+
 export interface SchedulableTool<T> {
   value: T;
   readOnly: boolean;
@@ -13,6 +15,7 @@ export interface SchedulableTool<T> {
 export interface ToolScheduleOptions {
   /** 只读并发上限，默认 4。 */
   limit?: number;
+  orderedDispatch?: boolean;
 }
 
 /**
@@ -21,37 +24,23 @@ export interface ToolScheduleOptions {
  */
 export async function runBoundedToolBatch<T, R>(
   items: SchedulableTool<T>[],
-  run: (item: T, index: number) => Promise<R>,
+  run: (item: T, index: number, dispatched?: () => void, previous?: Promise<void>) => Promise<R>,
   options: ToolScheduleOptions = {}
 ): Promise<R[]> {
-  const limit = Math.max(1, Math.floor(options.limit ?? 4));
   const results = new Array<R>(items.length);
-  let group: number[] = [];
-
-  const flush = async (): Promise<void> => {
-    if (group.length === 0) return;
-    const batch = group;
-    group = [];
-    for (let offset = 0; offset < batch.length; offset += limit) {
-      const slice = batch.slice(offset, offset + limit);
-      await Promise.all(
-        slice.map(async (index) => {
-          results[index] = await run(items[index]!.value, index);
-        })
-      );
-    }
-  };
-
-  for (let index = 0; index < items.length; index++) {
-    const item = items[index]!;
-    if (item.readOnly && item.concurrencySafe && item.sideEffect === "none") {
-      group.push(index);
-      if (group.length >= limit) await flush();
-      continue;
-    }
-    await flush();
-    results[index] = await run(item.value, index);
-  }
-  await flush();
+  await TaskRunner.bounded(items.map((_, i) => i), {
+    limit: options.limit ?? 4,
+    orderedDispatch: options.orderedDispatch,
+    stop: () => false,
+    reserve: () => true,
+    unavailable: () => {},
+    exclusive: index => {
+      const item = items[index];
+      return !item.readOnly || !item.concurrencySafe || item.sideEffect !== "none";
+    },
+    execute: async (index, _, dispatched, previous) => {
+      results[index] = await run(items[index].value, index, dispatched, previous);
+    },
+  });
   return results;
 }

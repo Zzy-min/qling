@@ -99,20 +99,34 @@ export class TaskRunner {
     stop: () => boolean;
     reserve: (node: N) => R | null;
     unavailable: (node: N) => void;
-    execute: (node: N, reservation: R) => Promise<void>;
+    exclusive?: (node: N) => boolean;
+    orderedDispatch?: boolean;
+    execute: (node: N, reservation: R, dispatched?: () => void, previous?: Promise<void>) => Promise<void>;
   }): Promise<void> {
     const limit = Number.isFinite(options.limit) ? Math.max(1, Math.floor(options.limit)) : 1;
     let cursor = 0;
     while (cursor < jobs.length && !options.stop()) {
       const batch: Promise<void>[] = [];
+      let halted = false;
       try {
-        while (cursor < jobs.length && batch.length < limit && !options.stop()) {
+        while (!halted && cursor < jobs.length && batch.length < limit && !options.stop()) {
           const node = jobs[cursor];
+          const exclusive = options.exclusive?.(node);
+          if (exclusive && batch.length) break;
           const reservation = options.reserve(node);
           if (reservation === null && batch.length) break;
           cursor++;
           if (reservation === null) options.unavailable(node);
-          else batch.push(options.execute(node, reservation));
+          else if (options.orderedDispatch && !exclusive) {
+            // Only release the next preflight after dispatch. Denials may settle without dispatch.
+            let release!: () => void;
+            const started = new Promise<void>(resolve => { release = resolve; });
+            const work = options.execute(node, reservation, release, batch.at(-1));
+            batch.push(work);
+            work.then(release, () => { halted = true; release(); });
+            await started;
+          } else batch.push(options.execute(node, reservation));
+          if (exclusive) break;
         }
       } catch (error) {
         await Promise.allSettled(batch);

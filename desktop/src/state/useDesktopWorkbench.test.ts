@@ -154,6 +154,37 @@ it("keeps the current run active when stale or duplicate events arrive", async (
   expect(result.current.activeSession?.runStatus).toBe("succeeded");
 });
 
+it.each([0, 1, 2, 3, 4])("bounds snapshot retries and stops on disconnect at backoff %i", async stop => {
+  vi.useFakeTimers();
+  let publish!: (event: DesktopEventFrame) => void;
+  const cursor = (sequence: number) => ({ schemaVersion: 1 as const, hostId: "test", sequence });
+  const calls: number[] = [];
+  const client = {
+    onEvent(listener: typeof publish) { publish = listener; return () => {}; },
+    onComposeText: () => () => {},
+    setThemeOverlay: async () => {},
+    rpc: async (method: string) => {
+      if (method !== "app.bootstrap") return {};
+      calls.push(Date.now());
+      publish({ type: "chat.delta", sessionId: "s", runId: "r", assistantMessageId: "a",
+        delta: "gap", timestamp: 1, cursor: cursor(5) });
+      return { cursor: cursor(1) };
+    },
+  } as unknown as DesktopBridgeClient;
+  const { result, unmount } = renderHook(() => useDesktopWorkbench(client));
+  try {
+    const offsets = [0, 60, 180, 420, 900];
+    await act(() => vi.advanceTimersByTimeAsync(offsets[stop]));
+    if (stop < 4) act(() => publish({ type: "host.disconnected" }));
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(calls.map(t => t - calls[0])).toEqual(offsets.slice(0, stop + 1));
+    expect(result.current.bootError).toContain(stop < 4 ? "已断开" : "5 次");
+  } finally {
+    unmount();
+    vi.useRealTimers();
+  }
+});
+
 it("reconnects with a fresh host snapshot and keeps the unsent draft", async () => {
   let publish!: (event: DesktopPushEvent) => void;
   let bootCount = 0;
@@ -226,6 +257,11 @@ it("repairs a missed delta from a Host snapshot and replays later deltas exactly
   expect(rpc).toHaveBeenCalledWith("app.bootstrap", { sessionId: "s" });
   await act(async () => { resolveSnapshot(snapshot(5, "ABCD")); });
   expect(result.current.activeSession?.messages[0].content).toBe("ABCDE");
+  const select = result.current.selectSession;
+  for (let i = 7; i <= 30; i++) act(() => publish(delta(i, "字")));
+  expect(result.current.activeSession?.messages[0].content).toBe("ABCDE");
+  await waitFor(() => expect(result.current.activeSession?.messages[0].content).toBe("ABCDE" + "字".repeat(24)));
+  expect(result.current.selectSession).toBe(select);
   expect(result.current.loading).toBe(false);
   expect(count).toBe(2);
   expect(rpc.mock.calls.some(([method]) => method === "chat.send")).toBe(false);

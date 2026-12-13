@@ -610,6 +610,17 @@ test("efficiency guard caps total failures and automatic compactions", () => {
   assert.equal(guard.canCompact(20), false);
 });
 
+test("continuous progress history bounds observational keys without losing pending effects", () => {
+  const guard = new RunEfficiencyGuard();
+  guard.recordTools([{ tool: "bash", failed: false, backgroundTaskStarted: "pending" }]);
+  for (let i = 0; i < 2010; i++) {
+    guard.recordProgress({ phase: "explore", kind: "state_delta", fingerprint: "read:" + i, value: 1 });
+  }
+  assert.ok(guard.evidenceFingerprints.size <= 2000);
+  assert.ok(guard.evidenceFingerprints.has("read:2009"));
+  assert.ok(guard.pendingSideEffectIds.has("pending"));
+});
+
 test("efficiency guard deduplicates side effects and exposes created versus updated", () => {
   const guard = new RunEfficiencyGuard();
   guard.recordTools([

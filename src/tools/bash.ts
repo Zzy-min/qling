@@ -11,7 +11,7 @@ import { ToolResult } from "../types.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 import { getRuntimeExecutionIdentity, getRuntimeRootsFromEnv, resolveToolPath } from "../runtime-paths.js";
 import { KillSwitchController } from "../guard/kill-switch.js";
-import { resolveSandboxDriver } from "../guard/sandbox-driver.js";
+import { resolveSandboxDriverAsync } from "../guard/sandbox-driver.js";
 import { IsolatedSandboxRuntime, type PreparedSandboxLaunch } from "../guard/sandbox-runtime.js";
 
 const MAX_COMMAND_LENGTH = 5000;
@@ -206,7 +206,7 @@ export async function runBash(
   }
 
   const timeoutSec = Math.max(1, Math.min(300, args.timeout ?? 60));
-  const sandboxResolution = resolveSandboxDriver();
+  const sandboxResolution = await resolveSandboxDriverAsync();
   let preparedIsolation: PreparedSandboxLaunch | null = null;
   if (!sandboxResolution.fallbackApplied && sandboxResolution.driver.kind !== "soft-path") {
     const allowedHosts = String(process.env.QLING_EGRESS_ALLOWLIST ?? "")

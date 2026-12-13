@@ -154,12 +154,14 @@ interface MarkdownPrefix extends MarkdownRendererProps {
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
   ({ content, onOpenExternal, onOpenFile }) => {
     const cache = React.useRef<MarkdownPrefix | null>(null);
-    const normalized = content.replace(/\r\n?/g, "\n");
     const prior = cache.current;
     const prefix = prior && prior.onOpenFile === onOpenFile && prior.onOpenExternal === onOpenExternal
-      && normalized.startsWith(prior.content) ? prior : null;
+      && content.startsWith(prior.content) ? prior : null;
     const offset = prefix?.line ?? 0;
-    const lines = normalized.slice(prefix?.content.length ?? 0).split("\n");
+    let tail = prefix?.content.length ?? 0;
+    // A CR already counted as a newline may gain its LF in the next chunk.
+    if (prefix?.content.endsWith("\r") && content[tail] === "\n") tail++;
+    const lines = content.slice(tail).split(/\r\n?|\n/);
     const blocks = prefix?.blocks.slice() ?? [];
     let boundary = 0;
     let stableCount = blocks.length;
@@ -354,11 +356,16 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
     }
 
     React.useLayoutEffect(() => {
+      let end = tail;
+      for (let line = 0; line < boundary; line++) {
+        end += lines[line].length;
+        end += content.startsWith("\r\n", end) ? 2 : 1;
+      }
       cache.current = boundary ? {
-        content: (prefix?.content ?? "") + lines.slice(0, boundary).join("\n") + "\n",
+        content: content.slice(0, end),
         blocks: blocks.slice(0, stableCount), line: offset + boundary, onOpenExternal, onOpenFile,
       } : prefix;
-    });
+    }, [content, onOpenExternal, onOpenFile]);
     return content ? <div className="md-content">{blocks}</div> : null;
   }
 );

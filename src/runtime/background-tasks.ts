@@ -7,7 +7,7 @@ import { spawn, type ChildProcess } from "child_process";
 import { EventEmitter } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
-import { atomicWriteTextSync } from "../persistence/atomic-json.js";
+import { atomicWriteTextSync, stateFileStamp } from "../persistence/atomic-json.js";
 import os from "node:os";
 import path from "node:path";
 import { terminateManagedProcessTree } from "../execution/managed-command.js";
@@ -233,6 +233,7 @@ export class BackgroundTaskRegistry extends EventEmitter {
   /** One atomic record per task prevents different Qling processes losing each other's updates. */
   private readonly recordsDir: string | null;
   private recordReadErrors: string[] = [];
+  private validatedRecords = new Map<string, { stamp: string; task: BackgroundTask }>();
   private legacyManifestReadError = false;
   private readonly requireSessionLease: boolean;
 
@@ -832,12 +833,17 @@ export class BackgroundTaskRegistry extends EventEmitter {
   private refreshTaskRecords(records?: Map<string, BackgroundTask>): void {
     if (!this.recordsDir || !existsSync(this.recordsDir)) return;
     const readErrors: string[] = [];
+    const next = new Map<string, { stamp: string; task: BackgroundTask }>();
     try {
       for (const entry of readdirSync(this.recordsDir)) {
         if (!entry.endsWith(".json")) continue;
         try {
           const file = path.join(this.recordsDir, entry);
-          const task = this.readValidatedTaskRecord(file);
+          const stamp = stateFileStamp(file);
+          if (!stamp) throw new Error("task record vanished");
+          const cached = this.validatedRecords.get(file);
+          const task = cached?.stamp === stamp ? cached.task : this.readValidatedTaskRecord(file);
+          next.set(file, { stamp, task });
           records?.set(file, task);
           this.mergeRestoredTask(task, true);
         } catch {
@@ -847,6 +853,7 @@ export class BackgroundTaskRegistry extends EventEmitter {
     } catch {
       readErrors.push("<record-directory>");
     }
+    this.validatedRecords = next;
     this.recordReadErrors = readErrors;
   }
 

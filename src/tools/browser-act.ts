@@ -5,6 +5,7 @@
 // ============================================================
 
 import { createHash, randomUUID } from "node:crypto";
+import { collectInteractiveElements } from "./browser-page.js";
 import type { ToolProgressMeta, ToolResult } from "../types.js";
 import { appendGuardAudit, checkUrlFetchPolicy } from "../guard.js";
 import { guardConfigFromEnv } from "../config.js";
@@ -80,6 +81,7 @@ let sidebarDriver: SidebarBrowserDriver | null = null;
 
 /** Desktop 宿主启动时注入侧边栏驱动；CLI/无界面场景保持 null 即纯 Playwright。 */
 export function setSidebarBrowserDriver(driver: SidebarBrowserDriver | null): void {
+  if (sidebarDriver !== driver) sidebarSnapshots.clear();
   sidebarDriver = driver;
 }
 
@@ -165,7 +167,7 @@ async function allowBrowserRequest(rawUrl: string): Promise<boolean> {
 }
 
 function resolveTargetSelector(
-  handle: BrowserSessionHandle,
+  handle: { snapshot?: { id: string; refs: ReadonlyMap<string, BrowserSnapshotRef> } | null },
   args: { ref?: string; snapshot_id?: string; selector?: string }
 ): { selector: string; label: string } | { error: ToolResult } {
   const ref = String(args.ref ?? "").trim();
@@ -246,137 +248,7 @@ async function captureSemanticSnapshot(
   elements: BrowserSnapshotRef[];
 }> {
   const snapshotId = randomUUID().slice(0, 12);
-  const raw = await handle.page.evaluate((limit: number) => {
-    const doc = (globalThis as any).document;
-    const win = (globalThis as any).window;
-    // Clear old refs
-    doc.querySelectorAll("[data-qling-ref]").forEach((el: any) => {
-      el.removeAttribute("data-qling-ref");
-    });
-
-    const query = [
-      "a[href]",
-      "button",
-      "input",
-      "textarea",
-      "select",
-      "summary",
-      "h1",
-      "h2",
-      "h3",
-      "[role='button']",
-      "[role='link']",
-      "[role='textbox']",
-      "[role='checkbox']",
-      "[role='radio']",
-      "[role='tab']",
-      "[role='menuitem']",
-      "[role='combobox']",
-      "[role='option']",
-      "[role='switch']",
-      "[contenteditable='true']",
-    ].join(",");
-
-    const nodes = Array.from(doc.querySelectorAll(query)) as any[];
-    const seen = new Set<any>();
-    const results: Array<{
-      ref: string;
-      role: string;
-      name: string;
-      tag: string;
-      value?: string;
-      disabled?: boolean;
-      checked?: boolean;
-    }> = [];
-
-    let counter = 0;
-    for (const el of nodes) {
-      if (seen.has(el)) continue;
-      seen.add(el);
-      if (counter >= limit) break;
-
-      const style = win.getComputedStyle(el);
-      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
-        continue;
-      }
-      const rect = el.getBoundingClientRect();
-      if (rect.width <= 0 && rect.height <= 0) continue;
-
-      const tag = String(el.tagName || "").toLowerCase();
-      const inputType = tag === "input" ? String(el.getAttribute("type") || "text").toLowerCase() : "";
-      if (tag === "input" && inputType === "hidden") continue;
-
-      counter++;
-      const ref = `e${counter}`;
-      el.setAttribute("data-qling-ref", ref);
-
-      const explicitRole = el.getAttribute("role");
-      const role =
-        explicitRole ||
-        (tag === "a"
-          ? "link"
-          : tag === "button"
-            ? "button"
-            : tag === "textarea"
-              ? "textbox"
-              : tag === "select"
-                ? "combobox"
-                : tag === "input"
-                  ? inputType === "checkbox"
-                    ? "checkbox"
-                    : inputType === "radio"
-                      ? "radio"
-                      : inputType === "submit" || inputType === "button"
-                        ? "button"
-                        : "textbox"
-                  : /^h[1-3]$/.test(tag)
-                    ? "heading"
-                    : tag);
-
-      const ariaLabel = el.getAttribute("aria-label") || "";
-      const placeholder = el.getAttribute("placeholder") || "";
-      const inner = (el.innerText || el.textContent || "").replace(/\s+/g, " ").trim();
-      const name = (ariaLabel || inner || placeholder || el.getAttribute("name") || el.id || "")
-        .slice(0, 120);
-
-      const item: {
-        ref: string;
-        role: string;
-        name: string;
-        tag: string;
-        value?: string;
-        disabled?: boolean;
-        checked?: boolean;
-      } = { ref, role, name, tag };
-
-      if (tag === "input" || tag === "textarea" || tag === "select") {
-        const val = typeof el.value === "string" ? el.value : "";
-        if (inputType === "password") {
-          if (val.length > 0) item.value = "***";
-        } else if (val.length > 0) {
-          item.value = val.slice(0, 120);
-        }
-      }
-      if (el.disabled === true || el.getAttribute("aria-disabled") === "true") {
-        item.disabled = true;
-      }
-      if (typeof el.checked === "boolean" && (inputType === "checkbox" || inputType === "radio")) {
-        item.checked = el.checked;
-      }
-
-      results.push(item);
-    }
-
-    return {
-      url: String(win.location?.href || ""),
-      title: String(doc.title || ""),
-      scrollY: Math.round(win.scrollY || 0),
-      scrollHeight: Math.round(doc.documentElement?.scrollHeight || doc.body?.scrollHeight || 0),
-      viewportWidth: Math.round(win.innerWidth || 0),
-      viewportHeight: Math.round(win.innerHeight || 0),
-      elements: results,
-    };
-  }, maxElements);
+  const raw = await handle.page.evaluate(collectInteractiveElements, maxElements);
 
   const refs = new Map<string, BrowserSnapshotRef>();
   for (const el of raw.elements) {
@@ -428,50 +300,14 @@ const lastBrowserStateFingerprints = new Map<string, string>();
 /** 侧边栏快照的 ref 表（与 Playwright 会话的 handle.snapshot 语义一致，按 session 隔离）。 */
 const sidebarSnapshots = new Map<string, { id: string; url: string; refs: Map<string, BrowserSnapshotRef> }>();
 
-function clearSidebarSnapshot(sessionId: string): void {
-  sidebarSnapshots.delete(sessionId);
+function rememberBrowserState<T>(cache: Map<string, T>, key: string, value: T, limit: number) {
+  cache.delete(key);
+  cache.set(key, value);
+  if (cache.size > limit) cache.delete(cache.keys().next().value!);
 }
 
-function resolveSidebarSelector(
-  sessionId: string,
-  args: { ref?: string; snapshot_id?: string; selector?: string }
-): { selector: string; label: string } | { error: ToolResult } {
-  const ref = String(args.ref ?? "").trim();
-  const selector = String(args.selector ?? "").trim();
-  if (ref) {
-    const snap = sidebarSnapshots.get(sessionId);
-    if (!snap) {
-      return {
-        error: toolError(
-          "BROWSER_ACT_STALE_REF",
-          `No active snapshot for ref "${ref}". Call browser_act action=snapshot first.`
-        ),
-      };
-    }
-    const requestedSnapId = String(args.snapshot_id ?? "").trim();
-    if (requestedSnapId && requestedSnapId !== snap.id) {
-      return {
-        error: toolError(
-          "BROWSER_ACT_STALE_REF",
-          `snapshot_id "${requestedSnapId}" is stale (current: "${snap.id}"). Call browser_act action=snapshot to refresh.`
-        ),
-      };
-    }
-    const entry = snap.refs.get(ref);
-    if (!entry) {
-      return {
-        error: toolError(
-          "BROWSER_ACT_STALE_REF",
-          `Ref "${ref}" not found in current snapshot (${snap.id}). Call browser_act action=snapshot to refresh.`
-        ),
-      };
-    }
-    return { selector: `[data-qling-ref="${ref}"]`, label: `ref=${ref} (${entry.role} "${entry.name}")` };
-  }
-  if (selector) return { selector, label: `selector=${selector}` };
-  return {
-    error: toolError("BROWSER_ACT_MISSING_SELECTOR", "ref (from action=snapshot) or selector is required"),
-  };
+function clearSidebarSnapshot(sessionId: string): void {
+  sidebarSnapshots.delete(sessionId);
 }
 
 const SIDEBAR_NAV_ACTIONS = new Set<string>(["goto", "back", "forward", "reload", "new_tab", "switch_tab"]);
@@ -501,12 +337,8 @@ async function runSidebarBrowserAction(
   const baseParams: Record<string, unknown> = { url: String(args.url ?? "").trim() || undefined };
   let target: { selector: string; label: string } | null = null;
   if (["click", "type", "select", "hover", "wait_for", "extract", "press"].includes(action)) {
-    if (String(args.ref ?? "").trim() || String(args.selector ?? "").trim()) {
-      const resolved = resolveSidebarSelector(sessionId, args);
-      if ("error" in resolved) return resolved.error;
-      target = resolved;
-    } else if (action !== "press") {
-      const resolved = resolveSidebarSelector(sessionId, args);
+    if (action !== "press" || String(args.ref ?? "").trim() || String(args.selector ?? "").trim()) {
+      const resolved = resolveTargetSelector({ snapshot: sidebarSnapshots.get(sessionId) }, args);
       if ("error" in resolved) return resolved.error;
       target = resolved;
     }
@@ -569,7 +401,7 @@ async function runSidebarBrowserAction(
       for (const el of elements) {
         if (el && typeof el.ref === "string") refs.set(el.ref, el);
       }
-      sidebarSnapshots.set(sessionId, { id: snapshotId, url: String(raw.url ?? ""), refs });
+      rememberBrowserState(sidebarSnapshots, sessionId, { id: snapshotId, url: String(raw.url ?? ""), refs }, 64);
       const snap = {
         snapshotId,
         url: String(raw.url ?? ""),
@@ -725,7 +557,7 @@ function recordBrowserStateProgress(
 ): ToolProgressMeta {
   const prev = lastBrowserStateFingerprints.get(stateKey);
   const stateChanged = prev !== fingerprint;
-  lastBrowserStateFingerprints.set(stateKey, fingerprint);
+  rememberBrowserState(lastBrowserStateFingerprints, stateKey, fingerprint, 512);
   return {
     domain: "research",
     stateFingerprint: fingerprint,
@@ -843,6 +675,7 @@ export async function runBrowserAct(args: {
     }
 
     if (action === "close") {
+      clearSidebarSnapshot(sessionId);
       const ok = await pool.close(sessionId);
       for (const key of [sessionId, `${sessionId}:extract`, `${sessionId}:shot`, `${sessionId}:console`]) {
         lastBrowserStateFingerprints.delete(key);
@@ -1185,20 +1018,19 @@ export async function runBrowserAct(args: {
         break;
       }
       case "tabs": {
-        const lines: string[] = [];
-        for (let i = 0; i < handle.pages.length; i++) {
-          const p = handle.pages[i]!;
+        const activeIndex = handle.activePageIndex;
+        const lines = await Promise.all(handle.pages.map(async (p, i) => {
           const url = typeof p.url === "function" ? p.url() : "(unknown)";
           const title = typeof p.title === "function" ? await p.title().catch(() => "") : "";
-          const marker = i === handle.activePageIndex ? "*" : " ";
-          lines.push(`${marker} [${i}] ${url}${title ? ` — ${title}` : ""}`);
-        }
+          const marker = i === activeIndex ? "*" : " ";
+          return `${marker} [${i}] ${url}${title ? ` — ${title}` : ""}`;
+        }));
         pool.touch(sessionId);
-        output = `tabs (${handle.pages.length}):\n${lines.join("\n")}`;
+        output = `tabs (${lines.length}):\n${lines.join("\n")}`;
         progress = {
           domain: "research",
           actionKind: "observe",
-          stateFingerprint: `browser:${hashBrowserState(["tabs", handle.activePageIndex, lines.join("\n")])}`,
+          stateFingerprint: `browser:${hashBrowserState(["tabs", activeIndex, lines.join("\n")])}`,
           entityKey: `tabs:${sessionId}`,
         };
         break;
