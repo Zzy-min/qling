@@ -1,5 +1,8 @@
+import * as http from "node:http";
+import * as https from "node:https";
+import type { LookupFunction } from "node:net";
 import axios from "axios";
-import { assertSafeHttpUrl } from "../utils/ssrf-guard.js";
+import { resolveSafeHttpUrl, type DnsLookupFn } from "../utils/ssrf-guard.js";
 import type { ApprovalResponse } from "./types.js";
 
 interface Options {
@@ -7,6 +10,26 @@ interface Options {
   allowLoopback?: boolean;
   approvalTimeoutMs?: number;
   timeoutMs?: number;
+  lookupFn?: DnsLookupFn;
+}
+
+function createPinnedLookup(pinnedAddress: string, family: 4 | 6): LookupFunction {
+  return ((_hostname: string, optionsOrCb: unknown, maybeCb?: unknown) => {
+    const opts =
+      typeof optionsOrCb === "object" && optionsOrCb !== null
+        ? (optionsOrCb as { all?: boolean })
+        : {};
+    const cb = (typeof optionsOrCb === "function" ? optionsOrCb : maybeCb) as (
+      err: NodeJS.ErrnoException | null,
+      address: unknown,
+      family?: number
+    ) => void;
+    if (opts.all) {
+      cb(null, [{ address: pinnedAddress, family }]);
+    } else {
+      cb(null, pinnedAddress, family);
+    }
+  }) as LookupFunction;
 }
 
 export abstract class WebhookBase<T extends Options> {
@@ -59,11 +82,36 @@ export abstract class WebhookBase<T extends Options> {
   protected abstract readonly provider: string;
   protected sign(url: string, body: Record<string, unknown>) { return { url, body }; }
   protected async postPayload(payload: Record<string, unknown>) {
-    const safe = await assertSafeHttpUrl(this.options.webhookUrl, { allowLoopback: this.options.allowLoopback === true });
-    const { url, body } = this.sign(safe.toString(), payload);
-    const resp = await axios.post(url, body, {
-      timeout: this.options.timeoutMs ?? 10_000, maxRedirects: 0, validateStatus: () => true,
+    const pinned = await resolveSafeHttpUrl(this.options.webhookUrl, {
+      allowLoopback: this.options.allowLoopback === true,
+      lookupFn: this.options.lookupFn,
     });
-    if (resp.status < 200 || resp.status >= 300) throw new Error(`${this.provider} webhook HTTP ${resp.status}`);
+    const { url, body } = this.sign(pinned.url.toString(), payload);
+    if (new URL(url).hostname !== pinned.url.hostname) {
+      throw new Error(`${this.provider} webhook signed URL changed hostname`);
+    }
+    const lookup = pinned.pinnedAddress
+      ? createPinnedLookup(pinned.pinnedAddress, pinned.family ?? 4)
+      : undefined;
+    const isHttps = pinned.url.protocol === "https:";
+    const httpAgent = !isHttps && lookup ? new http.Agent({ lookup }) : undefined;
+    const httpsAgent = isHttps && lookup
+      ? new https.Agent({ lookup, servername: pinned.url.hostname })
+      : undefined;
+    try {
+      const resp = await axios.post(url, body, {
+        timeout: this.options.timeoutMs ?? 10_000,
+        maxRedirects: 0,
+        validateStatus: () => true,
+        ...(httpAgent ? { httpAgent } : {}),
+        ...(httpsAgent ? { httpsAgent } : {}),
+      });
+      if (resp.status < 200 || resp.status >= 300) {
+        throw new Error(`${this.provider} webhook HTTP ${resp.status}`);
+      }
+    } finally {
+      httpAgent?.destroy();
+      httpsAgent?.destroy();
+    }
   }
 }

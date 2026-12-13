@@ -4,12 +4,14 @@ import { ToolResult } from "../types.js";
 import { isRootDiagnosticArtifact, isUntrackedRootDiagnosticArtifact } from "../diagnostic-artifact.js";
 import { getErrorMessage, toolError, toolSuccess } from "./error-utils.js";
 import {
+  checkDangerousWritePath,
   checkSensitiveWriteTarget,
   getRuntimeRootsFromEnv,
   resolveToolPath,
 } from "../runtime-paths.js";
 import {
   isPathAllowedUnderProfile,
+  isSensitiveAlwaysBlocked,
   isWriteBlockedByProfile,
   resolveSandboxProfile,
 } from "../runtime/sandbox-profile.js";
@@ -20,25 +22,6 @@ const MAX_WRITE_BYTES = 256 * 1024; // 256KB
 export { isRootDiagnosticArtifact } from "../diagnostic-artifact.js";
 
 export { writeTool } from "./manifest.js";
-
-const DANGEROUS_PATHS = [
-  "/etc/passwd",
-  "/etc/shadow",
-  "/etc/sudoers",
-  "C:\\Windows\\System32",
-  "/sys/",
-  "/proc/",
-];
-
-function isDangerousPath(filePath: string): string | null {
-  const normalized = filePath.replace(/\\/g, "/").toLowerCase();
-  for (const pattern of DANGEROUS_PATHS) {
-    if (normalized.includes(pattern.replace(/\\/g, "/").toLowerCase())) {
-      return pattern;
-    }
-  }
-  return null;
-}
 
 export async function runWrite(args: {
   path: string;
@@ -95,12 +78,14 @@ export async function runWrite(args: {
     );
   }
 
-  const sensitive = checkSensitiveWriteTarget(resolvedPath);
+  const sensitive = checkSensitiveWriteTarget(resolvedPath, process.env, {
+    forceBlockSensitive: isSensitiveAlwaysBlocked(profile),
+  });
   if (sensitive?.blocked) {
     return toolError(sensitive.code, sensitive.reason, { category: "permission" });
   }
 
-  const danger = isDangerousPath(resolvedPath);
+  const danger = checkDangerousWritePath(resolvedPath);
   if (danger) {
     return toolError("WRITE_DANGEROUS_PATH", `path "${resolvedPath}" matches dangerous pattern "${danger}"`);
   }

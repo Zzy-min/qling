@@ -7,7 +7,7 @@
 import { readdir, readFile, stat } from "fs/promises";
 import { existsSync, Dirent } from "fs";
 import { basename, join, relative } from "path";
-import { execFile, spawn } from "child_process";
+import { spawn } from "child_process";
 import { createInterface } from "node:readline";
 import { ToolResult } from "../types.js";
 import { getErrorMessage, toolError, toolSuccess } from "./error-utils.js";
@@ -284,60 +284,100 @@ async function searchWithGitGrep(
   context: number,
   limit: number
 ): Promise<ToolResult | null> {
-  return new Promise((resolve) => {
-    let args: string[] = [];
-    if (target === "files") {
-      args = ["ls-files", absPath];
-      execFile("git", args, { maxBuffer: 10 * 1024 * 1024, cwd: absPath }, (err, stdout, stderr) => {
-        if (err) {
-          resolve(null);
-          return;
-        }
-
-        const rawLines = stdout.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-        const flags = process.platform === "win32" ? "i" : "";
-        const matcher = globToRegExp(pattern, flags);
-        const fileMatcher = fileGlob ? globToRegExp(fileGlob, flags) : null;
-
-        const matched: string[] = [];
-        for (const line of rawLines) {
-          const absFile = join(absPath, line);
-          if (fileMatcher && !fileMatcher.test(basename(absFile))) {
-            continue;
-          }
-          if (!matcher.test(basename(absFile))) {
-            continue;
-          }
-          matched.push(absFile);
-        }
-
-        if (matched.length === 0) {
-          resolve(toolSuccess("No files found matching pattern."));
-          return;
-        }
-
-        const truncated = matched.length > limit;
-        const sliced = matched.slice(0, limit);
-        const suffix = truncated ? `\n... (truncated at ${limit} results)` : "";
-        resolve(toolSuccess(`Found ${truncated ? `${limit}+` : matched.length} file(s):\n${sliced.join("\n")}${suffix}`));
-      });
-    } else {
-      args = ["-c", "core.quotePath=false", "grep", "--heading", "--break", "-n", "-I", "--no-color"];
-      if (context > 0) {
-        args.push("-C", String(context));
+  const flags = process.platform === "win32" ? "i" : "";
+  if (target === "files") {
+    const child = spawn("git", ["ls-files", "."], {
+      cwd: absPath,
+      windowsHide: true,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const exit = new Promise<number | null>((done) => {
+      child.once("error", () => done(null));
+      child.once("close", done);
+    });
+    const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    const matcher = globToRegExp(pattern, flags);
+    const fileMatcher = fileGlob ? globToRegExp(fileGlob, flags) : null;
+    const matched: string[] = [];
+    try {
+      for await (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line) continue;
+        const absFile = join(absPath, line);
+        const base = basename(absFile);
+        if (fileMatcher && !fileMatcher.test(base)) continue;
+        if (!matcher.test(base)) continue;
+        matched.push(absFile);
+        if (matched.length > limit) break;
       }
-      args.push("-e", pattern);
-
-      execFile("git", args, { maxBuffer: 10 * 1024 * 1024, cwd: absPath }, (err, stdout, stderr) => {
-        if (err && (err as any).code !== 1 && (err as any).code !== 0) {
-          resolve(null);
-          return;
-        }
-
-        resolve(formatGrep(stdout, context, limit, absPath, fileGlob));
-      });
+      const truncated = matched.length > limit;
+      if (truncated) child.kill();
+      const code = await exit;
+      if (!truncated && code !== 0 && code !== 1) return null;
+      if (matched.length === 0) {
+        return toolSuccess("No files found matching pattern.");
+      }
+      const sliced = matched.slice(0, limit);
+      const suffix = truncated ? `\n... (truncated at ${limit} results)` : "";
+      return toolSuccess(`Found ${truncated ? `${limit}+` : sliced.length} file(s):\n${sliced.join("\n")}${suffix}`);
+    } finally {
+      lines.close();
+      if (child.exitCode === null && !child.killed) child.kill();
     }
+  }
+
+  const args = ["-c", "core.quotePath=false", "grep", "--heading", "--break", "-n", "-I", "--no-color"];
+  if (context > 0) {
+    args.push("-C", String(context));
+  }
+  args.push("-e", pattern);
+  if (fileGlob) {
+    args.push("--", `:(glob)**/${fileGlob}`, `:(glob)${fileGlob}`);
+  }
+
+  const child = spawn("git", args, {
+    cwd: absPath,
+    windowsHide: true,
+    stdio: ["ignore", "pipe", "ignore"],
   });
+  const exit = new Promise<number | null>((done) => {
+    child.once("error", () => done(null));
+    child.once("close", done);
+  });
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const fileMatcher = fileGlob ? globToRegExp(fileGlob, flags) : null;
+  const collected: string[] = [];
+  try {
+    let currentFile = "";
+    let count = 0;
+    let remaining = 0;
+    for await (const rawLine of lines) {
+      collected.push(rawLine);
+      if (!rawLine) {
+        currentFile = "";
+        continue;
+      }
+      if (!currentFile) {
+        currentFile = rawLine;
+        continue;
+      }
+      if (rawLine === "--") continue;
+      if (fileMatcher && !fileMatcher.test(basename(join(absPath, currentFile)))) continue;
+      const prefix = /^\d+([:-])/.exec(rawLine);
+      if (!prefix) continue;
+      if (count >= limit && remaining > 0) remaining--;
+      if (prefix[1] === ":" && ++count === limit) remaining = context;
+      if (count > limit && !remaining) break;
+    }
+    const truncated = count > limit;
+    if (truncated) child.kill();
+    const code = await exit;
+    if (!truncated && code !== 0 && code !== 1) return null;
+    return formatGrep(collected.join("\n"), context, limit, absPath, fileGlob);
+  } finally {
+    lines.close();
+    if (child.exitCode === null && !child.killed) child.kill();
+  }
 }
 
 async function searchFilesNative(absPath: string, pattern: string, limit: number): Promise<ToolResult> {

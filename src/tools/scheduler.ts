@@ -16,6 +16,7 @@ export interface ToolScheduleOptions {
   /** 只读并发上限，默认 4。 */
   limit?: number;
   orderedDispatch?: boolean;
+  signal?: AbortSignal;
 }
 
 /**
@@ -31,7 +32,7 @@ export async function runBoundedToolBatch<T, R>(
   await TaskRunner.bounded(items.map((_, i) => i), {
     limit: options.limit ?? 4,
     orderedDispatch: options.orderedDispatch,
-    stop: () => false,
+    stop: () => Boolean(options.signal?.aborted),
     reserve: () => true,
     unavailable: () => {},
     exclusive: index => {

@@ -81,6 +81,10 @@ function classifyIpv4(octets: [number, number, number, number]): IpClassificatio
   return { blocked: false };
 }
 
+function hextetsToIpv4(hi: number, lo: number): [number, number, number, number] {
+  return [(hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff];
+}
+
 function expandIpv6Hextets(ip: string): number[] | null {
   const mappedIdx = ip.lastIndexOf(":");
   let working = ip;
@@ -137,13 +141,45 @@ export function isPrivateOrReservedIp(rawIp: string): IpClassification {
     }
     // IPv4-mapped IPv6 ::ffff:a.b.c.d (including hex ::ffff:7f00:1 / ::ffff:a9fe:a9fe)
     if (isAllZeroPrefix && hextets[5] === 0xffff) {
-      const octets: [number, number, number, number] = [
-        (hextets[6] >> 8) & 0xff,
-        hextets[6] & 0xff,
-        (hextets[7] >> 8) & 0xff,
-        hextets[7] & 0xff,
-      ];
-      return classifyIpv4(octets);
+      return classifyIpv4(hextetsToIpv4(hextets[6], hextets[7]));
+    }
+    // Deprecated IPv4-compatible IPv6 ::/96 (e.g. ::127.0.0.1)
+    if (isAllZeroPrefix && hextets[5] === 0) {
+      const embedded = classifyIpv4(hextetsToIpv4(hextets[6], hextets[7]));
+      return embedded.blocked
+        ? embedded
+        : { blocked: true, category: "reserved", reason: "deprecated IPv4-compatible IPv6 ::/96" };
+    }
+    // IPv4-translated IPv6 ::ffff:0:0:0/96 (RFC 2765)
+    if (
+      hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0 &&
+      hextets[3] === 0 && hextets[4] === 0xffff && hextets[5] === 0
+    ) {
+      return classifyIpv4(hextetsToIpv4(hextets[6], hextets[7]));
+    }
+    // NAT64 well-known prefix 64:ff9b::/96 (RFC 6052)
+    if (
+      hextets[0] === 0x0064 && hextets[1] === 0xff9b &&
+      hextets[2] === 0 && hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0
+    ) {
+      return classifyIpv4(hextetsToIpv4(hextets[6], hextets[7]));
+    }
+    // NAT64 local-use prefix 64:ff9b:1::/48 (RFC 8215)
+    if (hextets[0] === 0x0064 && hextets[1] === 0xff9b && hextets[2] === 0x0001) {
+      const embedded = classifyIpv4(hextetsToIpv4(hextets[6], hextets[7]));
+      return embedded.blocked
+        ? embedded
+        : { blocked: true, category: "private", reason: "IPv6 NAT64 local-use 64:ff9b:1::/48" };
+    }
+    // 6to4 2002::/16 (RFC 3056) embeds IPv4 in hextets[1..2]
+    if (hextets[0] === 0x2002) {
+      const embedded = classifyIpv4(hextetsToIpv4(hextets[1], hextets[2]));
+      if (embedded.blocked) return embedded;
+    }
+    // Teredo 2001:0000::/32 (RFC 4380) embeds XOR-obfuscated client IPv4 in hextets[6..7]
+    if (hextets[0] === 0x2001 && hextets[1] === 0x0000) {
+      const client = classifyIpv4(hextetsToIpv4(hextets[6] ^ 0xffff, hextets[7] ^ 0xffff));
+      if (client.blocked) return client;
     }
     // Link-local fe80::/10
     if ((hextets[0] & 0xffc0) === 0xfe80) {

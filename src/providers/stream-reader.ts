@@ -33,7 +33,9 @@ export async function* sseFrames(
       if (signal?.aborted) throw canceledRequestError();
       if (!next.done) onBytes?.(next.value.byteLength);
       const text = next.done ? decoder.decode() : decoder.decode(next.value, { stream: true });
-      if (provider === "Responses" && frame.length + text.length > 8 * 1024 * 1024) throw Error("Responses stream exceeds limit");
+      if (frame.length + text.length > 8 * 1024 * 1024) {
+        throw Error((provider ? provider + " " : "") + "stream exceeds limit");
+      }
       let start = afterCR && text.startsWith("\n") ? 1 : 0;
       if (text) afterCR = text.endsWith("\r");
       for (let i = start; i < text.length; i++) {
@@ -61,6 +63,7 @@ export async function* sseFrames(
   } finally {
     if (timer) clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
+    void reader.return?.().catch(() => {});
     stream.destroy?.();
   }
 }

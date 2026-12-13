@@ -20,6 +20,11 @@ const os = require("node:os");
 const path = require("node:path");
 const readline = require("node:readline");
 const { pathToFileURL } = require("node:url");
+const {
+  isExecutableOpenTarget,
+  isSensitiveAttachmentPath,
+  isPathWithinAuthorizedRoots,
+} = require("./attachment-guard.cjs");
 
 const DESKTOP_ROOT = path.resolve(__dirname, "..");
 const REPO_ROOT = path.resolve(DESKTOP_ROOT, "..");
@@ -69,6 +74,7 @@ let isQuitting = false;
 const mainWindows = new Set();
 const pickedAttachments = new WeakMap();
 const requiresReconnect = new WeakSet();
+const authorizedWorkspaceRoots = new Set([INITIAL_WORKSPACE, INITIAL_STATE_DIR]);
 
 app.setName(APP_NAME);
 if (SMOKE_MODE) {
@@ -463,12 +469,6 @@ function isSafeLocalRevealPath(target) {
 
 const BROWSER_PARTITION = "persist:qling-browser";
 
-const EXECUTABLE_OPEN_DENYLIST = new Set([
-  ".exe", ".bat", ".cmd", ".com", ".msi", ".ps1", ".vbs", ".vbe",
-  ".js", ".jse", ".wsf", ".wsh", ".scr", ".pif", ".lnk", ".url",
-  ".scf", ".appref-ms", ".reg", ".hta", ".cpl", ".dll", ".sys",
-]);
-
 function isSafeBrowserUrl(candidate, allowAboutBlank = false) {
   const raw = String(candidate ?? "").trim();
   if (!raw) return false;
@@ -745,6 +745,11 @@ function setupIpcHandlers() {
       properties: ["openDirectory"],
     });
     if (res.canceled || res.filePaths.length === 0) return null;
+    try {
+      authorizedWorkspaceRoots.add(await fsp.realpath(res.filePaths[0]));
+    } catch {
+      authorizedWorkspaceRoots.add(path.resolve(res.filePaths[0]));
+    }
     return res.filePaths[0];
   });
 
@@ -801,7 +806,45 @@ function setupIpcHandlers() {
     requireWorkbenchFrame(event);
     const paths = Array.isArray(payload?.filePaths) ? payload.filePaths : [];
     if (paths.length === 0) return [];
-    return await registerAttachmentsForSender(event.sender, paths);
+    const inWorkspace = [];
+    const outsideWorkspace = [];
+    for (const rawPath of paths.slice(0, 8)) {
+      const candidate = String(rawPath ?? "").trim();
+      if (!candidate || !isSafeLocalRevealPath(candidate)) continue;
+      try {
+        const realPath = await fsp.realpath(candidate);
+        const info = await fsp.lstat(realPath);
+        if (!info.isFile()) continue;
+        if (isSensitiveAttachmentPath(realPath)) continue;
+        if (isPathWithinAuthorizedRoots(realPath, authorizedWorkspaceRoots)) {
+          inWorkspace.push(realPath);
+        } else {
+          outsideWorkspace.push(realPath);
+        }
+      } catch {
+        // skip unreadable or missing
+      }
+    }
+    const approved = [...inWorkspace];
+    if (outsideWorkspace.length > 0) {
+      const win = BrowserWindow.fromWebContents(event.sender);
+      const previewList = outsideWorkspace.slice(0, 5).join("\n");
+      const extraCount = outsideWorkspace.length > 5 ? `\n... 等共 ${outsideWorkspace.length} 个文件` : "";
+      const choice = await dialog.showMessageBox(win || undefined, {
+        type: "question",
+        buttons: ["取消", "确认附加"],
+        defaultId: 0,
+        cancelId: 0,
+        title: "确认附加工作区外文件",
+        message: "以下拖放文件位于当前授权工作区之外，是否允许读取并附加到对话？",
+        detail: `${previewList}${extraCount}`,
+      });
+      if (choice.response === 1) {
+        approved.push(...outsideWorkspace);
+      }
+    }
+    if (approved.length === 0) return [];
+    return await registerAttachmentsForSender(event.sender, approved);
   });
 
   // 剪贴板贴图：把 renderer 传来的 data URL 落盘临时 PNG，再按选文件同一条授权链登记附件
@@ -857,9 +900,9 @@ function setupIpcHandlers() {
       if (!info.isFile()) {
         return { ok: false, error: "仅支持打开本地文件。" };
       }
-      const ext = path.extname(realPath).toLowerCase();
-      if (EXECUTABLE_OPEN_DENYLIST.has(ext)) {
-        return { ok: false, error: `出于安全考虑，禁止直接打开可执行或脚本文件 (${ext})。` };
+      const execCheck = isExecutableOpenTarget(realPath, info.mode);
+      if (execCheck.blocked) {
+        return { ok: false, error: execCheck.reason };
       }
       const errMsg = await shell.openPath(realPath);
       if (errMsg) return { ok: false, error: errMsg };

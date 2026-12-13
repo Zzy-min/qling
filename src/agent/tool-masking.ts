@@ -99,7 +99,13 @@ export function isBashCommandReadOnly(cmd: string): boolean {
     const sub = (tokens[1] ?? "").toLowerCase();
     if (!READONLY_GIT_SUBCOMMANDS.has(sub)) return false;
     const rest = args.slice(1);
-    if (rest.some((tok) => tok === "--output" || tok.startsWith("--output=") || tok === "-o" || tok.startsWith("-o="))) {
+    if (
+      rest.some(
+        (tok) =>
+          /^-(?:o|O)/.test(tok) ||
+          /^--(?:output|open-files-in-pager|ext-diff|textconv)(?:=|$)/.test(tok)
+      )
+    ) {
       return false;
     }
     if (sub === "branch") {

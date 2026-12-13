@@ -19,7 +19,7 @@ function owner(file) {
   if (/^dashboard(?:-server\.|-web\/|\/)/.test(file)) return "dashboard";
   if (/^(eval|documents)\//.test(file)) return file.split("/")[0];
   if (/^computer-use\/(controller|audit-bundle|batch-act|ax-projection)\./.test(file)) return "computer-use";
-  if (/^(cli\/channel-bootstrap|sdk\/channels|channels\/(registry|(?:wecom|feishu(?:-ws)?|discord|dingtalk|telegram|slack)-channel))\./.test(file)) return "channels";
+  if (/^(cli\/channel-bootstrap|sdk\/channels|channels\/(registry|webhook-base|(?:wecom|feishu(?:-ws)?|discord|dingtalk|telegram|slack)-channel))\./.test(file)) return "channels";
   return "core";
 }
 

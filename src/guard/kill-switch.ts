@@ -38,7 +38,6 @@ const L0_TOOLS = new Set([
   "skill",
   "memory_search",
   "browser_fetch",
-  "url_fetch",
   "deepseek_search",
   "deepseek_fetch",
 ]);
@@ -69,6 +68,12 @@ export function classifyToolAuthorizationTier(
 ): AuthorizationTier {
   const name = String(toolName ?? "").trim().toLowerCase();
   if (L0_TOOLS.has(name)) return "L0_READ_ONLY";
+  if (name === "url_fetch") {
+    const method = String(args?.method ?? "GET").trim().toUpperCase() || "GET";
+    return method === "GET" || method === "HEAD"
+      ? "L0_READ_ONLY"
+      : "L2_EXTERNAL_SIDE_EFFECT";
+  }
   if (L1_TOOLS.has(name)) return "L1_WORKSPACE_WRITE";
   if (name === "computer_use") {
     const action = String(args?.action ?? "").trim().toLowerCase();

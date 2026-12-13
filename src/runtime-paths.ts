@@ -113,17 +113,53 @@ export interface SensitiveWriteCheck {
   reason: string;
 }
 
+export interface SensitiveWriteOptions {
+  forceBlockSensitive?: boolean;
+}
+
+const DANGEROUS_WRITE_PATTERNS = [
+  "/etc/passwd",
+  "/etc/shadow",
+  "/etc/sudoers",
+  "C:\\Windows\\System32",
+  "/sys/",
+  "/proc/",
+];
+
+function matchDangerousPattern(absPath: string): string | null {
+  const normalized = absPath.replace(/\\/g, "/").toLowerCase();
+  for (const pattern of DANGEROUS_WRITE_PATTERNS) {
+    if (normalized.includes(pattern.replace(/\\/g, "/").toLowerCase())) {
+      return pattern;
+    }
+  }
+  return null;
+}
+
+export function checkDangerousWritePath(absPath: string): string | null {
+  const logical = matchDangerousPattern(absPath);
+  if (logical) return logical;
+  const physical = resolvePhysicalPath(absPath);
+  if (physical && physical !== path.resolve(absPath)) {
+    return matchDangerousPattern(physical);
+  }
+  return null;
+}
+
 /**
- * 敏感写目标检测（.env / 密钥文件）。
- * QLING_ALLOW_SENSITIVE_WRITE=1 时放行。
+ * 敏感写目标检测（.env / 密钥文件 / .git config & hooks）。
+ * QLING_ALLOW_SENSITIVE_WRITE=1 时放行（除非 forceBlockSensitive 为 true）。
  */
 export function checkSensitiveWriteTarget(
   absPath: string,
-  env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env
+  env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+  options: SensitiveWriteOptions = {}
 ): SensitiveWriteCheck | null {
-  const allow = String(env.QLING_ALLOW_SENSITIVE_WRITE ?? "").trim().toLowerCase();
-  if (allow === "1" || allow === "true" || allow === "yes" || allow === "on") {
-    return null;
+  if (!options.forceBlockSensitive) {
+    const allow = String(env.QLING_ALLOW_SENSITIVE_WRITE ?? "").trim().toLowerCase();
+    if (allow === "1" || allow === "true" || allow === "yes" || allow === "on") {
+      return null;
+    }
   }
 
   const base = path.basename(absPath);
@@ -134,17 +170,17 @@ export function checkSensitiveWriteTarget(
     return {
       blocked: true,
       code: "WRITE_SENSITIVE_PATH",
-      reason: `refusing to write sensitive file '${base}'. Set QLING_ALLOW_SENSITIVE_WRITE=1 to override.`,
+      reason: `refusing to write sensitive file '${base}'.${options.forceBlockSensitive ? "" : " Set QLING_ALLOW_SENSITIVE_WRITE=1 to override."}`,
     };
   }
   if (SENSITIVE_BASENAME_SUFFIXES.some((s) => baseLower.endsWith(s))) {
     return {
       blocked: true,
       code: "WRITE_SENSITIVE_PATH",
-      reason: `refusing to write key-like file '${base}'. Set QLING_ALLOW_SENSITIVE_WRITE=1 to override.`,
+      reason: `refusing to write key-like file '${base}'.${options.forceBlockSensitive ? "" : " Set QLING_ALLOW_SENSITIVE_WRITE=1 to override."}`,
     };
   }
-  // 路径中显式 .git/credentials 等
+  // 路径中显式 .git/credentials、.git/config、.git/hooks 等
   if (norm.includes("/.git/credentials") || norm.endsWith("/.git-credentials")) {
     return {
       blocked: true,
@@ -152,8 +188,21 @@ export function checkSensitiveWriteTarget(
       reason: "refusing to write git credentials store.",
     };
   }
+  if (
+    norm.endsWith("/.git/config") ||
+    norm.includes("/.git/hooks/") ||
+    norm.endsWith("/.git/hooks")
+  ) {
+    return {
+      blocked: true,
+      code: "WRITE_SENSITIVE_PATH",
+      reason: "refusing to write git config/hooks (potential command execution).",
+    };
+  }
   const physical = resolvePhysicalPath(absPath);
-  return physical && physical !== path.resolve(absPath) ? checkSensitiveWriteTarget(physical, env) : null;
+  return physical && physical !== path.resolve(absPath)
+    ? checkSensitiveWriteTarget(physical, env, options)
+    : null;
 }
 
 export function resolveToolPath(

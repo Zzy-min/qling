@@ -4,12 +4,14 @@ import { basename, dirname, join, relative, resolve } from "path";
 import { ToolResult } from "../types.js";
 import { getErrorMessage, toolError, toolSuccess } from "./error-utils.js";
 import {
+  checkDangerousWritePath,
   checkSensitiveWriteTarget,
   getRuntimeRootsFromEnv,
   resolveToolPath,
 } from "../runtime-paths.js";
 import {
   isPathAllowedUnderProfile,
+  isSensitiveAlwaysBlocked,
   isWriteBlockedByProfile,
   resolveSandboxProfile,
 } from "../runtime/sandbox-profile.js";
@@ -123,9 +125,15 @@ export async function runPatch(args: {
       `${resolvedPath} is outside sandbox profile "${profile}" (use /sandbox roots|off to relax)`
     );
   }
-  const sensitive = checkSensitiveWriteTarget(resolvedPath);
+  const sensitive = checkSensitiveWriteTarget(resolvedPath, process.env, {
+    forceBlockSensitive: isSensitiveAlwaysBlocked(profile),
+  });
   if (sensitive?.blocked) {
     return toolError(sensitive.code, sensitive.reason, { category: "permission" });
+  }
+  const danger = checkDangerousWritePath(resolvedPath);
+  if (danger) {
+    return toolError("PATCH_DANGEROUS_PATH", `path "${resolvedPath}" matches dangerous pattern "${danger}"`);
   }
 
   let originalContent: string;

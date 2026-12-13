@@ -201,18 +201,17 @@ export class TaskJournal {
   }
 
   events(runId: string, afterSeq = 0): DurableEventRecord[] {
-    const rows = this.db.prepare("SELECT * FROM durable_events WHERE run_id = ? AND seq > ? ORDER BY seq")
-      .all(runId, Math.max(0, Math.floor(afterSeq))) as unknown as RawEventRow[];
+    const rows = this.statement(
+      "SELECT * FROM durable_events WHERE run_id = ? AND seq > ? ORDER BY seq"
+    ).all(runId, Math.max(0, Math.floor(afterSeq))) as unknown as RawEventRow[];
     return rows.map(mapEventRow);
   }
 
   getRun(runId: string): DurableRunRecord | null {
-    const row = this.db
-      .prepare(
-        `SELECT run_id, session_id, status, last_seq, checkpoint_json, created_at, updated_at
-         FROM durable_runs WHERE run_id = ?`
-      )
-      .get(runId) as RawRunRow | undefined;
+    const row = this.statement(
+      `SELECT run_id, session_id, status, last_seq, checkpoint_json, created_at, updated_at
+       FROM durable_runs WHERE run_id = ?`
+    ).get(runId) as RawRunRow | undefined;
     return row ? mapRunRow(row) : null;
   }
 
@@ -228,12 +227,10 @@ export class TaskJournal {
       params.push(filter.status);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const rows = this.db
-      .prepare(
-        `SELECT run_id, session_id, status, last_seq, checkpoint_json, created_at, updated_at
-         FROM durable_runs ${where} ORDER BY updated_at DESC`
-      )
-      .all(...params) as unknown as RawRunRow[];
+    const rows = this.statement(
+      `SELECT run_id, session_id, status, last_seq, checkpoint_json, created_at, updated_at
+       FROM durable_runs ${where} ORDER BY updated_at DESC`
+    ).all(...params) as unknown as RawRunRow[];
     return rows.map(mapRunRow);
   }
 
@@ -320,10 +317,34 @@ export function closeAllJournals(): void {
   }
 }
 
-export function withJournal<T>(file: string, operation: (journal: TaskJournal) => T): T {
+export type SyncJournalResult<T> = T extends PromiseLike<unknown> ? never : T;
+
+function assertSyncJournalResult<T>(value: T): T {
+  if (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as unknown as { then?: unknown }).then === "function"
+  ) {
+    // Prevent unhandled rejection if caller passed an async callback that already started.
+    void Promise.resolve(value).catch(() => {});
+    throw new TypeError(
+      "withJournal() requires a synchronous callback; returning a Promise/thenable is forbidden because the journal handle closes on return."
+    );
+  }
+  return value;
+}
+
+export function withJournal<T>(
+  file: string,
+  operation: (journal: TaskJournal) => SyncJournalResult<T>
+): T {
   if (file === ":memory:") {
     const journal = new TaskJournal(file);
-    try { return operation(journal); } finally { journal.close(); }
+    try {
+      return assertSyncJournalResult(operation(journal));
+    } finally {
+      journal.close();
+    }
   }
 
   if (!exitHookRegistered) {
@@ -354,7 +375,7 @@ export function withJournal<T>(file: string, operation: (journal: TaskJournal) =
 
   entry.inUse++;
   try {
-    return operation(entry.journal);
+    return assertSyncJournalResult(operation(entry.journal));
   } finally {
     if (--entry.inUse === 0) releaseJournal(key, entry);
   }

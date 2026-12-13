@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { execFile as realExecFile } from "node:child_process";
-import { spawn as realSpawn } from "node:child_process";
+import { execFile as realExecFile, spawn as realSpawn } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
 import { readdir as realReaddir, readFile as realReadFile, stat as realStat } from "node:fs/promises";
 
 let mockExecFileHandler = null;
@@ -15,7 +16,36 @@ let onRead;
 // Register ESM mocks globally before importing the module under test
 mock.module("child_process", {
   namedExports: {
-    spawn: () => realSpawn(process.execPath, ["-e", rgFixture ?? "process.exit(2)"], { stdio: ["ignore","pipe","ignore"] }),
+    spawn: (file, args = [], options = {}) => {
+      if (file === "git" && mockExecFileHandler) {
+        const child = new EventEmitter();
+        const stdout = new Readable({ read() {} });
+        child.stdout = stdout;
+        child.stderr = null;
+        child.exitCode = null;
+        child.killed = false;
+        child.kill = () => {
+          child.killed = true;
+          return true;
+        };
+        queueMicrotask(() => {
+          mockExecFileHandler(file, args, options, (err, out) => {
+            if (err) {
+              child.exitCode = typeof err.code === "number" ? err.code : 1;
+              stdout.push(null);
+              child.emit("error", err);
+              return;
+            }
+            stdout.push(String(out ?? ""));
+            stdout.push(null);
+            child.exitCode = 0;
+            child.emit("close", 0);
+          });
+        });
+        return child;
+      }
+      return realSpawn(process.execPath, ["-e", rgFixture ?? "process.exit(2)"], { stdio: ["ignore","pipe","ignore"] });
+    },
     execFile: (file, args, options, callback) => {
       if (mockExecFileHandler) {
         return mockExecFileHandler(file, args, options, callback);

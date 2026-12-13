@@ -253,6 +253,13 @@ describe("Property-Based Bug & Invariant Suite (I2-I8)", () => {
       await assert.rejects(removeManagedWorktree(tmpDir, activeTarget, {
         activeSessionWorkspaces: [path.join(alias, "missing-child")],
       }), /active session/);
+      const dangling = path.join(managedRoot, "wt-dangling");
+      await fs.symlink(
+        path.join(tmpDir, "nonexistent-target"),
+        dangling,
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      await assert.rejects(removeManagedWorktree(tmpDir, dangling), /symlink worktree/);
       await assert.rejects(
         () =>
           removeManagedWorktree(tmpDir, activeTarget, {
@@ -385,7 +392,7 @@ describe("Property 13 (7e53a98): a refusing CUA driver is retried at most once",
     );
     const rng = mulberry32(1300);
     for (let sample = 0; sample < 5; sample += 1) {
-      const refusals = 1 + Math.floor(rng() * 4);
+      const refusals = 2 + Math.floor(rng() * 4);
       let attempts = 0;
       let closes = 0;
       const driver = {
@@ -397,7 +404,10 @@ describe("Property 13 (7e53a98): a refusing CUA driver is retried at most once",
         },
         async call() {
           attempts += 1;
-          throw new DriverRejectionError("driver refused list_windows");
+          if (attempts <= refusals) {
+            throw new DriverRejectionError("driver refused list_windows");
+          }
+          return { windows: [] };
         },
       };
       const svc = new DesktopComputerUseService({
@@ -737,6 +747,118 @@ describe("Property 14 (I-WS): workspace saves are path-safe and never lose a con
       assert.deepEqual(leftovers, [], "temp files must be renamed or removed");
     } finally {
       await fs.rm(stateDir, { recursive: true, force: true });
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P25-P29: properties derived from the post-9838beb invariant audit.
+// ---------------------------------------------------------------------------
+
+describe("Property 25-29 (9838beb): SSRF IPv6 transitions, strict sensitive writes, git RO flags, SSE frame bounds & TaskJournal sync", () => {
+  it("Property 25 (I-7): SSRF classifier blocks randomized IPv4-embedded IPv6 transition prefixes", async () => {
+    const { isPrivateOrReservedIp } = await import("../../dist/utils/ssrf-guard.js");
+    const rng = mulberry32(2500);
+    for (let i = 0; i < 40; i += 1) {
+      const x = Math.floor(rng() * 255);
+      const y = Math.floor(rng() * 255);
+      const ip4Private = `10.${x}.${y}.1`;
+      const hexHi = ((10 << 8) | x).toString(16);
+      const hexLo = ((y << 8) | 1).toString(16);
+      for (const addr of [
+        `::${ip4Private}`,
+        `::ffff:0:${ip4Private}`,
+        `64:ff9b::169.254.${x}.${y}`,
+        `64:ff9b:1::127.0.${x}.${y}`,
+        `2002:${hexHi}:${hexLo}::1`,
+      ]) {
+        assert.equal(isPrivateOrReservedIp(addr).blocked, true, `expected blocked: ${addr}`);
+      }
+    }
+    assert.equal(isPrivateOrReservedIp("2606:4700:4700::1111").blocked, false);
+    assert.equal(isPrivateOrReservedIp("2002:0808:0808::1").blocked, false);
+  });
+
+  it("Property 26 (I-11): checkSensitiveWriteTarget blocks .git/config & hooks and ignores override under forceBlockSensitive", async () => {
+    const { checkSensitiveWriteTarget } = await import("../../dist/runtime-paths.js");
+    const rng = mulberry32(2600);
+    for (let i = 0; i < 20; i += 1) {
+      const hook = `hook-${Math.floor(rng() * 10000)}`;
+      for (const rel of [".git/config", `.git/hooks/${hook}`, ".env", "keys/id_ed25519"]) {
+        const target = path.join(os.tmpdir(), "ws", rel);
+        assert.equal(
+          checkSensitiveWriteTarget(target, { QLING_ALLOW_SENSITIVE_WRITE: "1" }, { forceBlockSensitive: true })?.blocked,
+          true,
+          `expected strict block for ${rel}`,
+        );
+      }
+    }
+  });
+
+  it("Property 27 (I-3): isBashCommandReadOnly rejects git -o/-O/--output/--open-files-in-pager/--ext-diff/--textconv", () => {
+    const rng = mulberry32(2700);
+    for (let i = 0; i < 20; i += 1) {
+      const suffix = `out${Math.floor(rng() * 1000)}.txt`;
+      for (const cmd of [
+        `git log -o${suffix}`,
+        `git diff -o${suffix}`,
+        `git grep -O${suffix} pattern`,
+        `git grep --open-files-in-pager=${suffix} pattern`,
+        `git diff --ext-diff`,
+        `git show --textconv HEAD:README.md`,
+      ]) {
+        assert.equal(isBashCommandReadOnly(cmd), false, `expected rejected: ${cmd}`);
+      }
+    }
+    assert.equal(isBashCommandReadOnly("git log --oneline -n 5"), true);
+  });
+
+  it("Property 28 (I-12): sseFrames enforces 8 MiB frame limit for arbitrary providers and calls reader.return()", async () => {
+    const { sseFrames } = await import("../../dist/providers/stream-reader.js");
+    for (const provider of ["", "Chat", "Anthropic", "Responses"]) {
+      let returned = false;
+      const huge = new TextEncoder().encode("data: " + "x".repeat(8 * 1024 * 1024 + 16));
+      const stream = {
+        [Symbol.asyncIterator]() {
+          let sent = false;
+          return {
+            async next() {
+              if (!sent) {
+                sent = true;
+                return { done: false, value: huge };
+              }
+              return { done: true, value: undefined };
+            },
+            async return() {
+              returned = true;
+              return { done: true, value: undefined };
+            },
+          };
+        },
+      };
+      await assert.rejects(async () => {
+        for await (const _ of sseFrames(stream, 5000, undefined, provider)) {
+          // should throw before yielding
+        }
+      }, /stream exceeds limit/);
+      assert.equal(returned, true, `reader.return() must be called for provider=${provider}`);
+    }
+  });
+
+  it("Property 29 (I-5/P9): withJournal rejects PromiseLike callbacks synchronously and caches read statements", async () => {
+    const { withJournal } = await import("../../dist/persistence/task-journal.js");
+    const dbFile = path.join(os.tmpdir(), `qling-pbt-journal-${Date.now()}.sqlite`);
+    try {
+      assert.throws(() => withJournal(":memory:", async () => 123), TypeError);
+      assert.throws(() => withJournal(dbFile, async () => 123), TypeError);
+      withJournal(dbFile, (j) => {
+        j.startRun("r1", "s1");
+        assert.equal(j.getRun("r1")?.runId, "r1");
+        assert.equal(j.listRuns({ sessionId: "s1" }).length, 1);
+        assert.deepEqual(j.events("r1"), []);
+      });
+    } finally {
+      await fs.rm(dbFile, { force: true });
     }
   });
 });

@@ -93,8 +93,12 @@ describe("Phase A Vertical Wiring (0 Islands) & Phase B Security Hardening", () 
         `,
         { registry: { callTool: async () => ({ tool_call_id: "1", output: "{}" }) } }
       );
-      assert.equal(fsEscapeAttempt.ok, false, "Filesystem read must be denied by node --permission");
-      assert.ok(/ERR_ACCESS_DENIED|Access to this API has been restricted/i.test(fsEscapeAttempt.error ?? ""));
+      assert.equal(fsEscapeAttempt.ok, false, "Filesystem read must be denied by sandbox/permission");
+      assert.ok(
+        /SANDBOX_MODULE_BLOCKED|ERR_ACCESS_DENIED|Access to this API has been restricted/i.test(
+          fsEscapeAttempt.error ?? ""
+        )
+      );
     } finally {
       if (prevSecret === undefined) delete process.env.ANTHROPIC_API_KEY;
       else process.env.ANTHROPIC_API_KEY = prevSecret;

@@ -626,6 +626,7 @@ async function executePreparedToolsScoped(
   const observations: ToolExecutionObservation[] = [];
   let latestScreenshotDataUrl: string | null = null;
   const { preparedCalls, messages, runId, attemptId } = context;
+  const executedCallIds = new Set<string>();
 
   if (process.env.QLING_FEATURES_WORKFLOW_RUNTIME === "true") {
     await callWorkflowRuntime(deps.workflowRuntime, "setPendingTools", preparedCalls.map((p) => p.call));
@@ -649,6 +650,7 @@ async function executePreparedToolsScoped(
     };
   });
   await runBoundedToolBatch(jobs, async ({ prepared, tc, definition, capability }, _, dispatched, previous) => {
+    executedCallIds.add(tc.id);
     const actionFingerprint = fingerprintToolAction(tc);
     const argumentsHash = actionFingerprint.slice(actionFingerprint.indexOf(":") + 1);
     const mutationArgs = tc.arguments as { path?: string; file?: string; dry_run?: boolean };
@@ -1392,7 +1394,18 @@ async function executePreparedToolsScoped(
     ) {
       latestScreenshotDataUrl = result.structuredData.screenshotDataUrl;
     }
-  }, { orderedDispatch: true });
+  }, { orderedDispatch: true, signal: context.signal });
+
+  if (context.signal?.aborted) {
+    for (const prepared of preparedCalls) {
+      if (executedCallIds.has(prepared.call.id)) continue;
+      messages.push({
+        role: "tool",
+        content: `Error: [TOOL_CANCELED] Tool '${prepared.call.name}' was canceled before dispatch`,
+        tool_call_id: prepared.call.id,
+      });
+    }
+  }
 
   if (latestScreenshotDataUrl && process.env.QLING_COMPUTER_USE_NATIVE_VISION !== "0") {
     messages.push({
