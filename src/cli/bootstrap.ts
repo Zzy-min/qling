@@ -177,7 +177,11 @@ export async function runBootstrap(
     const hits = await scanRuntimeDotEnvSecrets(stateDir);
     const files = Array.from(new Set(hits.map((h) => h.file)));
     report = { ...report, plaintextSecretFiles: files };
-  } catch {}
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+      console.warn(`[bootstrap] secret scan skipped: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 
   console.log(formatBootstrapReport(report).join("\n"));
   await maybeRunSetup(args, report, options.setupRunner);

@@ -46,10 +46,10 @@ function wait(ms: number): Promise<void> {
 
 async function terminatePosixGroup(child: ChildProcess): Promise<boolean> {
   if (!child.pid) return false;
-  try { process.kill(-child.pid, "SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch {} }
+  try { process.kill(-child.pid, "SIGTERM"); } catch { try { child.kill("SIGTERM"); } catch { /* process already exited */ } }
   await wait(250);
   // Always escalate against the process group. The group may outlive its shell.
-  try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch {} }
+  try { process.kill(-child.pid, "SIGKILL"); } catch { try { child.kill("SIGKILL"); } catch { /* process already exited */ } }
   await wait(50);
   try {
     process.kill(-child.pid, 0);
@@ -190,7 +190,7 @@ export function runManagedCommand(input: {
       if (input.signal) input.signal.removeEventListener("abort", onAbort);
       const terminationConfirmed = termination ? await termination : true;
       if (wslPidFile && !timedOut && !aborted) {
-        try { await execFileAsync("wsl.exe", ["rm", "-f", wslPidFile], { windowsHide: true, timeout: 2_000 }); } catch {}
+        try { await execFileAsync("wsl.exe", ["rm", "-f", wslPidFile], { windowsHide: true, timeout: 2_000 }); } catch { /* best-effort WSL pidfile cleanup */ }
       }
       resolve({
         code: closeCode ?? 1,

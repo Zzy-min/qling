@@ -436,8 +436,8 @@ export async function runBash(
       if (process.platform === "win32" && !settled && exitDrainTimer === undefined) {
         exitDrainTimer = setTimeout(() => {
           if (settled) return;
-          try { proc.stdout?.destroy(); } catch {}
-          try { proc.stderr?.destroy(); } catch {}
+          try { proc.stdout?.destroy(); } catch { /* stream already destroyed */ }
+          try { proc.stderr?.destroy(); } catch { /* stream already destroyed */ }
           cleanup();
           finish(code, signal);
         }, 1500);

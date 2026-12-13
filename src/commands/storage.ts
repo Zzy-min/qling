@@ -9,6 +9,10 @@ interface CleanCandidate {
   reason: string;
 }
 
+function isNotFoundError(err: unknown): boolean {
+  return (err as NodeJS.ErrnoException)?.code === "ENOENT";
+}
+
 async function findCleanCandidates(stateDir: string): Promise<CleanCandidate[]> {
   const cands: CleanCandidate[] = [];
 
@@ -20,7 +24,11 @@ async function findCleanCandidates(stateDir: string): Promise<CleanCandidate[]> 
         cands.push({ path: join(stateDir, e), reason: "runtime temp script" });
       }
     }
-  } catch {}
+  } catch (err) {
+    if (!isNotFoundError(err)) {
+      console.warn(`[storage] failed to inspect ${stateDir}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 
   // 2. cache contents (treat as cleanable for this command)
   const cacheDir = join(stateDir, "cache");
@@ -29,7 +37,11 @@ async function findCleanCandidates(stateDir: string): Promise<CleanCandidate[]> 
     for (const e of entries) {
       cands.push({ path: join(cacheDir, e), reason: "cache item" });
     }
-  } catch {}
+  } catch (err) {
+    if (!isNotFoundError(err)) {
+      console.warn(`[storage] failed to inspect ${cacheDir}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
 
   // 3. empty missions / session-tasks
   for (const sub of ["missions", "session-tasks"]) {
@@ -52,7 +64,11 @@ async function findCleanCandidates(stateDir: string): Promise<CleanCandidate[]> 
         }
         if (allEmpty) cands.push({ path: p, reason: `empty ${sub} tree` });
       }
-    } catch {}
+    } catch (err) {
+      if (!isNotFoundError(err)) {
+        console.warn(`[storage] failed to inspect ${p}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
   }
 
   return cands;

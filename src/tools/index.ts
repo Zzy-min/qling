@@ -44,6 +44,7 @@ type ToolHandler = (
 function lazy(load: () => Promise<unknown>): ToolHandler {
   let handler: ToolHandler | undefined;
   return async (args, context) => {
+    context?.signal?.throwIfAborted();
     handler ??= await load() as ToolHandler;
     context?.signal?.throwIfAborted();
     return handler(args, context);

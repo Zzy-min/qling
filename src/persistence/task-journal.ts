@@ -1,7 +1,14 @@
-import { mkdirSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { createRequire } from "node:module";
+
+let cachedSqlite: typeof import("node:sqlite") | null = null;
+function getSqliteModule(): typeof import("node:sqlite") {
+  cachedSqlite ??= createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+  return cachedSqlite;
+}
 
 export type DurableRunStatus = "running" | "suspended" | "succeeded" | "failed" | "canceled";
 
@@ -78,12 +85,13 @@ function mapEventRow(row: RawEventRow): DurableEventRecord {
 
 export class TaskJournal {
   protected readonly db: DatabaseSync;
+  private closed = false;
 
   constructor(dbPath: string) {
     if (dbPath !== ":memory:") {
       mkdirSync(path.dirname(dbPath), { recursive: true });
     }
-    const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as typeof import("node:sqlite");
+    const { DatabaseSync } = getSqliteModule();
     this.db = new DatabaseSync(dbPath);
     this.db.exec(`
       PRAGMA journal_mode = WAL;
@@ -170,7 +178,11 @@ export class TaskJournal {
       const event: DurableEventRecord = { runId, seq, eventType, payload, createdAt, idempotencyKey: key };
       return { event, deduplicated: false };
     } catch (error) {
-      this.db.exec("ROLLBACK");
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        // SQLite may have already auto-rolled back (e.g. SQLITE_FULL or I/O error); preserve original error.
+      }
       throw error;
     }
   }
@@ -213,6 +225,8 @@ export class TaskJournal {
   }
 
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
     this.db.close();
   }
 
@@ -225,9 +239,117 @@ export class TaskJournal {
   }
 }
 
+interface JournalPoolEntry {
+  journal: TaskJournal;
+  identity: string | null;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+const journalPool = new Map<string, JournalPoolEntry>();
+let journalOpenCount = 0;
+let exitHookRegistered = false;
+
+function fileIdentity(resolvedPath: string): string | null {
+  try {
+    const st = statSync(resolvedPath);
+    return `${st.dev}:${st.ino}`;
+  } catch {
+    return null;
+  }
+}
+
+function isInsideTmpDir(resolvedPath: string): boolean {
+  const tmpRoot = path.resolve(os.tmpdir());
+  const rel = path.relative(tmpRoot, resolvedPath);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function resolveIdlePolicy(resolvedPath: string): number {
+  const raw = process.env.QLING_JOURNAL_IDLE_MS;
+  if (raw !== undefined && raw.trim() !== "") {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.floor(parsed);
+    }
+  }
+  if (process.platform === "win32" && isInsideTmpDir(resolvedPath)) {
+    // Release Windows file handles immediately in temp dirs so synchronous rmSync in tests never hits EBUSY.
+    return 0;
+  }
+  return 30_000;
+}
+
+export function getJournalPoolStats(): { activeConnections: number; openCount: number } {
+  return { activeConnections: journalPool.size, openCount: journalOpenCount };
+}
+
+export function closeJournal(file: string): void {
+  const key = path.resolve(file);
+  const entry = journalPool.get(key);
+  if (!entry) return;
+  if (entry.timer) {
+    clearTimeout(entry.timer);
+    entry.timer = undefined;
+  }
+  journalPool.delete(key);
+  entry.journal.close();
+}
+
+export function closeAllJournals(): void {
+  for (const key of Array.from(journalPool.keys())) {
+    closeJournal(key);
+  }
+}
+
 export function withJournal<T>(file: string, operation: (journal: TaskJournal) => T): T {
-  const journal = new TaskJournal(file);
-  try { return operation(journal); } finally { journal.close(); }
+  if (file === ":memory:") {
+    const journal = new TaskJournal(file);
+    try { return operation(journal); } finally { journal.close(); }
+  }
+
+  if (!exitHookRegistered) {
+    exitHookRegistered = true;
+    process.once("exit", closeAllJournals);
+  }
+
+  const key = path.resolve(file);
+  let entry = journalPool.get(key);
+  if (entry) {
+    if (entry.timer) {
+      clearTimeout(entry.timer);
+      entry.timer = undefined;
+    }
+    const currentId = fileIdentity(key);
+    if (!currentId || currentId !== entry.identity) {
+      closeJournal(key);
+      entry = undefined;
+    }
+  }
+
+  if (!entry) {
+    const journal = new TaskJournal(key);
+    journalOpenCount += 1;
+    entry = { journal, identity: fileIdentity(key) };
+    journalPool.set(key, entry);
+  }
+
+  try {
+    return operation(entry.journal);
+  } finally {
+    entry.identity = fileIdentity(key);
+    const idleMs = resolveIdlePolicy(key);
+    if (idleMs === 0) {
+      closeJournal(key);
+    } else {
+      const captured = entry;
+      captured.timer = setTimeout(() => {
+        if (journalPool.get(key) === captured) {
+          closeJournal(key);
+        }
+      }, idleMs);
+      captured.timer.unref?.();
+    }
+  }
 }
 
 export function checkpoint<T>(run: DurableRunRecord): T {

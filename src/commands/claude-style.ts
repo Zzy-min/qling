@@ -414,7 +414,9 @@ export const diffCommand: SlashCommand = {
             context.writeLine("\n--- full diff (truncated if long) ---");
             context.writeLine(fullText.slice(0, 2000) + (fullText.length > 2000 ? "\n... (truncated)" : ""));
           }
-        } catch {}
+        } catch (err) {
+          context.writeLine(`(无法获取完整 git diff：${err instanceof Error ? err.message : String(err)})`);
+        }
       }
       context.writeLine("边界      : 只读 git status/diff，不修改文件。使用 /diff full 查看内容。");
     } catch {

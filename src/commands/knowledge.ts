@@ -14,13 +14,15 @@ function resolveStateDirForKnowledge(context: any): string | null {
     try {
       const root = agentLoop.getRuntimeRootDir();
       if (root) return root;
-    } catch {}
+    } catch (err) {
+      console.warn(`[knowledge] failed to resolve runtime root dir: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
   const envDir = process.env.QLING_FILE_STATE_DIR;
   if (envDir) return envDir;
   const ctxState = context?.stateDir || context?.workspaceDir;
   if (ctxState) return ctxState;
-  return join(require("os").homedir(), ".qling");
+  return join(homedir(), ".qling");
 }
 
 // P3 完善：中文知识库/RAG 最小闭环
@@ -73,9 +75,19 @@ export function simpleIndex(dir: string, maxFiles = 20): { file: string; chunks:
           results.push({ file: e, chunks });
           count++;
         }
-      } catch {}
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException)?.code;
+        if (code !== "ENOENT" && code !== "EACCES" && code !== "EPERM") {
+          console.warn(`[knowledge] failed to index ${full}: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
     }
-  } catch {}
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code !== "ENOENT" && code !== "EACCES" && code !== "EPERM") {
+      console.warn(`[knowledge] failed to read directory ${dir}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   return results;
 }
 
@@ -128,6 +140,7 @@ export const knowledgeCommand: SlashCommand = {
       context.writeLine(`正在索引: ${target} （中文 chunk 策略：按句/段落，max~400字）`);
       const indexed = simpleIndex(target);
       let totalChunks = 0;
+      let addErrors = 0;
       for (const item of indexed) {
         totalChunks += item.chunks.length;
         if (memoryStore && item.chunks.length) {
@@ -135,11 +148,22 @@ export const knowledgeCommand: SlashCommand = {
             for (const ch of item.chunks.slice(0, 3)) {
               memoryStore.add(`[知识库] ${item.file}: ${ch}`, "knowledge", 0.75, false);
             }
-          } catch {}
+          } catch {
+            addErrors += 1;
+          }
         }
       }
+      if (addErrors > 0) {
+        context.writeLine(`警告：${addErrors} 个文件片段写入内存索引失败。`);
+      }
       if (memoryStore && typeof memoryStore.saveToDisk === "function") {
-        try { await memoryStore.saveToDisk(); } catch {}
+        try {
+          await memoryStore.saveToDisk();
+        } catch (err) {
+          context.writeLine(
+            `警告：写入本地 memory 失败（${err instanceof Error ? err.message : String(err)}），索引结果仅保留在当前会话。`
+          );
+        }
       }
       context.writeLine(`索引完成：${indexed.length} 个文件，${totalChunks} 个 chunk。`);
       context.writeLine("已尝试合并到本地 memory。使用 /knowledge <问题> 查询。");
@@ -163,7 +187,11 @@ export const knowledgeCommand: SlashCommand = {
               context.writeLine(`  ${i + 1}. [${src}] ${snippet}... (置信 ${conf}) 链路: ${chain}`);
             });
           }
-        } catch {}
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+            context.writeLine(`  (本地检索降级：${err instanceof Error ? err.message : String(err)})`);
+          }
+        }
       }
 
       if (!usedRealSearch && memoryStore && typeof memoryStore.search === "function") {
@@ -179,7 +207,9 @@ export const knowledgeCommand: SlashCommand = {
               context.writeLine(`  ${i + 1}. [${src}] ${snippet}... (置信 ${conf}) 链路: ${chain}`);
             });
           }
-        } catch {}
+        } catch (err) {
+          context.writeLine(`  (内存检索降级：${err instanceof Error ? err.message : String(err)})`);
+        }
       }
 
       if (!usedRealSearch) {

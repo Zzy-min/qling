@@ -66,7 +66,9 @@ for (const key of ["fetch", "WebSocket", "EventSource"]) {
       writable: false,
       configurable: false,
     });
-  } catch {}
+  } catch {
+    /* non-configurable global */
+  }
 }
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 let nextId = 1;
