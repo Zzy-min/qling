@@ -223,3 +223,30 @@ test("search_perf: git ls-files fallback works for files search", async () => {
     assert.doesNotMatch(result.output, /ignored\.md/);
   });
 });
+
+test("search_perf: git grep streaming truncates at limit and emits bounded output", async () => {
+  await withTempDir(async (dir) => {
+    mockExecFileHandler = (file, args, _options, cb) => {
+      if (file === "rg") {
+        const err = new Error("rg not found");
+        err.code = "ENOENT";
+        cb(err, "", "");
+      } else if (file === "git" && args.includes("grep")) {
+        const lines = ["a.ts"];
+        for (let i = 1; i <= 50; i++) {
+          lines.push(`${i}:match needle ${i}`);
+        }
+        cb(null, lines.join("\n") + "\n", "");
+      }
+    };
+    const result = await runSearch({
+      pattern: "needle",
+      target: "content",
+      path: dir,
+      limit: 3,
+    });
+    mockExecFileHandler = null;
+    assert.equal(result.is_error, undefined);
+    assert.match(result.output, /3\+ match\(es\)/);
+  });
+});

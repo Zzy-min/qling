@@ -300,6 +300,7 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
         writeStored("qling.recentDocsBySession", nextMap);
         return nextMap;
       });
+      setActiveView("chat");
       setInspectorOpen(true);
       writeStored("qling.inspectorOpen", true);
       setInspectorTab("document");
@@ -314,6 +315,7 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
   }, []);
 
   const openBrowserInSidebar = useCallback((urlOrQuery?: string, newTab = false) => {
+    setActiveView("chat");
     setInspectorOpen(true);
     writeStored("qling.inspectorOpen", true);
     setInspectorTab("browser");
@@ -377,13 +379,13 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
   }, [client]);
 
   const toggleBrowserInSidebar = useCallback(() => {
-    if (inspectorOpen && inspectorTab === "browser") {
+    if (activeView === "chat" && inspectorOpen && inspectorTab === "browser") {
       setInspectorOpen(false);
       writeStored("qling.inspectorOpen", false);
     } else {
       openBrowserInSidebar();
     }
-  }, [inspectorOpen, inspectorTab, openBrowserInSidebar]);
+  }, [activeView, inspectorOpen, inspectorTab, openBrowserInSidebar]);
 
   const appendToComposerDraft = useCallback(
     (snippet: string) => {
@@ -891,6 +893,7 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
       if (decision !== "drop") flush();
       if (frame.type === "browser.command" && decision !== "drop") {
         // Agent 驱动侧边栏网页：切到「网页」Tab 并交给 BrowserPane 执行
+        setActiveView("chat");
         setInspectorOpen(true);
         writeStored("qling.inspectorOpen", true);
         setInspectorTab("browser");

@@ -43,7 +43,7 @@ function normalizeIpLiteral(raw: string): string {
   if (zoneIdx >= 0) {
     host = host.slice(0, zoneIdx);
   }
-  return host;
+  return host.replace(/\.+$/, "");
 }
 
 function parseIpv4Octets(ip: string): [number, number, number, number] | null {
@@ -67,6 +67,9 @@ function classifyIpv4(octets: [number, number, number, number]): IpClassificatio
   }
   if (a === 100 && b >= 64 && b <= 127) {
     return { blocked: true, category: "reserved", reason: "CGNAT 100.64.0.0/10" };
+  }
+  if (a === 198 && (b === 18 || b === 19)) {
+    return { blocked: true, category: "reserved", reason: "benchmarking 198.18.0.0/15" };
   }
   if (
     a === 10 ||
@@ -176,10 +179,16 @@ export function isPrivateOrReservedIp(rawIp: string): IpClassification {
       const embedded = classifyIpv4(hextetsToIpv4(hextets[1], hextets[2]));
       if (embedded.blocked) return embedded;
     }
-    // Teredo 2001:0000::/32 (RFC 4380) embeds XOR-obfuscated client IPv4 in hextets[6..7]
+    // Teredo 2001:0000::/32 (RFC 4380) embeds server IPv4 in hextets[2..3] and XOR-obfuscated client IPv4 in hextets[6..7]
     if (hextets[0] === 0x2001 && hextets[1] === 0x0000) {
+      const server = classifyIpv4(hextetsToIpv4(hextets[2], hextets[3]));
+      if (server.blocked) return server;
       const client = classifyIpv4(hextetsToIpv4(hextets[6] ^ 0xffff, hextets[7] ^ 0xffff));
       if (client.blocked) return client;
+    }
+    // Deprecated site-local fec0::/10
+    if ((hextets[0] & 0xffc0) === 0xfec0) {
+      return { blocked: true, category: "private", reason: "IPv6 site-local fec0::/10" };
     }
     // Link-local fe80::/10
     if ((hextets[0] & 0xffc0) === 0xfe80) {

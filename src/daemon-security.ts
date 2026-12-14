@@ -64,15 +64,29 @@ export async function getOrCreateDaemonToken(stateDir: string): Promise<string> 
   }
 
   const token = randomBytes(32).toString("hex");
+  const tmpPath = `${tokenPath}.${randomBytes(6).toString("hex")}.tmp`;
   let handle: fsp.FileHandle | null = null;
   try {
-    handle = await fsp.open(tokenPath, "wx", 0o600);
+    handle = await fsp.open(tmpPath, "wx", 0o600);
     await handle.writeFile(`${token}\n`, "utf8");
     await handle.sync();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
   } finally {
     await handle?.close();
+  }
+  try {
+    await fsp.link(tmpPath, tokenPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+      await fsp.rm(tmpPath, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    // Existing file: if corrupt/0-byte, atomically replace it via rename so daemon doesn't deadlock.
+    const check = await readValidToken(tokenPath);
+    if (!check) {
+      await fsp.rename(tmpPath, tokenPath);
+    }
+  } finally {
+    await fsp.rm(tmpPath, { force: true }).catch(() => undefined);
   }
   const persisted = await readValidToken(tokenPath);
   if (!persisted) throw new Error("daemon bearer token could not be initialized");
@@ -95,6 +109,7 @@ export function daemonAuthHeaders(stateDir?: string): Record<string, string> {
 }
 
 export function isDaemonRequestAuthorized(req: http.IncomingMessage, expectedToken: string): boolean {
+  if (!expectedToken || !expectedToken.trim()) return false;
   const header = req.headers.authorization ?? "";
   const supplied = /^Bearer\s+(.+)$/i.exec(header)?.[1] ?? "";
   const expectedHash = createHash("sha256").update(expectedToken).digest();
@@ -280,14 +295,13 @@ export function verifyGatewayChallengeResponse(
   if (!input.nonce || !Number.isFinite(input.expiresAt) || input.expiresAt < nowMs) {
     return false;
   }
+  const sig = String(input.signature ?? "");
+  if (!/^[0-9a-f]{64}$/i.test(sig)) {
+    return false;
+  }
   const expected = createHmac("sha256", secret)
     .update(`${input.nonce}:${input.expiresAt}`, "utf8")
     .digest();
-  let provided: Buffer;
-  try {
-    provided = Buffer.from(String(input.signature ?? ""), "hex");
-  } catch {
-    return false;
-  }
+  const provided = Buffer.from(sig, "hex");
   return provided.length === expected.length && timingSafeEqual(provided, expected);
 }

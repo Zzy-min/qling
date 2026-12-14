@@ -282,9 +282,11 @@ async function searchWithGitGrep(
   target: string,
   fileGlob: string | undefined,
   context: number,
-  limit: number
+  limit: number,
+  signal?: AbortSignal
 ): Promise<ToolResult | null> {
   const flags = process.platform === "win32" ? "i" : "";
+  if (signal?.aborted) return null;
   if (target === "files") {
     const child = spawn("git", ["ls-files", "."], {
       cwd: absPath,
@@ -296,11 +298,18 @@ async function searchWithGitGrep(
       child.once("close", done);
     });
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+    const onAbort = () => {
+      lines.close();
+      child.stdout?.destroy();
+      if (child.exitCode === null && !child.killed) child.kill();
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
     const matcher = globToRegExp(pattern, flags);
     const fileMatcher = fileGlob ? globToRegExp(fileGlob, flags) : null;
     const matched: string[] = [];
     try {
       for await (const rawLine of lines) {
+        if (signal?.aborted) break;
         const line = rawLine.trim();
         if (!line) continue;
         const absFile = join(absPath, line);
@@ -311,7 +320,11 @@ async function searchWithGitGrep(
         if (matched.length > limit) break;
       }
       const truncated = matched.length > limit;
-      if (truncated) child.kill();
+      if (truncated) {
+        lines.close();
+        child.stdout?.destroy();
+        child.kill();
+      }
       const code = await exit;
       if (!truncated && code !== 0 && code !== 1) return null;
       if (matched.length === 0) {
@@ -321,7 +334,9 @@ async function searchWithGitGrep(
       const suffix = truncated ? `\n... (truncated at ${limit} results)` : "";
       return toolSuccess(`Found ${truncated ? `${limit}+` : sliced.length} file(s):\n${sliced.join("\n")}${suffix}`);
     } finally {
+      signal?.removeEventListener("abort", onAbort);
       lines.close();
+      child.stdout?.destroy();
       if (child.exitCode === null && !child.killed) child.kill();
     }
   }
@@ -345,37 +360,58 @@ async function searchWithGitGrep(
     child.once("close", done);
   });
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const onAbort = () => {
+    lines.close();
+    child.stdout?.destroy();
+    if (child.exitCode === null && !child.killed) child.kill();
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
   const fileMatcher = fileGlob ? globToRegExp(fileGlob, flags) : null;
   const collected: string[] = [];
   try {
     let currentFile = "";
+    let currentFileAllowed = true;
     let count = 0;
     let remaining = 0;
     for await (const rawLine of lines) {
-      collected.push(rawLine);
+      if (signal?.aborted) break;
       if (!rawLine) {
+        if (currentFile && currentFileAllowed) collected.push("");
         currentFile = "";
+        currentFileAllowed = true;
         continue;
       }
       if (!currentFile) {
         currentFile = rawLine;
+        currentFileAllowed = !fileMatcher || fileMatcher.test(basename(join(absPath, currentFile)));
+        if (currentFileAllowed) collected.push(rawLine);
         continue;
       }
-      if (rawLine === "--") continue;
-      if (fileMatcher && !fileMatcher.test(basename(join(absPath, currentFile)))) continue;
+      if (!currentFileAllowed) continue;
+      if (rawLine === "--") {
+        collected.push("--");
+        continue;
+      }
       const prefix = /^\d+([:-])/.exec(rawLine);
       if (!prefix) continue;
+      collected.push(rawLine.slice(0, prefix[0].length + SEARCH_MAX_LINE_CHARS + 2));
       if (count >= limit && remaining > 0) remaining--;
       if (prefix[1] === ":" && ++count === limit) remaining = context;
       if (count > limit && !remaining) break;
     }
     const truncated = count > limit;
-    if (truncated) child.kill();
+    if (truncated) {
+      lines.close();
+      child.stdout?.destroy();
+      child.kill();
+    }
     const code = await exit;
     if (!truncated && code !== 0 && code !== 1) return null;
     return formatGrep(collected.join("\n"), context, limit, absPath, fileGlob);
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     lines.close();
+    child.stdout?.destroy();
     if (child.exitCode === null && !child.killed) child.kill();
   }
 }

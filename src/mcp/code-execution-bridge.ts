@@ -4,6 +4,7 @@
 // 通过 NDJSON IPC 将多步 MCP 工具调用在沙箱内聚合，显著降低上下文 Token 膨胀。
 // ============================================================
 
+import { randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { watchDeadline } from "../utils/deadline.js";
 import type { KillSwitchController } from "../guard/kill-switch.js";
@@ -28,8 +29,21 @@ export interface McpCodeExecutionResult {
   error?: string;
 }
 
-const WORKER_BOOTSTRAP = `
+function buildWorkerBootstrap(ipcToken: string): string {
+  return `"use strict";
+const IPC_TOKEN = ${JSON.stringify(ipcToken)};
 const Module = require("node:module");
+const _call = Function.prototype.call;
+const _setHas = Set.prototype.has;
+const _strSplit = String.prototype.split;
+const _strTrim = String.prototype.trim;
+const _strReplace = String.prototype.replace;
+const _mapGet = Map.prototype.get;
+const _mapSet = Map.prototype.set;
+const _mapDel = Map.prototype.delete;
+const _Error = Error;
+const _Promise = Promise;
+const _defineProperty = Object.defineProperty;
 const BLOCKED_MODULES = new Set([
   "http", "https", "http2", "net", "tls", "dgram", "dns",
   "child_process", "worker_threads", "cluster",
@@ -38,17 +52,19 @@ const BLOCKED_MODULES = new Set([
   "process", "v8", "repl", "trace_events", "diagnostics_channel", "async_hooks"
 ]);
 function normalizeModuleName(specifier) {
-  return String(specifier || "").split(/[?#]/, 1)[0].trim().replace(/^node:/, "");
+  const raw = _call.call(_strSplit, String(specifier || ""), /[?#]/, 1)[0];
+  const trimmed = _call.call(_strTrim, raw);
+  return _call.call(_strReplace, trimmed, /^node:/, "");
 }
 function isBlockedModule(specifier) {
-  return BLOCKED_MODULES.has(normalizeModuleName(specifier));
+  return _call.call(_setHas, BLOCKED_MODULES, normalizeModuleName(specifier));
 }
 const sendIpc = typeof process.send === "function" ? process.send.bind(process) : null;
 const onIpc = process.on.bind(process, "message");
 const origLoad = Module._load;
 Module._load = function (request, parent, isMain) {
   if (isBlockedModule(request)) {
-    throw new Error("SANDBOX_MODULE_BLOCKED:" + request);
+    throw new _Error("SANDBOX_MODULE_BLOCKED:" + request);
   }
   return origLoad.apply(this, arguments);
 };
@@ -56,7 +72,7 @@ if (typeof Module.registerHooks === "function") {
   Module.registerHooks({
     resolve(specifier, context, nextResolve) {
       if (isBlockedModule(specifier)) {
-        throw new Error("SANDBOX_MODULE_BLOCKED:" + specifier);
+        throw new _Error("SANDBOX_MODULE_BLOCKED:" + specifier);
       }
       return nextResolve(specifier, context);
     }
@@ -66,7 +82,7 @@ if (typeof process.getBuiltinModule === "function") {
   const origGetBuiltin = process.getBuiltinModule.bind(process);
   process.getBuiltinModule = function (name) {
     if (isBlockedModule(name)) {
-      throw new Error("SANDBOX_MODULE_BLOCKED:" + name);
+      throw new _Error("SANDBOX_MODULE_BLOCKED:" + name);
     }
     return origGetBuiltin(name);
   };
@@ -74,8 +90,8 @@ if (typeof process.getBuiltinModule === "function") {
 for (const bindingKey of ["binding", "_linkedBinding"]) {
   if (typeof process[bindingKey] === "function") {
     try {
-      Object.defineProperty(process, bindingKey, {
-        value: (name) => { throw new Error("SANDBOX_BINDING_BLOCKED:" + name); },
+      _defineProperty(process, bindingKey, {
+        value: (name) => { throw new _Error("SANDBOX_BINDING_BLOCKED:" + name); },
         writable: false,
         configurable: false,
       });
@@ -83,16 +99,16 @@ for (const bindingKey of ["binding", "_linkedBinding"]) {
   }
 }
 try {
-  Object.defineProperty(process, "send", {
-    value: () => { throw new Error("SANDBOX_IPC_BLOCKED"); },
+  _defineProperty(process, "send", {
+    value: () => { throw new _Error("SANDBOX_IPC_BLOCKED"); },
     writable: false,
     configurable: false,
   });
 } catch { /* ignore */ }
 for (const key of ["fetch", "WebSocket", "EventSource"]) {
   try {
-    Object.defineProperty(globalThis, key, {
-      value: () => { throw new Error("SANDBOX_NETWORK_BLOCKED:" + key); },
+    _defineProperty(globalThis, key, {
+      value: () => { throw new _Error("SANDBOX_NETWORK_BLOCKED:" + key); },
       writable: false,
       configurable: false,
     });
@@ -104,22 +120,22 @@ let nextId = 1;
 const pending = new Map();
 const mcp = Object.freeze({
   call(serverName, toolName, args = {}) {
-    return new Promise((resolve, reject) => {
+    return new _Promise((resolve, reject) => {
       const id = nextId++;
-      pending.set(id, { resolve, reject });
-      if (sendIpc) sendIpc({ type: "mcp_call", id, serverName, toolName, args });
-      else reject(new Error("SANDBOX_IPC_UNAVAILABLE"));
+      _call.call(_mapSet, pending, id, { resolve, reject });
+      if (sendIpc) sendIpc({ __qlingToken: IPC_TOKEN, type: "mcp_call", id, serverName, toolName, args });
+      else reject(new _Error("SANDBOX_IPC_UNAVAILABLE"));
     });
   }
 });
 onIpc(async (msg) => {
   if (!msg || typeof msg !== "object") return;
   if (msg.type === "mcp_result") {
-    const entry = pending.get(msg.id);
+    const entry = _call.call(_mapGet, pending, msg.id);
     if (!entry) return;
-    pending.delete(msg.id);
+    _call.call(_mapDel, pending, msg.id);
     if (msg.ok) entry.resolve(msg.value);
-    else entry.reject(new Error(msg.error || "MCP call failed"));
+    else entry.reject(new _Error(msg.error || "MCP call failed"));
     return;
   }
   if (msg.type === "run") {
@@ -127,13 +143,14 @@ onIpc(async (msg) => {
       const AsyncFn = Object.getPrototypeOf(async function () {}).constructor;
       const fn = new AsyncFn("mcp", String(msg.code || ""));
       const value = await fn(mcp);
-      if (sendIpc) sendIpc({ type: "done", ok: true, result: value === undefined ? null : value });
+      if (sendIpc) sendIpc({ __qlingToken: IPC_TOKEN, type: "done", ok: true, result: value === undefined ? null : value });
     } catch (err) {
-      if (sendIpc) sendIpc({ type: "done", ok: false, error: err && err.message ? err.message : String(err) });
+      if (sendIpc) sendIpc({ __qlingToken: IPC_TOKEN, type: "done", ok: false, error: err && err.message ? err.message : String(err) });
     }
   }
 });
 `;
+}
 
 export async function executeMcpProgram(
   code: string,
@@ -159,10 +176,11 @@ export async function executeMcpProgram(
   let callsExecuted = 0;
   let rawToolBytes = 0;
 
+  const ipcToken = randomBytes(16).toString("hex");
   return new Promise<McpCodeExecutionResult>((resolve) => {
     const child = spawn(
       process.execPath,
-      ["--permission", "-e", WORKER_BOOTSTRAP],
+      ["--permission", "-e", buildWorkerBootstrap(ipcToken)],
       {
         stdio: ["ignore", "pipe", "pipe", "ipc"],
         env: { NODE_ENV: "qling-mcp-sandbox" },
@@ -279,7 +297,12 @@ export async function executeMcpProgram(
     // drain child stdout so user console output cannot spoof frames or stall the pipe.
     child.stdout?.resume();
     child.on("message", (msg: unknown) => {
-      if (msg && typeof msg === "object" && !Array.isArray(msg)) {
+      if (
+        msg &&
+        typeof msg === "object" &&
+        !Array.isArray(msg) &&
+        (msg as Record<string, unknown>).__qlingToken === ipcToken
+      ) {
         void handleChildMessage(msg as Record<string, unknown>);
       }
     });

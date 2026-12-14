@@ -659,11 +659,24 @@ function collectClaims(input: ClaimInput, targets: DiskTarget[]): ClaimAuditFind
   const hasMutationClaim = hasProseMutationClaim(finalText) || claimedPaths.length > 0;
   const requestedPaths = extractPromptTargetFilePaths(userPrompt);
   if (hasMutationClaim || (userExplicitlyRequiresFileMutation(userPrompt) && !hasHonestPartialOrBlockedReport(finalText))) {
-    const canonical = (target: string) => {
-      const absolute = workspaceDir
-        ? resolveWorkspaceStatePath(workspaceDir, target.replace(/\\/g, "/"))
-        : path.resolve(".", target.replace(/\\/g, "/"));
-      return process.platform === "win32" ? absolute.toLowerCase() : absolute;
+    const canonicalCache = new Map<string, string | null>();
+    const canonical = (target: string): string => {
+      const cached = canonicalCache.get(target);
+      if (cached !== undefined) {
+        if (cached === null) throw new Error("Task state path escapes the authorized workspace");
+        return cached;
+      }
+      try {
+        const absolute = workspaceDir
+          ? resolveWorkspaceStatePath(workspaceDir, target.replace(/\\/g, "/"))
+          : path.resolve(".", target.replace(/\\/g, "/"));
+        const normalized = process.platform === "win32" ? absolute.toLowerCase() : absolute;
+        canonicalCache.set(target, normalized);
+        return normalized;
+      } catch (err) {
+        canonicalCache.set(target, null);
+        throw err;
+      }
     };
     const actualPaths = new Set(successfulMutations.flatMap(item =>
       [...(item.changedPaths ?? []), ...(item.targetPath ? [item.targetPath] : [])]
@@ -805,11 +818,18 @@ export function evaluateTaskResult(input: ResultEvaluationInput): ResultEvaluati
 export async function evaluateTaskResultAsync(input: ResultEvaluationInput): Promise<ResultEvaluationReport> {
   const targets: DiskTarget[] = [];
   const findings = collectClaims(input, targets);
-  for (const target of targets) {
-    try {
-      const info = await stat(target.file);
-      findings.push(...inspectTarget(input, target, info, needsJson(target.file, info) ? await readFile(target.file, "utf8") : undefined));
-    } catch (error) { findings.push(inaccessible(target, error)); }
+  const inspected = await Promise.all(
+    targets.map(async (target) => {
+      try {
+        const info = await stat(target.file);
+        return inspectTarget(input, target, info, needsJson(target.file, info) ? await readFile(target.file, "utf8") : undefined);
+      } catch (error) {
+        return [inaccessible(target, error)];
+      }
+    })
+  );
+  for (const chunk of inspected) {
+    findings.push(...chunk);
   }
   return evaluateAuditedResult(input, findings);
 }

@@ -31,6 +31,8 @@ const SENSITIVE_BASENAMES = new Set([
   ".pypirc",
   ".netrc",
   ".git-credentials",
+  "daemon.token",
+  "kill-switch.json",
 ]);
 
 const SENSITIVE_SUFFIXES = [".pem", ".key", ".p12", ".pfx", ".kdbx"];
@@ -43,6 +45,7 @@ const SENSITIVE_PATH_FRAGMENTS = [
   "/.git/config",
   "/.git/hooks/",
   "/.git/credentials",
+  "/.qling/",
   "/etc/passwd",
   "/etc/shadow",
   "/etc/sudoers",
@@ -69,7 +72,7 @@ function isExecutableOpenTarget(realPath, statMode = 0, platform = process.platf
 function isSensitiveAttachmentPath(realPath) {
   const resolved = path.resolve(String(realPath ?? ""));
   const norm = resolved.replace(/\\/g, "/").toLowerCase();
-  const base = path.posix.basename(norm);
+  const base = path.posix.basename(norm).replace(/[. ]+$/, "");
   if (SENSITIVE_BASENAMES.has(base) || base.startsWith(".env.")) {
     return true;
   }

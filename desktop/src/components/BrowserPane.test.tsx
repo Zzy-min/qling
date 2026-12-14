@@ -1,5 +1,5 @@
 import React from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserPane } from "./BrowserPane";
 
@@ -152,5 +152,27 @@ describe("BrowserPane agent bridge", () => {
     // 交回 Agent 后状态条收起，等待下一次 Agent 动作重新点亮
     fireEvent.click(screen.getByTestId("browser-agent-handback"));
     expect(screen.queryByTestId("browser-agent-bar")).toBeNull();
+  });
+
+  it("keeps Electron webview initial src stable across did-navigate redirects", () => {
+    const { container } = render(
+      <BrowserPane
+        onOpenExternal={vi.fn()}
+        isElectronRuntime={true}
+        pendingNavigation={{ id: 1, target: "https://example.com/start" }}
+      />
+    );
+    const wv = container.querySelector("webview");
+    expect(wv).toBeTruthy();
+    expect(wv?.getAttribute("src")).toBe("https://example.com/start");
+
+    act(() => {
+      const ev = new Event("did-navigate") as Event & { url?: string };
+      ev.url = "https://example.com/redirected";
+      wv?.dispatchEvent(ev);
+    });
+
+    expect(screen.getByTestId("browser-omni-input")).toHaveValue("https://example.com/redirected");
+    expect(wv?.getAttribute("src")).toBe("https://example.com/start");
   });
 });

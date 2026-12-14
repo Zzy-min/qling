@@ -140,7 +140,10 @@ export function checkDangerousWritePath(absPath: string): string | null {
   const logical = matchDangerousPattern(absPath);
   if (logical) return logical;
   const physical = resolvePhysicalPath(absPath);
-  if (physical && physical !== path.resolve(absPath)) {
+  if (physical === null) {
+    return "<unresolved-symlink>";
+  }
+  if (physical !== path.resolve(absPath)) {
     return matchDangerousPattern(physical);
   }
   return null;
@@ -155,16 +158,25 @@ export function checkSensitiveWriteTarget(
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
   options: SensitiveWriteOptions = {}
 ): SensitiveWriteCheck | null {
+  const base = path.basename(absPath);
+  const baseLower = base.toLowerCase().replace(/[. ]+$/, "");
+  const norm = path.resolve(absPath).replace(/\\/g, "/").toLowerCase();
+
+  const physical = resolvePhysicalPath(absPath);
+  if (physical === null) {
+    return {
+      blocked: true,
+      code: "WRITE_SENSITIVE_PATH",
+      reason: `refusing to write through unresolved or dangling symlink '${base}'.`,
+    };
+  }
+
   if (!options.forceBlockSensitive) {
     const allow = String(env.QLING_ALLOW_SENSITIVE_WRITE ?? "").trim().toLowerCase();
     if (allow === "1" || allow === "true" || allow === "yes" || allow === "on") {
       return null;
     }
   }
-
-  const base = path.basename(absPath);
-  const baseLower = base.toLowerCase();
-  const norm = path.resolve(absPath).replace(/\\/g, "/").toLowerCase();
 
   if (SENSITIVE_BASENAME_EXACT.has(baseLower) || baseLower.startsWith(".env.")) {
     return {
@@ -180,7 +192,7 @@ export function checkSensitiveWriteTarget(
       reason: `refusing to write key-like file '${base}'.${options.forceBlockSensitive ? "" : " Set QLING_ALLOW_SENSITIVE_WRITE=1 to override."}`,
     };
   }
-  // 路径中显式 .git/credentials、.git/config、.git/hooks 等
+  // 路径中显式 .git/credentials、.git/config(.worktree)、.git/hooks、.git/modules 等
   if (norm.includes("/.git/credentials") || norm.endsWith("/.git-credentials")) {
     return {
       blocked: true,
@@ -190,8 +202,11 @@ export function checkSensitiveWriteTarget(
   }
   if (
     norm.endsWith("/.git/config") ||
+    norm.endsWith("/.git/config.worktree") ||
     norm.includes("/.git/hooks/") ||
-    norm.endsWith("/.git/hooks")
+    norm.endsWith("/.git/hooks") ||
+    norm.includes("/.git/modules/") ||
+    norm.endsWith("/.git/modules")
   ) {
     return {
       blocked: true,
@@ -199,8 +214,7 @@ export function checkSensitiveWriteTarget(
       reason: "refusing to write git config/hooks (potential command execution).",
     };
   }
-  const physical = resolvePhysicalPath(absPath);
-  return physical && physical !== path.resolve(absPath)
+  return physical !== path.resolve(absPath)
     ? checkSensitiveWriteTarget(physical, env, options)
     : null;
 }
@@ -256,7 +270,7 @@ export function resolveWorkspaceStatePath(workspaceDir: string, ...parts: string
   return target;
 }
 
-function isSubPath(target: string, base: string): boolean {
+export function isSubPath(target: string, base: string): boolean {
   const rel = path.relative(base, target);
   if (rel !== "" && (rel.startsWith("..") || path.isAbsolute(rel))) return false;
   const physicalTarget = resolvePhysicalPath(target);

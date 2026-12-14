@@ -266,3 +266,31 @@ it("repairs a missed delta from a Host snapshot and replays later deltas exactly
   expect(count).toBe(2);
   expect(rpc.mock.calls.some(([method]) => method === "chat.send")).toBe(false);
 });
+
+it("switches back to chat view when opening or toggling the sidebar browser or document from another view", async () => {
+  const { result } = workbenchFixture();
+  await waitFor(() => expect(result.current.loading).toBe(false));
+
+  act(() => result.current.setActiveView("files"));
+  expect(result.current.activeView).toBe("files");
+
+  act(() => result.current.openBrowserInSidebar("https://example.com"));
+  expect(result.current.activeView).toBe("chat");
+  expect(result.current.inspectorOpen).toBe(true);
+  expect(result.current.inspectorTab).toBe("browser");
+
+  act(() => result.current.setActiveView("settings"));
+  act(() => result.current.toggleBrowserInSidebar());
+  expect(result.current.activeView).toBe("chat");
+  expect(result.current.inspectorOpen).toBe(true);
+  expect(result.current.inspectorTab).toBe("browser");
+
+  act(() => result.current.toggleBrowserInSidebar());
+  expect(result.current.inspectorOpen).toBe(false);
+
+  act(() => result.current.setActiveView("files"));
+  act(() => result.current.openDocumentInSidebar("README.md"));
+  expect(result.current.activeView).toBe("chat");
+  expect(result.current.inspectorOpen).toBe(true);
+  expect(result.current.inspectorTab).toBe("document");
+});

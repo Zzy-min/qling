@@ -64,6 +64,7 @@ interface ElectronWebViewElement extends HTMLElement {
   stop: () => void;
   getURL: () => string;
   getTitle: () => string;
+  loadURL?: (url: string) => Promise<void>;
   executeJavaScript: <T = unknown>(code: string, userGesture?: boolean) => Promise<T>;
 }
 
@@ -140,12 +141,17 @@ interface WebViewHostProps {
 const ElectronWebViewHost: React.FC<WebViewHostProps> = React.memo(
   ({ tab, isActive, onRegisterRef, onUpdateMeta }) => {
     const elRef = useRef<ElectronWebViewElement | null>(null);
+    const initialSrcRef = useRef<string>(tab.url);
     const lastRequestedUrl = useRef<string>(tab.url);
+    const domReadyRef = useRef<boolean>(false);
 
     useEffect(() => {
       const wv = elRef.current;
       onRegisterRef(tab.id, wv);
-      return () => onRegisterRef(tab.id, null);
+      return () => {
+        domReadyRef.current = false;
+        onRegisterRef(tab.id, null);
+      };
     }, [tab.id, onRegisterRef]);
 
     useEffect(() => {
@@ -153,7 +159,9 @@ const ElectronWebViewHost: React.FC<WebViewHostProps> = React.memo(
       if (!wv || !tab.url || !isSafeBrowserUrl(tab.url)) return;
       if (lastRequestedUrl.current !== tab.url) {
         lastRequestedUrl.current = tab.url;
-        if (wv.src !== tab.url) {
+        if (domReadyRef.current && typeof wv.loadURL === "function") {
+          void wv.loadURL(tab.url).catch(() => {});
+        } else if (wv.src !== tab.url) {
           wv.src = tab.url;
         }
       }
@@ -174,12 +182,28 @@ const ElectronWebViewHost: React.FC<WebViewHostProps> = React.memo(
         }
       };
 
+      const onDomReady = () => {
+        domReadyRef.current = true;
+      };
+
       const onStartLoading = () => {
         onUpdateMeta(tab.id, { isLoading: true, error: null });
       };
 
       const onStopLoading = () => {
         onUpdateMeta(tab.id, { isLoading: false, ...syncNavCapabilities() });
+      };
+
+      const onFinishLoad = () => {
+        onUpdateMeta(tab.id, { isLoading: false, ...syncNavCapabilities() });
+      };
+
+      const onRenderGone = () => {
+        domReadyRef.current = false;
+        onUpdateMeta(tab.id, {
+          isLoading: false,
+          error: "网页渲染进程已退出，请点击重试",
+        });
       };
 
       const onNavigate = (ev: Event) => {
@@ -212,20 +236,26 @@ const ElectronWebViewHost: React.FC<WebViewHostProps> = React.memo(
         });
       };
 
+      wv.addEventListener("dom-ready", onDomReady);
       wv.addEventListener("did-start-loading", onStartLoading);
       wv.addEventListener("did-stop-loading", onStopLoading);
+      wv.addEventListener("did-finish-load", onFinishLoad);
       wv.addEventListener("did-navigate", onNavigate);
       wv.addEventListener("did-navigate-in-page", onNavigate);
       wv.addEventListener("page-title-updated", onTitleUpdated);
       wv.addEventListener("did-fail-load", onFailLoad);
+      wv.addEventListener("render-process-gone", onRenderGone);
 
       return () => {
+        wv.removeEventListener("dom-ready", onDomReady);
         wv.removeEventListener("did-start-loading", onStartLoading);
         wv.removeEventListener("did-stop-loading", onStopLoading);
+        wv.removeEventListener("did-finish-load", onFinishLoad);
         wv.removeEventListener("did-navigate", onNavigate);
         wv.removeEventListener("did-navigate-in-page", onNavigate);
         wv.removeEventListener("page-title-updated", onTitleUpdated);
         wv.removeEventListener("did-fail-load", onFailLoad);
+        wv.removeEventListener("render-process-gone", onRenderGone);
       };
     }, [tab.id, onUpdateMeta]);
 
@@ -233,7 +263,7 @@ const ElectronWebViewHost: React.FC<WebViewHostProps> = React.memo(
       ref: (node: ElectronWebViewElement | null) => {
         elRef.current = node;
       },
-      src: tab.url,
+      src: initialSrcRef.current,
       partition: "persist:qling-browser",
       webpreferences: "contextIsolation=yes,nodeIntegration=no,sandbox=yes,webSecurity=yes",
       className: "browser-webview-host",

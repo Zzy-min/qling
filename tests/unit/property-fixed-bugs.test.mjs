@@ -385,14 +385,19 @@ describe("Property 12 (I-SM): runStatus only moves along legal canonical transit
   });
 });
 
+import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
+import { writeFileSync, existsSync } from "node:fs";
+const require = createRequire(import.meta.url);
+
 describe("Property 13 (7e53a98): a refusing CUA driver is retried at most once", () => {
-  it("never exceeds one reconnect attempt no matter how often the driver refuses", async () => {
+  it("never exceeds one reconnect attempt and recovers when refusal clears on retry", async () => {
     const { DesktopComputerUseService, DriverRejectionError } = await import(
       "../../dist/desktop/computer-use-service.js"
     );
     const rng = mulberry32(1300);
-    for (let sample = 0; sample < 5; sample += 1) {
-      const refusals = 2 + Math.floor(rng() * 4);
+    for (let sample = 0; sample < 8; sample += 1) {
+      const refusals = sample < 2 ? 1 : 2 + Math.floor(rng() * 4);
       let attempts = 0;
       let closes = 0;
       const driver = {
@@ -416,9 +421,16 @@ describe("Property 13 (7e53a98): a refusing CUA driver is retried at most once",
         onPushEvent: () => {},
         onTakeoverCancelActiveRun: () => false,
       });
-      await assert.rejects(() => svc.listWindows(), /驱动拒绝了 list_windows 请求/);
-      assert.ok(attempts <= 2, `driver was asked ${attempts} times for ${refusals} refusals`);
-      assert.ok(closes <= 1, `driver was reconnected ${closes} times`);
+      if (refusals === 1) {
+        const res = await svc.listWindows();
+        assert.deepEqual(res.windows, []);
+        assert.equal(attempts, 2);
+        assert.equal(closes, 1);
+      } else {
+        await assert.rejects(() => svc.listWindows(), /驱动拒绝了 list_windows 请求/);
+        assert.equal(attempts, 2, `expected exact 1 retry (attempts=2), got ${attempts}`);
+        assert.equal(closes, 1, `expected exact 1 reconnect, got ${closes}`);
+      }
     }
   });
 });
@@ -813,19 +825,24 @@ describe("Property 25-29 (9838beb): SSRF IPv6 transitions, strict sensitive writ
     assert.equal(isBashCommandReadOnly("git log --oneline -n 5"), true);
   });
 
-  it("Property 28 (I-12): sseFrames enforces 8 MiB frame limit for arbitrary providers and calls reader.return()", async () => {
+  it("Property 28 (I-12): sseFrames enforces 8 MiB frame limit across randomized chunk splits and calls reader.return()", async () => {
     const { sseFrames } = await import("../../dist/providers/stream-reader.js");
+    const rng = mulberry32(2800);
     for (const provider of ["", "Chat", "Anthropic", "Responses"]) {
       let returned = false;
-      const huge = new TextEncoder().encode("data: " + "x".repeat(8 * 1024 * 1024 + 16));
+      const totalChars = 8 * 1024 * 1024 + 64;
+      const chunkCount = 4 + Math.floor(rng() * 5);
+      const chunkSize = Math.ceil(totalChars / chunkCount);
+      const payload = new TextEncoder().encode("data: " + "x".repeat(totalChars));
       const stream = {
         [Symbol.asyncIterator]() {
-          let sent = false;
+          let offset = 0;
           return {
             async next() {
-              if (!sent) {
-                sent = true;
-                return { done: false, value: huge };
+              if (offset < payload.byteLength) {
+                const slice = payload.subarray(offset, Math.min(payload.byteLength, offset + chunkSize));
+                offset += slice.byteLength;
+                return { done: false, value: slice };
               }
               return { done: true, value: undefined };
             },
@@ -845,20 +862,144 @@ describe("Property 25-29 (9838beb): SSRF IPv6 transitions, strict sensitive writ
     }
   });
 
-  it("Property 29 (I-5/P9): withJournal rejects PromiseLike callbacks synchronously and caches read statements", async () => {
-    const { withJournal } = await import("../../dist/persistence/task-journal.js");
+  it("Property 29 (I-5/P9): withJournal rejects PromiseLike callbacks synchronously, keeps inUse balanced, and caches read statements", async () => {
+    const { withJournal, TaskJournal } = await import("../../dist/persistence/task-journal.js");
     const dbFile = path.join(os.tmpdir(), `qling-pbt-journal-${Date.now()}.sqlite`);
     try {
       assert.throws(() => withJournal(":memory:", async () => 123), TypeError);
       assert.throws(() => withJournal(dbFile, async () => 123), TypeError);
+      // Confirm inUse was properly decremented after async rejection so subsequent sync calls work.
       withJournal(dbFile, (j) => {
         j.startRun("r1", "s1");
         assert.equal(j.getRun("r1")?.runId, "r1");
         assert.equal(j.listRuns({ sessionId: "s1" }).length, 1);
         assert.deepEqual(j.events("r1"), []);
       });
+      const journal = new TaskJournal(dbFile);
+      let prepares = 0;
+      const origPrepare = journal.db.prepare.bind(journal.db);
+      journal.db.prepare = (sql) => {
+        prepares += 1;
+        return origPrepare(sql);
+      };
+      try {
+        journal.getRun("r1");
+        journal.listRuns({ sessionId: "s1" });
+        journal.events("r1");
+        const warmed = prepares;
+        journal.getRun("r1");
+        journal.listRuns({ sessionId: "s1" });
+        journal.events("r1");
+        assert.equal(prepares, warmed, "repeated TaskJournal reads must reuse cached statements");
+      } finally {
+        journal.close();
+      }
     } finally {
       await fs.rm(dbFile, { force: true });
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// P30-P33: properties derived from the post-6a5bb75 invariant audit.
+// ---------------------------------------------------------------------------
+
+describe("Property 30-33 (post-6a5bb75): attachment-guard, state-lock, SSRF IPv6/Teredo & tool-masking", () => {
+  it("Property 30 (I-2): attachment-guard blocks all denylisted exts, POSIX exec bits, sensitive paths & sibling prefixes", () => {
+    const guard = require("../../desktop/electron/attachment-guard.cjs");
+    const rng = mulberry32(3000);
+    for (const ext of guard.EXECUTABLE_OPEN_DENYLIST) {
+      const mixed = ext.split("").map((c) => (rng() < 0.5 ? c.toUpperCase() : c)).join("");
+      assert.equal(guard.isExecutableOpenTarget(`/tmp/f${mixed}`, 0o644, rng() < 0.5 ? "linux" : "win32").blocked, true);
+    }
+    const safeExts = [".txt", ".md", ".png", ".pdf", ".json"];
+    for (let i = 0; i < 200; i++) {
+      const mode = Math.floor(rng() * 0o1000);
+      const ext = safeExts[i % safeExts.length];
+      assert.equal(guard.isExecutableOpenTarget(`/tmp/d${i}${ext}`, mode, "linux").blocked, (mode & 0o111) !== 0);
+      assert.equal(guard.isExecutableOpenTarget(`/tmp/d${i}${ext}`, mode, "win32").blocked, false);
+    }
+    const base = path.join(os.tmpdir(), "qling-root");
+    for (let i = 0; i < 100; i++) {
+      const tag = `x${Math.floor(rng() * 1e6)}`;
+      assert.equal(guard.isPathWithinAuthorizedRoots(path.join(base, tag, "a.txt"), [base]), true);
+      assert.equal(guard.isPathWithinAuthorizedRoots(`${base}-${tag}/a.txt`, [base]), false);
+    }
+  });
+
+  it("Property 31 (I-1): withStateLock enforces orphanGraceMs, reclaims dead PIDs & verifies token on release", async (t) => {
+    const { withStateLock } = await import("../../ee/dist/state-lock.js");
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "qling-p31-lock-"));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const graceMs = 200;
+    for (const [i, age] of [20, 80, 260, 600].entries()) {
+      const target = path.join(root, `state-${i}.json`);
+      const lockDir = `${target}.lock`;
+      await fs.mkdir(lockDir, { recursive: true });
+      if (i % 2 === 1) await fs.writeFile(path.join(lockDir, "owner.json"), "{corrupt", "utf8");
+      const mtime = new Date(Date.now() - age);
+      await fs.utimes(lockDir, mtime, mtime);
+      if (age < graceMs - 40) {
+        assert.throws(() => withStateLock(target, () => "no", { timeoutMs: 25, orphanGraceMs: graceMs }), /EEXIST/);
+        await fs.rm(lockDir, { recursive: true, force: true });
+      } else {
+        assert.equal(withStateLock(target, () => `ok-${i}`, { timeoutMs: 300, orphanGraceMs: graceMs }), `ok-${i}`);
+      }
+    }
+    const dead = spawnSync(process.execPath, ["-e", "process.exit(0)"], { windowsHide: true });
+    const deadTarget = path.join(root, "dead.json");
+    await fs.mkdir(`${deadTarget}.lock`, { recursive: true });
+    await fs.writeFile(path.join(`${deadTarget}.lock`, "owner.json"), JSON.stringify({ pid: dead.pid, token: "d", startedAt: Date.now() }));
+    assert.equal(withStateLock(deadTarget, () => "reclaimed", { timeoutMs: 200, orphanGraceMs: 60_000 }), "reclaimed");
+
+    const tokTarget = path.join(root, "token.json");
+    withStateLock(tokTarget, (dir) => {
+      writeFileSync(path.join(dir, "owner.json"), JSON.stringify({ pid: process.pid, token: "successor", startedAt: Date.now() }));
+    });
+    assert.equal(existsSync(`${tokTarget}.lock`), true);
+    await fs.rm(`${tokTarget}.lock`, { recursive: true, force: true });
+  });
+
+  it("Property 32 (I-7/I-8): SSRF blocks private/reserved IPv4 across Teredo, 6to4, NAT64, mapped/compat IPv6 & rebinding", async () => {
+    const { isPrivateOrReservedIp, resolveSafeHttpUrl } = await import("../../dist/utils/ssrf-guard.js");
+    const rng = mulberry32(3200);
+    const b = () => Math.floor(rng() * 256);
+    const gens = [
+      () => [10, b(), b(), b()], () => [127, b(), b(), b()], () => [169, 254, b(), b()],
+      () => [172, 16 + Math.floor(rng() * 16), b(), b()], () => [192, 168, b(), b()],
+      () => [100, 64 + Math.floor(rng() * 64), b(), b()], () => [0, b(), b(), b()],
+      () => [198, 18 + (rng() < 0.5 ? 0 : 1), b(), b()], () => [224 + Math.floor(rng() * 32), b(), b(), b()],
+    ];
+    for (let i = 0; i < 80; i++) {
+      const [a, x, c, d] = gens[i % gens.length]();
+      const dot = `${a}.${x}.${c}.${d}`;
+      const hi = ((a << 8) | x).toString(16).padStart(4, "0");
+      const lo = ((c << 8) | d).toString(16).padStart(4, "0");
+      const tHi = (((a << 8) | x) ^ 0xffff).toString(16).padStart(4, "0");
+      const tLo = (((c << 8) | d) ^ 0xffff).toString(16).padStart(4, "0");
+      for (const raw of [`::ffff:${dot}`, `::ffff:${hi}:${lo}`, `::${dot}`, `::ffff:0:${dot}`, `64:ff9b::${dot}`, `64:ff9b:1::${dot}`, `2002:${hi}:${lo}::1`, `2001:0000:4136:e378:8000:63bf:${tHi}:${tLo}`]) {
+        assert.equal(isPrivateOrReservedIp(rng() < 0.3 ? `[${raw.toUpperCase()}%eth0]` : raw).blocked, true, raw);
+      }
+    }
+    assert.equal(isPrivateOrReservedIp("2001:0000:0808:0808:8000:63bf:f7f7:f7f7").blocked, false);
+    await assert.rejects(() => resolveSafeHttpUrl("https://rebind.example/", { allowLoopback: true, lookupFn: async () => [{ address: "::ffff:7f00:1", family: 6 }] }), /SSRF_BLOCKED/);
+  });
+
+  it("Property 33 (I-3): tool-masking rejects dangerous git/find/rg flags and global git overrides", () => {
+    const rng = mulberry32(3300);
+    const gitSubs = ["status", "log", "diff", "show", "grep", "blame"];
+    const badGit = [(s) => `-o${s}`, (s) => `-nO${s}`, (s) => `--output=${s}`, (s) => `--open-files=${s}`, () => `--ext-diff`, () => `--textconv`];
+    const badFind = ["-exec", "-execdir", "-ok", "-delete", "-fprint"];
+    const badRg = ["--pre=sh", "--pre-glob=*.txt", "--replace=x", "-z"];
+    for (let i = 0; i < 120; i++) {
+      const sub = gitSubs[i % gitSubs.length];
+      const tok = `p${Math.floor(rng() * 10000)}.txt`;
+      const cmd = `git ${sub} ${badGit[i % badGit.length](tok)}`;
+      assert.equal(isBashCommandReadOnly(cmd), false, cmd);
+      assert.equal(isBashCommandReadOnly(`git -c core.pager=${tok} ${sub}`), false);
+      assert.equal(isBashCommandReadOnly(`find src ${badFind[i % badFind.length]} ${tok}`), false);
+      assert.equal(isBashCommandReadOnly(`rg ${badRg[i % badRg.length]} needle src`), false);
+    }
+    assert.equal(isBashCommandReadOnly("git log --oneline -n 10"), true);
   });
 });

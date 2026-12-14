@@ -198,6 +198,10 @@ const ChatMessageRow: React.FC<{
     onOpenExternal,
     onOpenFile,
   }) => {
+    const handleRetry = useCallback(() => {
+      void onRegenerate();
+    }, [onRegenerate]);
+
     if (msg.role === "user") {
       return (
         <div className="msg-group" data-testid="chat-msg-user">
@@ -284,7 +288,7 @@ const ChatMessageRow: React.FC<{
           {msg.toolCalls && msg.toolCalls.length > 0 ? (
             <ToolCallStack
               toolCalls={msg.toolCalls}
-              onRetry={!isRunning ? () => void onRegenerate() : undefined}
+              onRetry={!isRunning ? handleRetry : undefined}
               onOpenFile={onOpenFile}
             />
           ) : null}
@@ -404,13 +408,15 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
   // Smoothly keep pinned to bottom during active streaming when user is near bottom
   const lastMsg = session.messages[session.messages.length - 1];
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    if (!stickToBottomRef.current) return;
-    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    if (distanceFromBottom < 180) {
-      el.scrollTop = el.scrollHeight;
-    }
+    const raf = requestAnimationFrame(() => {
+      const el = scrollRef.current;
+      if (!el || !stickToBottomRef.current) return;
+      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (distanceFromBottom < 180) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
   }, [session.messages.length, lastMsg?.content.length, lastMsg?.toolCalls?.length, session.pendingApprovals.length]);
 
   const totalMessages = session.messages.length;
@@ -565,22 +571,25 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
               </div>
             ) : null}
 
-            {displayedMessages.map((msg, index) => (
-              <ChatMessageRow
-                key={msg.id}
-                msg={msg}
-                isLast={index === displayedMessages.length - 1}
-                isRunning={isRunning}
-                sessionRunStatus={session.runStatus}
-                copied={copiedId === msg.id}
-                onCopy={handleCopy}
-                onDraftChange={onDraftChange}
-                onRegenerate={onRegenerate}
-                onRewind={onRewind}
-                onOpenExternal={onOpenExternal}
-                onOpenFile={onOpenFile}
-              />
-            ))}
+            {displayedMessages.map((msg, index) => {
+              const isLast = index === displayedMessages.length - 1;
+              return (
+                <ChatMessageRow
+                  key={msg.id}
+                  msg={msg}
+                  isLast={isLast}
+                  isRunning={isLast ? isRunning : false}
+                  sessionRunStatus={isLast ? session.runStatus : "idle"}
+                  copied={copiedId === msg.id}
+                  onCopy={handleCopy}
+                  onDraftChange={onDraftChange}
+                  onRegenerate={onRegenerate}
+                  onRewind={onRewind}
+                  onOpenExternal={onOpenExternal}
+                  onOpenFile={onOpenFile}
+                />
+              );
+            })}
 
             {session.pendingApprovals.map((appr) => (
               <ApprovalCard

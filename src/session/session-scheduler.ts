@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, openSync, writeFileSync, fsyncSync
 import { atomicWriteTextSync, stateFileStamp } from "../persistence/atomic-json.js";
 import Database from "better-sqlite3";
 import * as path from "path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 export type SessionTaskKind = "loop";
 export type SessionTaskMode = "fixed" | "default";
@@ -82,7 +82,14 @@ export class SessionScheduler {
 
   constructor(options: SessionSchedulerOptions) {
     this.tasksDir = path.join(options.stateDir, "session-tasks");
-    this.stateFile = path.join(this.tasksDir, `${options.sessionId}.json`);
+    const cleaned = options.sessionId.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "_");
+    const digest = createHash("sha256").update(options.sessionId).digest("hex").slice(0, 8);
+    const safeSession = !cleaned
+      ? `session-${digest}`
+      : cleaned !== options.sessionId || cleaned.length > 80
+        ? `${cleaned.slice(0, 80)}-${digest}`
+        : cleaned;
+    this.stateFile = path.join(this.tasksDir, `${safeSession}.json`);
     this.claimDir = path.join(this.tasksDir, "claims");
     this.onDue = options.onDue ?? (async () => {});
     this.clock = options.clock ?? (() => Date.now());
@@ -382,25 +389,40 @@ export class SessionScheduler {
   }
 
   private claimFile(taskId: string): string {
-    const safe = taskId.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 120) || "task";
-    return path.join(this.claimDir, `${safe}.claim`);
+    const cleaned = taskId.replace(/[^A-Za-z0-9._-]/g, "_");
+    if (cleaned && cleaned === taskId && cleaned.length <= 120) {
+      return path.join(this.claimDir, `${cleaned}.claim`);
+    }
+    const safe = cleaned.slice(0, 96) || "task";
+    const digest = createHash("sha256").update(taskId).digest("hex").slice(0, 12);
+    return path.join(this.claimDir, `${safe}-${digest}.claim`);
   }
 
   /** Atomic claim publication, called only while holding the session state lock. */
   private acquireClaim(taskId: string, attemptId: string, now: number): boolean {
     mkdirSync(this.claimDir, { recursive: true });
+    const claimPath = this.claimFile(taskId);
     let fd: number;
     try {
-      fd = openSync(this.claimFile(taskId), "wx", 0o600);
+      fd = openSync(claimPath, "wx", 0o600);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
       throw error;
     }
+    let committed = false;
     try {
       writeFileSync(fd, JSON.stringify({ taskId, attemptId, ownerId: this.ownerId, claimedAt: now }), "utf8");
       fsyncSync(fd);
+      committed = true;
     } finally {
       closeSync(fd);
+      if (!committed) {
+        try {
+          rmSync(claimPath, { force: true });
+        } catch {
+          // ignore cleanup failure
+        }
+      }
     }
     return true;
   }

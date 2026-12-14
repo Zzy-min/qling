@@ -74,7 +74,26 @@ const READONLY_GIT_BRANCH_FLAGS = new Set([
 ]);
 
 const GIT_BRANCH_QUERY_FLAGS = new Set(["-l", "--list", "--contains", "--points-at", "--merged", "--no-merged"]);
-const GIT_TAG_QUERY_FLAGS = new Set(["-l", "--list", "--contains", "--points-at", "--merged", "--no-merged"]);
+const READONLY_GIT_TAG_FLAGS = new Set([
+  "-l",
+  "--list",
+  "-n",
+  "--sort",
+  "--contains",
+  "--no-contains",
+  "--merged",
+  "--no-merged",
+  "--points-at",
+  "--format",
+  "--column",
+  "--no-column",
+  "--ignore-case",
+  "-i",
+  "--color",
+  "--no-color",
+  "--omit-empty",
+]);
+const GIT_TAG_QUERY_FLAGS = new Set(["-l", "--list", "--contains", "--no-contains", "--points-at", "--merged", "--no-merged"]);
 
 const PLAN_READONLY_COMPUTER_ACTIONS = new Set(["list_windows", "capture", "wait"]);
 
@@ -102,8 +121,8 @@ export function isBashCommandReadOnly(cmd: string): boolean {
     if (
       rest.some(
         (tok) =>
-          /^-(?:o|O)/.test(tok) ||
-          /^--(?:output|open-files-in-pager|ext-diff|textconv)(?:=|$)/.test(tok)
+          /^-[^-]*[oO]/.test(tok) ||
+          /^--(?:out|open-f|ext-d|textc)/.test(tok)
       )
     ) {
       return false;
@@ -134,6 +153,7 @@ export function isBashCommandReadOnly(cmd: string): boolean {
       for (const tok of rest) {
         if (tok.startsWith("-")) {
           const flagName = tok.split("=")[0] ?? tok;
+          if (!READONLY_GIT_TAG_FLAGS.has(flagName)) return false;
           if (GIT_TAG_QUERY_FLAGS.has(flagName)) hasQueryFlag = true;
         } else {
           hasPositional = true;

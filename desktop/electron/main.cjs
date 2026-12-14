@@ -74,7 +74,15 @@ let isQuitting = false;
 const mainWindows = new Set();
 const pickedAttachments = new WeakMap();
 const requiresReconnect = new WeakSet();
-const authorizedWorkspaceRoots = new Set([INITIAL_WORKSPACE, INITIAL_STATE_DIR]);
+const authorizedWorkspaceRoots = new Set([
+  (() => {
+    try {
+      return fs.realpathSync(INITIAL_WORKSPACE);
+    } catch {
+      return INITIAL_WORKSPACE;
+    }
+  })(),
+]);
 
 app.setName(APP_NAME);
 if (SMOKE_MODE) {
@@ -690,6 +698,8 @@ function setupSecurityGuards() {
 
   const browserSession = session.fromPartition(BROWSER_PARTITION);
   if (browserSession) {
+    const cleanUa = browserSession.getUserAgent().replace(/\s*Electron\/[^\s]+/i, "");
+    if (cleanUa) browserSession.setUserAgent(cleanUa);
     browserSession.setPermissionRequestHandler((_wc, _permission, callback) => {
       callback(false);
     });
@@ -764,6 +774,7 @@ function setupIpcHandlers() {
       if (!filePath || !isSafeLocalRevealPath(filePath)) continue;
       try {
         const realPath = await fsp.realpath(filePath);
+        if (isSensitiveAttachmentPath(realPath)) continue;
         const info = await fsp.lstat(realPath);
         if (!info.isFile()) continue;
         const ext = path.extname(realPath).toLowerCase();

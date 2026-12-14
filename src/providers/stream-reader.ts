@@ -63,7 +63,11 @@ export async function* sseFrames(
   } finally {
     if (timer) clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
-    void reader.return?.().catch(() => {});
+    try {
+      void reader.return?.().catch(() => {});
+    } catch {
+      /* preserve primary stream error */
+    }
     stream.destroy?.();
   }
 }

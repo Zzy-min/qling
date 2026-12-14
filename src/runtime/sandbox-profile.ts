@@ -6,6 +6,7 @@ import * as path from "path";
 import {
   getRuntimeRootsFromEnv,
   isPathAllowedForWrite,
+  isSubPath,
   isWithinAllowedRoots,
   resolveEffectiveWorkspace,
   resolveWriteSandboxMode,
@@ -134,11 +135,6 @@ export function isBashCwdAllowed(
   // 宽松：若未设置 QLING_WORKSPACE_DIR，允许 process.cwd 子树已覆盖；
   // 另允许 state/cache 以便工具缓存目录执行
   return isWithinAllowedRoots(target, roots);
-}
-
-function isSubPath(target: string, base: string): boolean {
-  const rel = path.relative(path.resolve(base), path.resolve(target));
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
 }
 
 export function sandboxProfileSummary(profile: SandboxProfile = resolveSandboxProfile()): string {

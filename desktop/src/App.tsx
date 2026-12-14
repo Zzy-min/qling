@@ -374,7 +374,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
         sidebarOpen={wb.sidebarOpen}
         inspectorOpen={wb.inspectorOpen}
         inspectorBadgeCount={inspectorBadgeCount}
-        browserActive={wb.inspectorOpen && wb.inspectorTab === "browser"}
+        browserActive={wb.activeView === "chat" && wb.inspectorOpen && wb.inspectorTab === "browser"}
         theme={wb.theme}
         resolvedTheme={wb.resolvedTheme}
         onToggleSidebar={wb.toggleSidebar}
@@ -409,7 +409,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
               computerUseStreaming={Boolean(wb.computerUseState?.streaming)}
               workspaceDir={wb.workspaceDir}
               gitBranch={wb.gitBranch}
-              browserActive={wb.inspectorOpen && wb.inspectorTab === "browser"}
+              browserActive={wb.activeView === "chat" && wb.inspectorOpen && wb.inspectorTab === "browser"}
               onSelectView={wb.setActiveView}
               onNewSession={() => void wb.createSession()}
               onSelectSession={(id) => void wb.selectSession(id)}

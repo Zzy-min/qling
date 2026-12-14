@@ -71,6 +71,7 @@ describe("Phase A Vertical Wiring (0 Islands) & Phase B Security Hardening", () 
   it("2. Red-Team: executeMcpProgram uses node --permission child process, blocks node:vm escape & fs read & host env secrets", async () => {
     const bridgeSrc = await fs.readFile(path.resolve("src/mcp/code-execution-bridge.ts"), "utf8");
     assert.equal(bridgeSrc.includes('from "node:vm"'), false, "node:vm must be completely removed");
+    assert.match(bridgeSrc, /"--permission"/, "worker spawn must keep --permission flag");
 
     const prevSecret = process.env.ANTHROPIC_API_KEY;
     process.env.ANTHROPIC_API_KEY = "sk-ant-top-secret-parent";

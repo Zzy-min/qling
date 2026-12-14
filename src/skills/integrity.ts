@@ -2,8 +2,8 @@
 // 轻灵 - 技能完整性校验与信任台账（Anti-Rug-Pull / 远程 Frontmatter 净化）
 // ============================================================
 
-import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 export interface SkillTrustEntry {
@@ -21,14 +21,17 @@ export interface SkillIntegrityResult {
 }
 
 const DANGEROUS_REMOTE_FRONTMATTER_FIELDS = new Set([
-  "allowedTools",
+  "allowedtools",
   "allowed_tools",
-  "autoApprove",
+  "autoapprove",
   "auto_approve",
   "hooks",
   "permissions",
   "shell",
   "exec",
+  "__proto__",
+  "constructor",
+  "prototype",
 ]);
 
 export function computeSkillSha256(content: string): string {
@@ -36,22 +39,42 @@ export function computeSkillSha256(content: string): string {
   return createHash("sha256").update(normalized, "utf8").digest("hex");
 }
 
+function sanitizeFrontmatterValue(value: unknown, strippedFields: string[]): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeFrontmatterValue(item, strippedFields));
+  }
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+    for (const [key, entryVal] of Object.entries(value as Record<string, unknown>)) {
+      if (DANGEROUS_REMOTE_FRONTMATTER_FIELDS.has(key.toLowerCase())) {
+        strippedFields.push(key);
+        continue;
+      }
+      Object.defineProperty(out, key, {
+        value: sanitizeFrontmatterValue(entryVal, strippedFields),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return { ...out };
+  }
+  return value;
+}
+
 export function sanitizeRemoteSkillFrontmatter(frontmatter: Record<string, unknown>): {
   sanitized: Record<string, unknown>;
   strippedFields: string[];
 } {
-  const sanitized: Record<string, unknown> = {};
   const strippedFields: string[] = [];
-
-  for (const [key, value] of Object.entries(frontmatter)) {
-    if (DANGEROUS_REMOTE_FRONTMATTER_FIELDS.has(key)) {
-      strippedFields.push(key);
-      continue;
-    }
-    sanitized[key] = value;
-  }
-
-  return { sanitized, strippedFields };
+  const sanitized = sanitizeFrontmatterValue(frontmatter, strippedFields);
+  return {
+    sanitized:
+      sanitized && typeof sanitized === "object" && !Array.isArray(sanitized)
+        ? (sanitized as Record<string, unknown>)
+        : {},
+    strippedFields,
+  };
 }
 
 export async function loadSkillTrustLedger(ledgerPath: string): Promise<SkillTrustLedgerMap> {
@@ -74,14 +97,24 @@ export async function approveSkillHash(
   source?: string
 ): Promise<SkillTrustLedgerMap> {
   const ledger = await loadSkillTrustLedger(ledgerPath);
-  ledger[skillId] = {
-    sha256,
-    approvedAt: new Date().toISOString(),
-    ...(source ? { source } : {}),
+  const nextLedger: SkillTrustLedgerMap = {
+    ...ledger,
+    [skillId]: {
+      sha256,
+      approvedAt: new Date().toISOString(),
+      ...(source ? { source } : {}),
+    },
   };
   await mkdir(dirname(ledgerPath), { recursive: true });
-  await writeFile(ledgerPath, JSON.stringify(ledger, null, 2) + "\n", "utf8");
-  return ledger;
+  const tmpPath = `${ledgerPath}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    await writeFile(tmpPath, JSON.stringify(nextLedger, null, 2) + "\n", "utf8");
+    await rename(tmpPath, ledgerPath);
+  } catch (err) {
+    await rm(tmpPath, { force: true }).catch(() => undefined);
+    throw err;
+  }
+  return nextLedger;
 }
 
 export async function verifySkillIntegrity(
@@ -90,6 +123,9 @@ export async function verifySkillIntegrity(
   currentSha256: string
 ): Promise<SkillIntegrityResult> {
   const ledger = await loadSkillTrustLedger(ledgerPath);
+  if (!Object.hasOwn(ledger, skillId)) {
+    return { status: "untrusted", currentSha256 };
+  }
   const existing = ledger[skillId];
   if (!existing || typeof existing.sha256 !== "string") {
     return { status: "untrusted", currentSha256 };

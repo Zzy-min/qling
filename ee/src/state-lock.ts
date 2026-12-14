@@ -45,19 +45,57 @@ function isStaleLock(lockDir: string, orphanGraceMs: number): boolean {
   }
 }
 
-function tryReclaimStaleLock(lockDir: string): boolean {
-  const tombstone = `${lockDir}.stale.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+function tryReclaimStaleLock(lockDir: string, orphanGraceMs: number): boolean {
+  const reclaimLock = `${lockDir}.reclaim`;
   try {
-    fs.renameSync(lockDir, tombstone);
+    fs.mkdirSync(reclaimLock);
   } catch {
+    try {
+      const st = fs.statSync(reclaimLock);
+      if (Date.now() - st.mtimeMs >= Math.max(200, orphanGraceMs)) {
+        fs.rmSync(reclaimLock, { recursive: true, force: true });
+      }
+    } catch {
+      // ignore
+    }
     return false;
   }
   try {
-    fs.rmSync(tombstone, { recursive: true, force: true });
-  } catch {
-    // Best effort cleanup of tombstone; original lock slot is already freed.
+    let beforeIno: number | bigint;
+    try {
+      beforeIno = fs.statSync(lockDir).ino;
+    } catch {
+      return false;
+    }
+    if (!isStaleLock(lockDir, orphanGraceMs)) {
+      return false;
+    }
+    try {
+      if (fs.statSync(lockDir).ino !== beforeIno) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+    const tombstone = `${lockDir}.stale.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`;
+    try {
+      fs.renameSync(lockDir, tombstone);
+    } catch {
+      return false;
+    }
+    try {
+      fs.rmSync(tombstone, { recursive: true, force: true });
+    } catch {
+      // Best effort cleanup of tombstone; original lock slot is already freed.
+    }
+    return true;
+  } finally {
+    try {
+      fs.rmSync(reclaimLock, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
   }
-  return true;
 }
 
 export function withStateLock<T>(
@@ -81,7 +119,7 @@ export function withStateLock<T>(
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "EEXIST") throw error;
-      if (isStaleLock(lock, orphanGraceMs) && tryReclaimStaleLock(lock)) {
+      if (isStaleLock(lock, orphanGraceMs) && tryReclaimStaleLock(lock, orphanGraceMs)) {
         continue;
       }
       if (Date.now() >= deadline) throw error;
@@ -89,21 +127,36 @@ export function withStateLock<T>(
     }
   }
 
+  let acquiredIno: number | bigint | undefined;
+  try {
+    acquiredIno = fs.statSync(lock).ino;
+  } catch {
+    acquiredIno = undefined;
+  }
+
   let ownerWritten = false;
   try {
+    const tmpOwner = path.join(lock, `owner.${token}.tmp`);
     fs.writeFileSync(
-      ownerFile,
+      tmpOwner,
       JSON.stringify({ pid: process.pid, token, startedAt: Date.now() }),
       "utf8"
     );
+    fs.renameSync(tmpOwner, ownerFile);
     ownerWritten = true;
     return action(lock);
   } finally {
-    let stillOwned = !ownerWritten;
+    let stillOwned = false;
     if (ownerWritten) {
       try {
         const meta = JSON.parse(fs.readFileSync(ownerFile, "utf8")) as Partial<LockOwnerMeta>;
         stillOwned = meta.token === token;
+      } catch {
+        stillOwned = false;
+      }
+    } else if (acquiredIno !== undefined) {
+      try {
+        stillOwned = fs.statSync(lock).ino === acquiredIno;
       } catch {
         stillOwned = false;
       }

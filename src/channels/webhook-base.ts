@@ -87,8 +87,8 @@ export abstract class WebhookBase<T extends Options> {
       lookupFn: this.options.lookupFn,
     });
     const { url, body } = this.sign(pinned.url.toString(), payload);
-    if (new URL(url).hostname !== pinned.url.hostname) {
-      throw new Error(`${this.provider} webhook signed URL changed hostname`);
+    if (new URL(url).origin !== pinned.url.origin) {
+      throw new Error(`${this.provider} webhook signed URL changed origin`);
     }
     const lookup = pinned.pinnedAddress
       ? createPinnedLookup(pinned.pinnedAddress, pinned.family ?? 4)
@@ -102,6 +102,7 @@ export abstract class WebhookBase<T extends Options> {
       const resp = await axios.post(url, body, {
         timeout: this.options.timeoutMs ?? 10_000,
         maxRedirects: 0,
+        proxy: false,
         validateStatus: () => true,
         ...(httpAgent ? { httpAgent } : {}),
         ...(httpsAgent ? { httpsAgent } : {}),

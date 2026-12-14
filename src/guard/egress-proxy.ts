@@ -32,6 +32,8 @@ export interface ZeroCredentialEgressProxyOptions {
   allowPrivateNetwork?: boolean;
   lookupFn?: DnsLookupFn;
   maxAuditEntries?: number;
+  maxRequestBodyBytes?: number;
+  upstreamTimeoutMs?: number;
 }
 
 function matchHostPattern(hostname: string, pattern: string): boolean {
@@ -204,9 +206,25 @@ export class ZeroCredentialEgressProxy {
       return;
     }
 
+    const maxBodyBytes = this.options.maxRequestBodyBytes ?? 10 * 1024 * 1024;
+    const declaredLen = Number(req.headers["content-length"]);
+    if (Number.isFinite(declaredLen) && declaredLen > maxBodyBytes) {
+      req.resume();
+      this.sendJsonError(res, 413, "BODY_TOO_LARGE", `Request body exceeds ${maxBodyBytes} bytes`);
+      return;
+    }
+
     const bodyChunks: Buffer[] = [];
+    let bodyBytes = 0;
     for await (const chunk of req) {
-      bodyChunks.push(typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk as Uint8Array));
+      const buf = typeof chunk === "string" ? Buffer.from(chunk) : Buffer.from(chunk as Uint8Array);
+      bodyBytes += buf.byteLength;
+      if (bodyBytes > maxBodyBytes) {
+        req.resume();
+        this.sendJsonError(res, 413, "BODY_TOO_LARGE", `Request body exceeds ${maxBodyBytes} bytes`);
+        return;
+      }
+      bodyChunks.push(buf);
     }
     const reqBody = Buffer.concat(bodyChunks);
 
@@ -214,15 +232,15 @@ export class ZeroCredentialEgressProxy {
     for (const [k, v] of Object.entries(req.headers)) {
       const lower = k.toLowerCase();
       if (lower.startsWith("proxy-") || lower === "host" || lower === "connection") continue;
-      if (typeof v === "string") outHeaders[k] = v;
-      else if (Array.isArray(v)) outHeaders[k] = v.join(", ");
+      if (typeof v === "string") outHeaders[lower] = v;
+      else if (Array.isArray(v)) outHeaders[lower] = v.join(", ");
     }
 
     let credentialInjected = false;
     for (const rule of this.options.credentials ?? []) {
       if (matchHostPattern(hostname, rule.hostPattern)) {
         for (const [hk, hv] of Object.entries(rule.headers)) {
-          outHeaders[hk] = hv;
+          outHeaders[hk.toLowerCase()] = hv;
         }
         credentialInjected = true;
       }
@@ -234,6 +252,7 @@ export class ZeroCredentialEgressProxy {
     const lookup = pinned.pinnedAddress
       ? createPinnedLookup(pinned.pinnedAddress, pinned.family ?? 4)
       : undefined;
+    const upstreamTimeoutMs = this.options.upstreamTimeoutMs ?? 30_000;
 
     await new Promise<void>((resolve) => {
       const upstreamReq = (isHttps ? https : http).request(
@@ -278,6 +297,10 @@ export class ZeroCredentialEgressProxy {
           upstreamRes.on("error", () => resolve());
         }
       );
+
+      upstreamReq.setTimeout(upstreamTimeoutMs, () => {
+        upstreamReq.destroy(new Error(`Upstream request timed out after ${upstreamTimeoutMs}ms`));
+      });
 
       upstreamReq.on("error", (err) => {
         this.recordAudit({

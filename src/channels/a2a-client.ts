@@ -63,10 +63,11 @@ async function performPinnedHttpRequest(
     ? createPinnedLookup(pinned.pinnedAddress, pinned.family ?? 4)
     : undefined;
 
+  const cleanHostname = pinned.url.hostname.replace(/^\[|\]$/g, "");
   return new Promise((resolve, reject) => {
     const req = transport.request(
       {
-        hostname: pinned.url.hostname,
+        hostname: cleanHostname,
         port,
         path: reqPath,
         method,
@@ -74,7 +75,7 @@ async function performPinnedHttpRequest(
         ...(lookup ? { lookup } : {}),
         timeout: timeoutMs,
         signal,
-        ...(isHttps ? { servername: pinned.url.hostname } : {}),
+        ...(isHttps ? { servername: cleanHostname } : {}),
       },
       (res) => {
         const chunks: Buffer[] = [];
@@ -154,10 +155,10 @@ export async function discoverA2APeer(
       throw new Error("A2A AgentCard JWS verification failed: missing X-A2A-Signature header");
     }
     const verdict = verifyAgentCardJws(signature, options.verifyJws);
-    if (!verdict.valid) {
+    if (!verdict.valid || !verdict.card) {
       throw new Error(`A2A AgentCard JWS verification failed: ${verdict.reason ?? "invalid"}`);
     }
-    return { card, signature, verified: true };
+    return { card: verdict.card, signature, verified: true };
   }
 
   return { card, ...(signature ? { signature } : {}), verified: false };
