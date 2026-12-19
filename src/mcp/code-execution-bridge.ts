@@ -9,10 +9,14 @@ import { spawn } from "node:child_process";
 import { watchDeadline } from "../utils/deadline.js";
 import type { KillSwitchController } from "../guard/kill-switch.js";
 import type { MCPRegistry } from "./registry.js";
+import type { McpToolCaller } from "./inner-call-gate.js";
+import { toolError } from "../utils/tool-errors.js";
 
 export interface McpCodeExecutionOptions {
   signal?: AbortSignal;
   registry: Pick<MCPRegistry, "callTool">;
+  /** Host authorization gate; without it inner calls fail closed. */
+  callTool?: McpToolCaller;
   allowedTools?: string[];
   timeoutMs?: number;
   maxCalls?: number;
@@ -172,6 +176,12 @@ export async function executeMcpProgram(
   const allowlist = options.allowedTools
     ? new Set(options.allowedTools.map((t) => t.trim()))
     : null;
+  const callTool: McpToolCaller = options.callTool ?? (async (serverName, toolName) =>
+    toolError(
+      "MCP_INNER_GATE_MISSING",
+      `no host authorization gate configured for ${serverName}/${toolName}`,
+      { category: "permission" },
+    ));
 
   let callsExecuted = 0;
   let rawToolBytes = 0;
@@ -242,7 +252,7 @@ export async function executeMcpProgram(
             throw new Error(`Tool not allowlisted for MCP code execution: ${qualified}`);
           }
           callsExecuted++;
-          const res = await options.registry.callTool(serverName, toolName, args, calls.signal);
+          const res = await callTool(serverName, toolName, args, calls.signal);
           if (settled) return;
           const outputText = String(res.output ?? "");
           rawToolBytes += Buffer.byteLength(outputText, "utf8");

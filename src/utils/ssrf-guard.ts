@@ -4,7 +4,7 @@
 // ============================================================
 
 import { promises as dns } from "node:dns";
-import { isIP } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
 
 export type IpBlockCategory = "loopback" | "link-local" | "private" | "reserved";
 
@@ -24,6 +24,22 @@ export interface SafeHttpUrlOptions {
   allowPrivateNetwork?: boolean;
   resolveDns?: boolean;
   lookupFn?: DnsLookupFn;
+}
+
+/** Force Node http/https agents to use the address validated by resolveSafeHttpUrl. */
+export function createPinnedLookup(pinnedAddress: string, family: 4 | 6): LookupFunction {
+  return ((_hostname: string, optionsOrCb: unknown, maybeCb?: unknown) => {
+    const options = typeof optionsOrCb === "object" && optionsOrCb !== null
+      ? optionsOrCb as { all?: boolean }
+      : {};
+    const callback = (typeof optionsOrCb === "function" ? optionsOrCb : maybeCb) as (
+      err: NodeJS.ErrnoException | null,
+      address: unknown,
+      family?: number,
+    ) => void;
+    if (options.all) callback(null, [{ address: pinnedAddress, family }]);
+    else callback(null, pinnedAddress, family);
+  }) as LookupFunction;
 }
 
 const BLOCKED_METADATA_HOSTS = new Set([

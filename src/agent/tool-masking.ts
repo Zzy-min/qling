@@ -3,7 +3,14 @@
 // 保持工具 Schema 冻结以保护 Prompt Cache 前缀，在执行前强拦截变更操作。
 // ============================================================
 
+import path from "node:path";
 import { isPlanObservation } from "../guard/plan-tools.js";
+import { commandBasename } from "../guard/shell-split.js";
+
+export interface BashReadOnlyContext {
+  platform?: NodeJS.Platform;
+  cwd?: string;
+}
 
 const SHELL_METACHAR_RE = /[;&|`<>()\r\n\0]|\$\(|\$\{/;
 
@@ -97,17 +104,40 @@ const GIT_TAG_QUERY_FLAGS = new Set(["-l", "--list", "--contains", "--no-contain
 
 const PLAN_READONLY_COMPUTER_ACTIONS = new Set(["list_windows", "capture", "wait"]);
 
-export function isBashCommandReadOnly(cmd: string): boolean {
+function isExternalWindowsAbsolutePath(target: string, cwd?: string): boolean {
+  if (!path.win32.isAbsolute(target)) return false;
+  if (!cwd) return true;
+  const relative = path.win32.relative(path.win32.resolve(cwd), path.win32.resolve(target));
+  return relative === ".." ||
+    relative.startsWith(`..${path.win32.sep}`) ||
+    path.win32.isAbsolute(relative);
+}
+
+export function isBashCommandReadOnly(cmd: string, context: BashReadOnlyContext = {}): boolean {
   if (!cmd || typeof cmd !== "string") return false;
   if (SHELL_METACHAR_RE.test(cmd)) return false;
   const trimmed = cmd.trim();
   if (!trimmed) return false;
 
   const tokens = trimmed.split(/\s+/);
-  const head = (tokens[0] ?? "").toLowerCase();
+  const rawHead = tokens[0] ?? "";
+  let head = rawHead.toLowerCase();
+  let allowWindowsHeadPath = false;
+  if (context.platform === "win32") {
+    // cmd.exe searches the current directory before PATH for a bare name.
+    // Plan Mode therefore requires an absolute executable outside the cwd.
+    if (!rawHead || !/[\\/]/.test(rawHead) || !isExternalWindowsAbsolutePath(rawHead, context.cwd)) {
+      return false;
+    }
+    head = commandBasename(rawHead);
+    allowWindowsHeadPath = true;
+  }
   if (!READONLY_HEAD_COMMANDS.has(head)) return false;
 
-  if (tokens.some(t => /[\\$^%]/.test(t) || (/['"]/.test(t) && !/^'[^'"]+'$/.test(t)))) return false;
+  if (tokens.some((t, index) =>
+    !(allowWindowsHeadPath && index === 0) &&
+    (/[\\$^%]/.test(t) || (/['"]/.test(t) && !/^'[^'"]+'$/.test(t)))
+  )) return false;
   const args = tokens.slice(1).map(t => t.replace(/^'|'$/g, ""));
   if (head === "date") return args.length === 0;
   if (head === "find") return args.every(t => !t.startsWith("-") ||
@@ -170,6 +200,7 @@ export function checkPlanModeToolGate(
   args: Record<string, unknown>,
   sessionMode: "agent" | "plan" = "agent",
   declaredReadOnly = false,
+  bashContext: BashReadOnlyContext = {},
 ): { allowed: boolean; reason?: string } {
   if (sessionMode !== "plan") return { allowed: true };
 
@@ -202,7 +233,7 @@ export function checkPlanModeToolGate(
 
   if (toolName === "bash") {
     const cmd = String(args.command ?? args.cmd ?? "");
-    if (!isBashCommandReadOnly(cmd)) {
+    if (!isBashCommandReadOnly(cmd, bashContext)) {
       return {
         allowed: false,
         reason: "PLAN_MODE_READONLY_BLOCKED: mutating or compound bash command is blocked in plan mode",

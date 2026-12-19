@@ -92,7 +92,7 @@ export class PermissionMatrix {
    * 评估工具调用。
    * - 不带参数：仅按工具名匹配（向后兼容）。
    * - bash 且带 command：分段后逐段判定，所有段都命中 allow 才 allow，
-   *   任一 deny 即 deny；复杂语法下参数级规则不参与授权。
+   *   任一 deny 即 deny；复杂语法下窄 allow 失效，参数级 deny fail-closed。
    */
   evaluate(
     toolName: string,
@@ -174,7 +174,11 @@ export class PermissionMatrix {
 
   private ruleMatchesAny(rule: PermissionRule, subjects: string[], complex: boolean): boolean {
     if (!rule.arg_pattern) return true;
-    if (complex) return false;
+    if (complex) {
+      // 无法静态归一化时，不能证明命令位于参数级 deny 之外。
+      // 窄 allow 仍在 ruleMatchesOne 中失效；deny 必须 fail-closed。
+      return true;
+    }
     return subjects.some((subject) => matchGlob(rule.arg_pattern as string, subject));
   }
 

@@ -3,6 +3,7 @@ import * as net from "net";
 import { appendFile, mkdir } from "fs/promises";
 import { dirname } from "path";
 import type { GuardConfig } from "./config.js";
+import type { DnsLookupFn } from "./utils/ssrf-guard.js";
 
 export type GuardCategory = "network" | "redaction" | "permission" | "rate_limit" | "content_filter";
 
@@ -62,7 +63,8 @@ export function resolveNetworkGuardMode(
 export async function checkUrlFetchPolicy(
   url: URL,
   guard: GuardConfig,
-  env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env
+  env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+  lookupFn?: DnsLookupFn,
 ): Promise<GuardDecision> {
   if (!guard.enabled) return { allowed: true };
 
@@ -106,7 +108,7 @@ export async function checkUrlFetchPolicy(
     }
 
     try {
-      const ips = await lookup(host, { all: true });
+      const ips = await (lookupFn ?? (lookup as DnsLookupFn))(host, { all: true });
       for (const ip of ips) {
         if (isPrivateIp(ip.address)) {
           return {

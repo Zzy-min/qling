@@ -19,9 +19,9 @@ const CMD_NAMES = new Set(["cmd"]);
 const PYTHON_NAMES = new Set(["python", "python3", "py"]);
 const JS_RUNTIME_NAMES = new Set(["node", "deno", "bun"]);
 const SCRIPT_INLINE_NAMES = new Map<string, RegExp>([
-  ["perl", /^-e$/i],
-  ["ruby", /^-e$/i],
-  ["php", /^-r$/i],
+  ["perl", /^-e/i],
+  ["ruby", /^-e/i],
+  ["php", /^-r/i],
 ]);
 const DANGEROUS_GIT_CONFIG_RE = /^(?:core\.(?:sshcommand|fsmonitor|pager|editor)|credential\.helper|diff\.external|alias\..*)=/i;
 
@@ -254,8 +254,11 @@ function hasUnquotedFileRedirect(raw: string): boolean {
 function detectComplex(raw: string, segments: string[][]): boolean {
   if (
     raw.includes("$(") ||
+    raw.includes("${") ||
     raw.includes("`") ||
     raw.includes("<(") ||
+    /\$(?:\{[^}]*\}|[A-Za-z0-9_@*#?$!-])/.test(raw) ||
+    /%[A-Za-z_][A-Za-z0-9_]*%|![A-Za-z_][A-Za-z0-9_]*!/.test(raw) ||
     /<<-?/.test(raw) ||
     hasUnquotedFileRedirect(raw)
   ) {
@@ -278,7 +281,10 @@ function detectComplex(raw: string, segments: string[][]): boolean {
     ) {
       return true;
     }
-    if (CMD_NAMES.has(head) && args.some((w) => /^\/[ck]$/i.test(w))) {
+    if (
+      CMD_NAMES.has(head) &&
+      args.some((w) => /^\/[ck]/i.test(w) || /[%^!]/.test(w))
+    ) {
       return true;
     }
     if (PYTHON_NAMES.has(head) && args.some((w) => /^-c$/i.test(w) || /^-c.+/.test(w))) {
@@ -286,7 +292,7 @@ function detectComplex(raw: string, segments: string[][]): boolean {
     }
     if (
       JS_RUNTIME_NAMES.has(head) &&
-      args.some((w) => /^-(?:e|p)$/i.test(w) || w === "--eval" || w === "--print")
+      args.some((w) => /^-(?:e|p)/i.test(w) || /^--(?:eval|print)(?:=|$)/.test(w))
     ) {
       return true;
     }
@@ -301,6 +307,12 @@ function detectComplex(raw: string, segments: string[][]): boolean {
           return true;
         }
         if (arg.startsWith("-c") && arg.length > 2 && DANGEROUS_GIT_CONFIG_RE.test(arg.slice(2))) {
+          return true;
+        }
+        if (arg === "--config-env" && idx + 1 < args.length && DANGEROUS_GIT_CONFIG_RE.test(args[idx + 1])) {
+          return true;
+        }
+        if (arg.startsWith("--config-env=") && DANGEROUS_GIT_CONFIG_RE.test(arg.slice("--config-env=".length))) {
           return true;
         }
       }

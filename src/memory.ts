@@ -13,7 +13,7 @@ import { MemoryCompactor } from "./memory/compactor.js";
 import { CognitiveIndex } from "./memory/cognitive-index.js";
 import { EmbeddingClient } from "./memory/embedding.js";
 import * as crypto from "crypto";
-import type { MemoryOperation } from "./memory/consolidation.js";
+import { parseMemoryOperations } from "./memory/operations.js";
 import { atomicWriteJson } from "./persistence/atomic-json.js";
 import {
   MemoryCardIndex,
@@ -819,24 +819,29 @@ export class MemoryStore {
     return updated;
   }
 
-  applyOperations(ops: MemoryOperation[], scope: "global" | "workspace" = "workspace"): void {
-    for (const op of ops) {
+  applyOperations(ops: unknown, scope: "global" | "workspace" = "workspace"): number {
+    let changedCount = 0;
+    for (const op of parseMemoryOperations(ops)) {
       switch (op.action) {
         case "ADD":
-          this.add(op.fact, "dream-consolidation", 0.6, scope);
+          if (op.fact) {
+            this.add(op.fact, "dream-consolidation", 0.6, scope);
+            changedCount += 1;
+          }
           break;
         case "UPDATE":
-          if (op.targetId) {
-            this.update(op.targetId, { content: op.fact }, scope);
+          if (op.targetId && op.fact && this.update(op.targetId, { content: op.fact }, scope)) {
+            changedCount += 1;
           }
           break;
         case "DELETE":
-          if (op.targetId) {
-            this.remove(op.targetId, scope);
+          if (op.targetId && this.remove(op.targetId, scope)) {
+            changedCount += 1;
           }
           break;
       }
     }
+    return changedCount;
   }
 
   async getRelevant(query: string, limit: number = 5): Promise<PersistedEntry[]> {

@@ -34,6 +34,7 @@ const PRELOAD_PATH = path.join(__dirname, "preload.cjs");
 
 const BOOT_STARTED_AT = Date.now();
 let hostReadyMs = 0;
+let browserProxyReady = false;
 
 const APP_ID = "com.qling.desktop";
 const APP_NAME = "Qling Studio";
@@ -234,6 +235,7 @@ class QlingHostBridge {
 
       const onDisconnect = (err) => {
         if (this.child !== child) return;
+        browserProxyReady = false;
         if (!settled) {
           settled = true;
           clearTimeout(timeout);
@@ -302,6 +304,37 @@ class QlingHostBridge {
 }
 
 const hostBridge = new QlingHostBridge();
+
+async function configureBrowserProxy() {
+  browserProxyReady = false;
+  try {
+    const config = await hostBridge.rpc("browser.proxyConfig");
+    const proxyUrl = String(config?.proxyUrl ?? "");
+    const parsed = new URL(proxyUrl);
+    const proxyPort = Number(parsed.port);
+    if (
+      parsed.protocol !== "http:" ||
+      parsed.hostname !== "127.0.0.1" ||
+      !Number.isInteger(proxyPort) ||
+      proxyPort < 1 ||
+      proxyPort > 65535
+    ) {
+      throw new Error("Desktop Host returned an invalid browser proxy URL");
+    }
+    const browserSession = session.fromPartition(BROWSER_PARTITION);
+    await browserSession.setProxy({
+      proxyRules: proxyUrl,
+      // Remove Chromium's implicit localhost bypass so loopback targets cannot
+      // escape the same SSRF/pinning path as public targets.
+      proxyBypassRules: "<-loopback>",
+    });
+    browserProxyReady = true;
+  } catch (err) {
+    browserProxyReady = false;
+    console.error("[qling-desktop] Failed to configure pinned browser proxy:", err);
+  }
+  return browserProxyReady;
+}
 
 function broadcastToWindows(channel, payload) {
   for (const win of mainWindows) {
@@ -703,6 +736,26 @@ function setupSecurityGuards() {
     browserSession.setPermissionRequestHandler((_wc, _permission, callback) => {
       callback(false);
     });
+    browserSession.webRequest.onBeforeRequest((details, callback) => {
+      let protocol = "";
+      try {
+        protocol = new URL(details.url).protocol;
+      } catch {
+        callback({ cancel: true });
+        return;
+      }
+      if (["about:", "data:", "blob:"].includes(protocol)) {
+        callback({ cancel: false });
+        return;
+      }
+      if (!browserProxyReady || !hostBridge.child) {
+        callback({ cancel: true });
+        return;
+      }
+      void hostBridge.rpc("browser.authorize", { url: details.url }).then((result) => {
+        callback({ cancel: result?.allowed !== true });
+      }).catch(() => callback({ cancel: true }));
+    });
   }
 }
 
@@ -713,6 +766,7 @@ function setupIpcHandlers() {
     const params = payload?.params && typeof payload.params === "object" ? payload.params : {};
     if (method === "app.bootstrap") {
       const snapshot = await hostBridge.rpc(method, params);
+      await configureBrowserProxy();
       if (requiresReconnect.delete(event.sender) && browserClients.has(event.sender)) {
         await hostBridge.rpc("browser.attach");
       }
@@ -1184,6 +1238,7 @@ app.whenReady().then(async () => {
     }
   }
 
+  if (hostBridge.child) await configureBrowserProxy();
   const win = createMainWindow();
   setupTray();
 

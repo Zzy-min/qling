@@ -3,6 +3,10 @@
 // ============================================================
 
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
+import {
+  startGuardedBrowserProxy,
+  type BrowserProxyHandle,
+} from "../guard/browser-proxy.js";
 
 export interface BrowserConsoleEntry {
   type: "console_error" | "pageerror" | "http_error";
@@ -38,6 +42,7 @@ export interface BrowserSessionHandle {
   createdAt: number;
   lastUsedAt: number;
   requestGuardInstalled: boolean;
+  proxy: BrowserProxyHandle | null;
   consoleErrors: BrowserConsoleEntry[];
   snapshot: BrowserSnapshotState | null;
 }
@@ -49,8 +54,10 @@ export interface BrowserSessionPoolOptions {
   maxSessions?: number;
   /** 空闲超时 ms，超过则自动关闭 */
   idleTtlMs?: number;
-  /** 注入的 launch 工厂（测试用） */
-  launchBrowser?: () => Promise<Browser>;
+  /** 注入的 launch 工厂（测试用）；自定义 factory 需自行保证出站边界。 */
+  launchBrowser?: (proxyUrl?: string) => Promise<Browser>;
+  /** 注入的代理工厂（测试用）；显式提供时即使自定义 launch 也会启用。 */
+  proxyFactory?: (() => Promise<BrowserProxyHandle>) | null;
 }
 
 const DEFAULT_MAX = 3;
@@ -83,17 +90,24 @@ export class BrowserSessionPool {
   private sessions = new Map<string, BrowserSessionHandle>();
   private maxSessions: number;
   private idleTtlMs: number;
-  private launchBrowser: () => Promise<Browser>;
+  private launchBrowser: (proxyUrl?: string) => Promise<Browser>;
+  private proxyFactory: (() => Promise<BrowserProxyHandle>) | null;
 
   constructor(options: BrowserSessionPoolOptions = {}) {
     this.maxSessions = options.maxSessions ?? resolveMaxSessions();
     this.idleTtlMs = options.idleTtlMs ?? resolveIdleTtlMs();
-    this.launchBrowser =
-      options.launchBrowser ??
-      (() =>
-        chromium.launch({
-          headless: true,
-        }));
+    this.launchBrowser = options.launchBrowser ?? (async (proxyUrl) => {
+      if (!proxyUrl) throw new Error("BROWSER_PROXY_REQUIRED");
+      return chromium.launch({
+        headless: true,
+        proxy: { server: proxyUrl, bypass: "<-loopback>" },
+      });
+    });
+    this.proxyFactory = options.proxyFactory !== undefined
+      ? options.proxyFactory
+      : options.launchBrowser
+        ? null
+        : () => startGuardedBrowserProxy("browser_act");
   }
 
   list(): Array<{ id: string; lastUrl: string; ageMs: number; idleMs: number; tabs: number }> {
@@ -212,47 +226,64 @@ export class BrowserSessionPool {
       if (oldestId) await this.close(oldestId);
     }
 
-    const browser = await this.launchBrowser();
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-      userAgent:
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    });
-    if (requestGuard) {
-      await this.installRequestGuard(context, requestGuard);
-    }
-    const page = await context.newPage();
-    const now = Date.now();
-    const handle: BrowserSessionHandle = {
-      id,
-      browser,
-      context,
-      page,
-      pages: [page],
-      activePageIndex: 0,
-      lastUrl: "",
-      createdAt: now,
-      lastUsedAt: now,
-      requestGuardInstalled: Boolean(requestGuard),
-      consoleErrors: [],
-      snapshot: null,
-    };
-    this.attachPageListeners(handle, page);
-
-    const ctxEmitter = context as unknown as {
-      on?: (event: string, listener: (p: Page) => void) => void;
-    };
-    if (typeof ctxEmitter?.on === "function") {
-      ctxEmitter.on("page", (newPage: Page) => {
-        if (!handle.pages.includes(newPage)) {
-          handle.pages.push(newPage);
-          this.attachPageListeners(handle, newPage);
-        }
+    let browser: Browser | null = null;
+    let proxy: BrowserProxyHandle | null = null;
+    try {
+      proxy = this.proxyFactory ? await this.proxyFactory() : null;
+      browser = await this.launchBrowser(proxy?.proxyUrl);
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+        serviceWorkers: "block",
+        userAgent:
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
       });
-    }
+      if (requestGuard) {
+        await this.installRequestGuard(context, requestGuard);
+      }
+      const wsContext = context as unknown as {
+        routeWebSocket?: (pattern: string, handler: (socket: { close: () => unknown }) => unknown) => Promise<void>;
+      };
+      if (typeof wsContext.routeWebSocket === "function") {
+        await wsContext.routeWebSocket("**/*", (socket) => socket.close());
+      }
+      const page = await context.newPage();
+      const now = Date.now();
+      const handle: BrowserSessionHandle = {
+        id,
+        browser,
+        context,
+        page,
+        pages: [page],
+        activePageIndex: 0,
+        lastUrl: "",
+        createdAt: now,
+        lastUsedAt: now,
+        requestGuardInstalled: Boolean(requestGuard),
+        proxy,
+        consoleErrors: [],
+        snapshot: null,
+      };
+      this.attachPageListeners(handle, page);
 
-    this.sessions.set(id, handle);
-    return handle;
+      const ctxEmitter = context as unknown as {
+        on?: (event: string, listener: (p: Page) => void) => void;
+      };
+      if (typeof ctxEmitter?.on === "function") {
+        ctxEmitter.on("page", (newPage: Page) => {
+          if (!handle.pages.includes(newPage)) {
+            handle.pages.push(newPage);
+            this.attachPageListeners(handle, newPage);
+          }
+        });
+      }
+
+      this.sessions.set(id, handle);
+      return handle;
+    } catch (error) {
+      if (browser) await browser.close().catch(() => undefined);
+      if (proxy) await proxy.stop().catch(() => undefined);
+      throw error;
+    }
   }
 
   async newTab(handle: BrowserSessionHandle): Promise<number> {
@@ -330,6 +361,7 @@ export class BrowserSessionPool {
     if (!s) return false;
     this.sessions.delete(id);
     await s.browser.close().catch(() => undefined);
+    if (s.proxy) await s.proxy.stop().catch(() => undefined);
     return true;
   }
 

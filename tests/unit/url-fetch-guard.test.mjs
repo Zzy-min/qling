@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import axios from "axios";
 
 import { runUrlFetch } from "../../dist/tools/url-fetch.js";
 import { redactText } from "../../dist/guard.js";
@@ -86,27 +87,42 @@ test("guard redaction masks secrets", () => {
 });
 
 test("redirects are checked before following and oversized bodies are canceled", async () => {
-  const oldFetch = globalThis.fetch;
+  const previousAdapter = axios.defaults.adapter;
   try {
     await withEnv({ QLING_GUARD_ENABLED: "true", QLING_GUARD_NETWORK_MODE: "guarded", QLING_GUARD_NETWORK_URL_FETCH_ALLOWED_URL_PREFIXES: '["https://allowed.invalid/"]', QLING_GUARD_NETWORK_URL_FETCH_DENY_PRIVATE_IPS: "false", QLING_GUARD_NETWORK_URL_FETCH_FOLLOW_REDIRECTS: "true" }, async () => {
       const requested = [];
-      globalThis.fetch = async (url, init) => {
-        requested.push(String(url));
-        assert.equal(init.redirect, "manual");
-        return new Response(null, { status: 302, headers: { location: "http://127.0.0.1/private" } });
+      const lookupFn = async () => [{ address: "93.184.216.34", family: 4 }];
+      axios.defaults.adapter = async (config) => {
+        requested.push(String(config.url));
+        return {
+          data: Buffer.alloc(0),
+          status: 302,
+          statusText: "Found",
+          headers: { location: "http://127.0.0.1/private" },
+          config,
+        };
       };
-      const redirected = await runUrlFetch({ url: "https://allowed.invalid/start" });
+      const redirected = await runUrlFetch(
+        { url: "https://allowed.invalid/start" },
+        { lookupFn },
+      );
       assert.equal(redirected.is_error, true);
       assert.match(redirected.output, /REDIRECT_BLOCKED/);
       assert.deepEqual(requested, ["https://allowed.invalid/start"]);
-      let canceled = false;
-      globalThis.fetch = async () => new Response(new ReadableStream({
-        pull(controller) { controller.enqueue(new Uint8Array(1024 * 1024)); },
-        cancel() { canceled = true; },
-      }), { headers: { "content-type": "text/plain" } });
-      const oversized = await runUrlFetch({ url: "https://allowed.invalid/large" });
+
+      axios.defaults.adapter = async (config) => ({
+        data: Buffer.alloc(200_000 * 4 + 1, 1),
+        status: 200,
+        statusText: "OK",
+        headers: { "content-type": "text/plain" },
+        config,
+      });
+      const oversized = await runUrlFetch(
+        { url: "https://allowed.invalid/large" },
+        { lookupFn },
+      );
       assert.equal(oversized.is_error, true);
-      assert.equal(canceled, true);
+      assert.match(oversized.output, /URL_FETCH_BODY_TOO_LARGE/);
     });
-  } finally { globalThis.fetch = oldFetch; }
+  } finally { axios.defaults.adapter = previousAdapter; }
 });

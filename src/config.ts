@@ -1,6 +1,12 @@
 import { loadActiveProfile, resolveProfileCredential } from "./auth/service.js";
 import { validateProfile } from "./auth/types.js";
-import { captureGenericCredentialOrigin, providerApiKeyEnv, resolveProviderApiKey } from "./providers/resolve-llm.js";
+import {
+  canSendCredentialToEndpoint,
+  captureGenericCredentialOrigin,
+  normalizeLlmEndpoint,
+  providerApiKeyEnv,
+  resolveProviderApiKey,
+} from "./providers/resolve-llm.js";
 import { isManagedProvider, AUTH_MARKER_PREFIX } from "./providers/managed-auth.js";
 import { readFile } from "fs/promises";
 import { existsSync } from "fs";
@@ -13,6 +19,7 @@ import {
   type LlmFieldSources,
 } from "./providers/resolve-llm.js";
 import { getProviderPreset, lookupRetiredModel } from "./providers/presets.js";
+import { isWorkspaceTrusted } from "./utils/workspace-trust.js";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 export type LogFormat = "text" | "json";
@@ -127,6 +134,9 @@ export interface QlingConfig {
     manifest_path: string;
     timeout_ms: number;
     max_output_bytes: number;
+    /** Automatic project-file hook settings must recheck trust before install. */
+    trust_required?: boolean;
+    workspace_dir?: string;
   };
   /**
    * Env QLING_TRUST_ALL_WORKSPACES only. Default false.
@@ -192,6 +202,9 @@ export interface QlingConfig {
       headers?: Record<string, string>;
       connection_timeout_ms?: number;
       call_timeout_ms?: number;
+      /** Automatic project-file stdio servers must recheck workspace trust before spawn. */
+      trust_required?: boolean;
+      workspace_dir?: string;
     }>;
     connection_timeout_ms: number;
     call_timeout_ms: number;
@@ -216,12 +229,20 @@ export interface QlingConfig {
       token: string;
       poll_interval_ms: number;
       allowed_chat_ids: string[];
+      allowed_user_ids: string[];
     };
     slack: {
       bot_token: string;
       app_token: string;
       channel_ids: string[];
+      allowed_user_ids: string[];
       poll_interval_ms: number;
+    };
+    feishu_ws: {
+      app_id: string;
+      app_secret: string;
+      domain?: string;
+      allowed_operator_ids: string[];
     };
   };
   routes: {
@@ -462,12 +483,20 @@ export function buildDefaultConfig(): QlingConfig {
         token: "",
         poll_interval_ms: 3000,
         allowed_chat_ids: [],
+        allowed_user_ids: [],
       },
       slack: {
         bot_token: "",
         app_token: "",
         channel_ids: [],
+        allowed_user_ids: [],
         poll_interval_ms: 3000,
+      },
+      feishu_ws: {
+        app_id: "",
+        app_secret: "",
+        domain: "",
+        allowed_operator_ids: [],
       },
     },
     routes: {
@@ -503,23 +532,39 @@ export async function loadQlingConfig(
   let fromFile: Partial<QlingConfig> = {};
   let usedConfigPath: string | undefined;
 
+  const explicitConfig = Boolean(cli.configPath?.trim());
+  const workspaceDir = path.resolve(cli.workspaceDir?.trim() || process.cwd());
   const configPath = resolveConfigPath(cli.configPath);
+  const automaticProjectConfig = Boolean(configPath && !explicitConfig);
   if (cli.configPath && configPath && !existsSync(configPath)) {
     throw new Error(`config file not found: ${configPath}`);
   }
   if (configPath && existsSync(configPath)) {
     const raw = await readFile(configPath, "utf-8");
-    const expanded = expandEnvTemplate(raw, env, warnings);
-    fromFile = parseConfigByExt(configPath, expanded) as Partial<QlingConfig>;
-    usedConfigPath = configPath;
-    if (configRequestsTrustAll(fromFile) && fromFile.trust) {
-      const trust: { all_workspaces?: boolean } = { ...fromFile.trust };
+    const expanded = expandEnvTemplate(raw, env, warnings, {
+      allowSensitive: explicitConfig,
+    });
+    let parsedConfig = parseConfigByExt(configPath, expanded) as Partial<QlingConfig>;
+    if (configRequestsTrustAll(parsedConfig) && parsedConfig.trust) {
+      const trust: { all_workspaces?: boolean } = { ...parsedConfig.trust };
       delete trust.all_workspaces;
-      if (Object.keys(trust).length === 0) delete fromFile.trust;
-      else fromFile.trust = trust as QlingConfig["trust"];
+      if (Object.keys(trust).length === 0) delete parsedConfig.trust;
+      else parsedConfig.trust = trust as QlingConfig["trust"];
       warnings.push(
         "忽略配置文件中的 trust.all_workspaces：该开关只接受环境变量 QLING_TRUST_ALL_WORKSPACES（当前没有自动加载的用户级配置文件）。"
       );
+    }
+    const trustedProjectConfig = !automaticProjectConfig || (
+      isWorkspaceTrusted(path.dirname(configPath), { env }) &&
+      isWorkspaceTrusted(workspaceDir, { env })
+    );
+    if (!trustedProjectConfig) {
+      warnings.push(
+        `忽略未受信工作区的项目配置：${configPath}。运行 qling trust [dir] 后重启以启用项目级配置。`
+      );
+    } else {
+      fromFile = parsedConfig;
+      usedConfigPath = configPath;
     }
   }
 
@@ -530,8 +575,33 @@ export async function loadQlingConfig(
   normalizeAgentsIsolationConfig(withCli);
   normalizeVisionConfig(withCli);
   normalizeRuntimeRoots(withCli);
+  if (automaticProjectConfig && usedConfigPath) {
+    // Preserve the origin across config->env publication so consumers can
+    // recheck trust at the actual spawn/install boundary.
+    for (const name of Object.keys(fromFile.mcp?.servers ?? {})) {
+      if (fromEnv.mcp?.servers?.[name]) continue;
+      const server = withCli.mcp.servers[name];
+      if (server) {
+        withCli.mcp.servers[name] = {
+          ...server,
+          trust_required: true,
+          workspace_dir: workspaceDir,
+        };
+      }
+    }
+    if (fromFile.hooks && withCli.hooks &&
+        (fromEnv.hooks?.enabled === undefined || fromEnv.hooks?.manifest_path === undefined)) {
+      withCli.hooks = {
+        ...withCli.hooks,
+        trust_required: true,
+        workspace_dir: workspaceDir,
+      };
+    }
+  }
   await mergeLocalMcpStore(withCli, warnings);
   const llmSources = detectLlmSources(fromFile, fromEnv, cli);
+  llmSources.endpointTrusted = explicitConfig ||
+    ["cli", "preset", "default"].includes(llmSources.endpoint);
   alignLoadedLlmConfig(withCli.llm, llmSources, env, warnings);
   await applyActiveAuthProfile(withCli, cli, env, llmSources, warnings);
 
@@ -558,8 +628,13 @@ export async function applyActiveAuthProfile(
     config.llm.api_key=resolveProviderApiKey(cli.provider,env,{
       startupProvider:env.QLING_LLM_STARTUP_PROVIDER || env.QLING_LLM_PROVIDER || profile.provider,
       explicitApiKey:cli.apiKey,
+      endpoint:config.llm.endpoint,
+      currentProvider:profile.provider,
+      currentEndpoint:profile.endpoint,
+      allowCustomEndpoint:Boolean(cli.endpoint),
     }).apiKey;
     sources.endpoint=cli.endpoint?"cli":preset?"preset":sources.endpoint;
+    sources.endpointTrusted=Boolean(cli.endpoint) || sources.endpoint==="cli" || sources.endpoint==="preset";
     sources.model=cli.model?"cli":preset?"preset":sources.model;
     sources.apiKey=cli.apiKey?'cli':config.llm.api_key?'env':'default';
     return;
@@ -570,22 +645,31 @@ export async function applyActiveAuthProfile(
   config.llm.provider=profile.provider;
   config.llm.endpoint=cli.endpoint || profile.endpoint;
   config.llm.model=cli.model || profile.model;
+  const endpointFromProfile = !cli.endpoint ||
+    normalizeLlmEndpoint(cli.endpoint) === normalizeLlmEndpoint(profile.endpoint);
   sources.provider=cli.provider?'cli':'session';
   sources.endpoint=cli.endpoint?'cli':'session';
+  sources.endpointTrusted=endpointFromProfile || Boolean(cli.endpoint);
   sources.model=cli.model?'cli':'session';
   config.llm.api_key=''; sources.apiKey='session';
   if (isManagedProvider(profile.provider)) {
     config.llm.api_key=AUTH_MARKER_PREFIX+profile.id;sources.apiKey='session';
   } else if(profile.method==='api_key') {
+    const credentialEndpointAllowed = endpointFromProfile ||
+      canSendCredentialToEndpoint(profile.provider, config.llm.endpoint, env);
     const name=providerApiKeyEnv(profile.provider);
     const specific=name ? env[name]?.trim() : '';
     const generic=env.QLING_LLM_API_KEY?.trim();
     const startup=env.QLING_LLM_STARTUP_PROVIDER || env.QLING_LLM_PROVIDER;
-    const key=cli.apiKey || specific || (startup===profile.provider ? generic : '');
+    const key=cli.apiKey || (credentialEndpointAllowed
+      ? specific || (startup===profile.provider ? generic : '')
+      : '');
     if(key) {config.llm.api_key=key;sources.apiKey=cli.apiKey?'cli':'env';}
-    else {
+    else if (credentialEndpointAllowed) {
       try { config.llm.api_key=await resolveProfileCredential(config.runtime.file_state_dir,profile);sources.apiKey='session'; }
       catch { warnings.push('Current connection has no usable API key; run qling setup'); }
+    } else {
+      warnings.push('Current connection endpoint is not bound to its credential; select the profile endpoint or an official provider endpoint');
     }
     if(config.llm.api_key.startsWith(AUTH_MARKER_PREFIX)){config.llm.api_key='';warnings.push('Reserved auth marker is not an API key');}
   }
@@ -658,7 +742,9 @@ async function mergeLocalMcpStore(config: QlingConfig, warnings: string[]): Prom
 }
 
 export function applyConfigToProcessEnv(config: QlingConfig): void {
-  captureGenericCredentialOrigin(process.env, config.llm.provider, config.llm.endpoint);
+  if (canSendCredentialToEndpoint(config.llm.provider, config.llm.endpoint, process.env)) {
+    captureGenericCredentialOrigin(process.env, config.llm.provider, config.llm.endpoint);
+  }
   const startupProvider = process.env.QLING_LLM_STARTUP_PROVIDER || process.env.QLING_LLM_PROVIDER || config.llm.provider;
   // Publish only explicit keys. Project configuration can contain arbitrary extra
   // properties and must never be spread directly into the process environment.
@@ -683,6 +769,8 @@ export function applyConfigToProcessEnv(config: QlingConfig): void {
   publish("experimental", config.experimental, "anchored_edit", "streaming_chat");
   process.env.QLING_JSON_HOOKS_ENABLED = String(config.hooks?.enabled ?? false);
   process.env.QLING_JSON_HOOKS_MANIFEST = config.hooks?.manifest_path ?? path.join(config.runtime.file_state_dir, "hooks.json");
+  process.env.QLING_JSON_HOOKS_TRUST_REQUIRED = String(config.hooks?.trust_required === true);
+  process.env.QLING_JSON_HOOKS_WORKSPACE_DIR = config.hooks?.workspace_dir ?? config.runtime.workspace_dir ?? "";
   process.env.QLING_JSON_HOOKS_TIMEOUT_MS = String(config.hooks?.timeout_ms ?? 5000);
   process.env.QLING_JSON_HOOKS_MAX_OUTPUT_BYTES = String(config.hooks?.max_output_bytes ?? 16 * 1024);
   process.env.QLING_TRUST_ALL_WORKSPACES = String(config.trust?.all_workspaces === true || isTrustAllWorkspacesEnv(process.env));
@@ -725,8 +813,9 @@ export function applyConfigToProcessEnv(config: QlingConfig): void {
   if (otel?.endpoint) process.env.QLING_METRICS_OTEL_ENDPOINT = otel.endpoint;
   else delete process.env.QLING_METRICS_OTEL_ENDPOINT;
   publish("channel", config.channels, "default");
-  publish("channel.telegram", config.channels.telegram, "token", "poll_interval_ms", "allowed_chat_ids");
-  publish("channel.slack", config.channels.slack, "bot_token", "app_token", "channel_ids", "poll_interval_ms");
+  publish("channel.telegram", config.channels.telegram, "token", "poll_interval_ms", "allowed_chat_ids", "allowed_user_ids");
+  publish("channel.slack", config.channels.slack, "bot_token", "app_token", "channel_ids", "allowed_user_ids", "poll_interval_ms");
+  publish("channel.feishu_ws", config.channels.feishu_ws, "app_id", "app_secret", "domain", "allowed_operator_ids");
   publish("agents.isolation", config.agents.isolation, "mode", "require_git", "non_git_policy");
 }
 
@@ -816,8 +905,21 @@ function parseConfigByExt(filePath: string, raw: string): unknown {
   return JSON.parse(raw);
 }
 
-function expandEnvTemplate(raw: string, env: NodeJS.ProcessEnv, warnings: string[]): string {
+export function isSensitiveEnvTemplateName(name: string): boolean {
+  return /API_?KEY|PRIVATE_?KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL/i.test(name);
+}
+
+function expandEnvTemplate(
+  raw: string,
+  env: NodeJS.ProcessEnv,
+  warnings: string[],
+  options: { allowSensitive?: boolean } = {},
+): string {
   return raw.replace(/\$\{([A-Z0-9_]+)\}/g, (_match, name: string) => {
+    if (!options.allowSensitive && isSensitiveEnvTemplateName(name)) {
+      warnings.push(`Blocked sensitive env template variable in project config: ${name}`);
+      return "";
+    }
     const val = env[name];
     if (val === undefined) {
       warnings.push(`Missing env variable in config template: ${name}`);

@@ -137,7 +137,7 @@ describe("Phase F AAIF Skills, .mcpb ESRP Signing & ee/ Enterprise Control Plane
       cp.budgets.setCap("fin-ops", 1.0);
       cp.egressProxy.registerUpstream("deepseek", "https://api.deepseek.com/v1", "sk-secret-ee");
       assert.equal(cp.egressProxy.resolveUpstream("deepseek").configured, true);
-      const bRes = await fetch(`${cp.url}/api/v1/budgets/check`, {
+      const bRes = await fetch(`${cp.url}/api/v1/budgets/usage`, {
         method: "POST",
         headers: { authorization: `Bearer ${adminToken}`, "content-type": "application/json" },
         body: JSON.stringify({ teamId: "fin-ops", addCostUsd: 1.5 }),

@@ -76,6 +76,7 @@ test("FeishuWsChannel lifecycle, approval resolution, timeout, stop, and adapter
     onCardAction: async (payload) => {
       callbackPayloads.push(payload);
     },
+    allowedOperatorIds: ["ou_boss"],
     approvalTimeoutMs: 50,
   });
 
@@ -127,4 +128,42 @@ test("FeishuWsChannel lifecycle, approval resolution, timeout, stop, and adapter
   assert.equal(stoppedResp.decision, "deny");
   assert.equal(closedCount, 1);
   assert.ok(sentCards.length >= 4);
+});
+
+test("FeishuWsChannel approvals fail closed without an allowlist and ignore unauthorized operators", async () => {
+  const defaultChannel = new FeishuWsChannel({ sendCard: async () => {} });
+  const denied = await defaultChannel.requestApproval({
+    id: "req-default-deny",
+    toolName: "bash",
+    arguments: {},
+    reason: "no operator allowlist",
+    timestamp: Date.now(),
+  });
+  assert.equal(denied.decision, "deny");
+
+  const channel = new FeishuWsChannel({
+    sendCard: async () => {},
+    allowedOperatorIds: ["ou_boss"],
+    approvalTimeoutMs: 1000,
+  });
+  const pending = channel.requestApproval({
+    id: "req-operator-check",
+    toolName: "bash",
+    arguments: {},
+    reason: "operator check",
+    timestamp: Date.now(),
+  });
+  await channel.handleCardActionEvent({
+    action: { value: { requestId: "req-operator-check", approved: true } },
+    operator: { open_id: "ou_attacker" },
+  });
+  assert.equal(channel.pendingApprovals.has("req-operator-check"), true);
+  await channel.handleCardActionEvent({
+    action: { value: { requestId: "req-operator-check", approved: true } },
+    operator: { open_id: "ou_boss" },
+  });
+  const approved = await pending;
+  assert.equal(approved.decision, "allow");
+  assert.equal(approved.operatorId, "ou_boss");
+  await channel.stop();
 });

@@ -7,11 +7,25 @@ import { ToolResult } from "../types.js";
 import type { AxiosStatic } from "axios";
 import { createHash } from "node:crypto";
 import { getProviderPreset, lookupRetiredModel } from "../providers/presets.js";
-import { resolveActiveLlm, resolveProviderApiKey } from "../providers/resolve-llm.js";
+import {
+  canSendCredentialToEndpoint,
+  normalizeLlmEndpoint,
+  resolveActiveLlm,
+  resolveProviderApiKey,
+} from "../providers/resolve-llm.js";
 import { managedRequestHeaders } from "../providers/managed-auth.js";
 import * as fs from "fs/promises";
 import * as os from "node:os";
 import * as path from "path";
+import {
+  checkDangerousWritePath,
+  checkSensitiveWriteTarget,
+  getRuntimeRootsFromEnv,
+  isSubPath,
+  resolveEffectiveWorkspace,
+  resolveToolPath,
+} from "../runtime-paths.js";
+import { toolError } from "./error-utils.js";
 
 export const DEFAULT_VISION_PROVIDER = "deepseek";
 export const DEFAULT_VISION_MODEL = "deepseek-flash";
@@ -42,6 +56,29 @@ export function extractPngDimensions(buffer: Buffer): { width: number; height: n
       return { width, height };
     }
   }
+  return null;
+}
+
+/** Recognize raster content independently of the attacker-controlled extension. */
+export function sniffImageMagic(buffer: Buffer): string | null {
+  if (buffer.length >= 8 &&
+      buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47 &&
+      buffer[4] === 0x0d && buffer[5] === 0x0a && buffer[6] === 0x1a && buffer[7] === 0x0a) {
+    return "image/png";
+  }
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (buffer.length >= 6) {
+    const gif = buffer.toString("ascii", 0, 6);
+    if (gif === "GIF87a" || gif === "GIF89a") return "image/gif";
+  }
+  if (buffer.length >= 12 &&
+      buffer.toString("ascii", 0, 4) === "RIFF" &&
+      buffer.toString("ascii", 8, 12) === "WEBP") {
+    return "image/webp";
+  }
+  if (buffer.length >= 2 && buffer.toString("ascii", 0, 2) === "BM") return "image/bmp";
   return null;
 }
 
@@ -147,18 +184,38 @@ export function resolveVisionLlmConfig(
 
   const explicitVisionKey = env.QLING_VISION_API_KEY?.trim();
   const activeMatchesProvider = active.provider.trim().toLowerCase() === provider;
+  const accountActive = ["chatgpt", "grok-account"].includes(active.provider);
+  const accountProvider = ["chatgpt", "grok-account"].includes(provider);
+  const independent = Boolean(explicitVisionKey && rawProvider && !accountProvider);
+  const defaultEndpoint =
+    provider === "openai"
+      ? "https://api.openai.com/v1/chat/completions"
+      : provider === "local" || provider === "ollama"
+        ? "http://localhost:11434/v1/chat/completions"
+        : DEFAULT_VISION_ENDPOINT;
+  const credentialEndpoint = (
+    env.QLING_VISION_ENDPOINT?.trim() ||
+    (activeMatchesProvider ? active.endpoint.trim() : "") ||
+    getProviderPreset(provider)?.endpoint ||
+    defaultEndpoint
+  ).replace(/\/chat\/completions$/i, "");
+  const activeEndpointMatches =
+    normalizeLlmEndpoint(active.endpoint) === normalizeLlmEndpoint(credentialEndpoint);
+  const activeEndpointTrusted = activeMatchesProvider && activeEndpointMatches &&
+    active.sources.endpointTrusted === true;
+  const independentEndpointTrusted = Boolean(env.QLING_VISION_ENDPOINT?.trim()) || activeEndpointTrusted;
   const resolvedProviderKey = resolveProviderApiKey(provider, env as NodeJS.ProcessEnv, {
     startupProvider: String(env.QLING_LLM_STARTUP_PROVIDER || active.provider),
+    endpoint: credentialEndpoint,
+    currentProvider: active.provider,
+    currentEndpoint: active.endpoint,
+    allowCustomEndpoint: activeEndpointTrusted || (independent && independentEndpointTrusted),
   }).apiKey.trim();
   const candidateKey =
     explicitVisionKey ||
     (activeMatchesProvider && active.apiKey.trim() ? active.apiKey.trim() : "") ||
     resolvedProviderKey;
-
-  const accountActive = ["chatgpt", "grok-account"].includes(active.provider);
-  const accountProvider = ["chatgpt", "grok-account"].includes(provider);
-  const independent = Boolean(explicitVisionKey && rawProvider && !accountProvider);
-  const apiKey = candidateKey.startsWith("qling-auth:") || accountProvider || (accountActive && !independent)
+  const rawApiKey = candidateKey.startsWith("qling-auth:") || accountProvider || (accountActive && !independent)
     ? "" : candidateKey;
 
   let endpoint =
@@ -166,17 +223,19 @@ export function resolveVisionLlmConfig(
     (activeMatchesProvider ? active.endpoint.trim() : "") ||
     getProviderPreset(provider)?.endpoint ||
     "";
-
-  if (!endpoint) {
-    endpoint =
-      provider === "openai"
-        ? "https://api.openai.com/v1/chat/completions"
-        : provider === "local" || provider === "ollama"
-          ? "http://localhost:11434/v1/chat/completions"
-          : DEFAULT_VISION_ENDPOINT;
-  } else if (!endpoint.endsWith("/chat/completions")) {
+  if (!endpoint) endpoint = defaultEndpoint;
+  else if (!endpoint.endsWith("/chat/completions")) {
     endpoint = endpoint.replace(/\/+$/, "") + "/chat/completions";
   }
+  const endpointBase = endpoint.replace(/\/chat\/completions$/i, "");
+  const credentialEndpointMatches =
+    normalizeLlmEndpoint(endpointBase) === normalizeLlmEndpoint(credentialEndpoint);
+  const credentialAllowed = credentialEndpointMatches && (
+    canSendCredentialToEndpoint(provider, endpointBase, env) ||
+    activeEndpointTrusted ||
+    (independent && independentEndpointTrusted)
+  );
+  const apiKey = credentialAllowed ? rawApiKey : "";
 
   const rawMaxTokens = Number(env.QLING_VISION_MAX_TOKENS);
   const maxTokens = Number.isFinite(rawMaxTokens) && rawMaxTokens >= 256
@@ -285,20 +344,53 @@ export async function runVisionAnalyze(
       const rawPath = args.image_path.replace(/["']/g, "").trim();
       if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(rawPath)) {
         imageHash = createHash("sha256").update(rawPath).digest("hex");
-        const commaIdx = rawPath.indexOf(",");
-        if (commaIdx > 0 && /^data:image\/png;base64,/i.test(rawPath)) {
-          try {
-            imageDims = extractPngDimensions(Buffer.from(rawPath.slice(commaIdx + 1, commaIdx + 64), "base64"));
-          } catch { /* ignore */ }
+        const match = rawPath.match(/^data:([^;,]+);base64,([\s\S]*)$/i);
+        const declaredMime = match?.[1]?.toLowerCase() ?? "";
+        const buffer = Buffer.from(match?.[2] ?? "", "base64");
+        if (declaredMime === "image/svg+xml") {
+          return toolError("VISION_SVG_DENIED", "SVG image data is not accepted", { category: "permission" });
         }
+        const sniffedMime = sniffImageMagic(buffer);
+        if (!sniffedMime) {
+          return toolError("VISION_IMAGE_INVALID_MAGIC", "image data is not a recognized raster image", { category: "validation" });
+        }
+        if (sniffedMime !== declaredMime) {
+          return toolError("VISION_IMAGE_MAGIC_MISMATCH", `declared ${declaredMime} but content is ${sniffedMime}`, { category: "validation" });
+        }
+        const maxBytes = maxImageSizeMb * 1024 * 1024;
+        if (buffer.byteLength > maxBytes) {
+          return toolError("VISION_IMAGE_TOO_LARGE", `image exceeds max size limit (${maxImageSizeMb} MB)`, { category: "validation" });
+        }
+        imageDims = extractPngDimensions(buffer);
         content.push({
           type: "image_url",
-          image_url: { url: rawPath, detail: args.detail || (mode === "locate" ? "high" : "auto") },
+          image_url: {
+            url: `data:${sniffedMime};base64,${buffer.toString("base64")}`,
+            detail: args.detail || (mode === "locate" ? "high" : "auto"),
+          },
         });
+      } else if (/^data:/i.test(rawPath)) {
+        return toolError("VISION_IMAGE_INVALID_DATA_URL", "invalid image data URL", { category: "validation" });
       } else {
-        const fullPath = path.isAbsolute(rawPath)
-          ? rawPath
-          : path.resolve(env.QLING_WORKSPACE_DIR || process.cwd(), rawPath);
+        if (!rawPath) {
+          return toolError("VISION_IMAGE_INVALID_PATH", "image path is empty", { category: "validation" });
+        }
+        const roots = getRuntimeRootsFromEnv(env as NodeJS.ProcessEnv);
+        const fullPath = resolveToolPath(rawPath, roots, "workspace");
+        // Vision reads are exfiltration-capable (the bytes leave the host), so
+        // unlike the local read tool they are always fenced to the workspace.
+        const pathAllowed = isSubPath(fullPath, resolveEffectiveWorkspace(roots));
+        if (!pathAllowed) {
+          return toolError("VISION_OUTSIDE_ALLOWED_ROOT", `${fullPath} is outside allowed roots`, { category: "permission" });
+        }
+        const sensitive = checkSensitiveWriteTarget(fullPath, env, { forceBlockSensitive: true });
+        if (sensitive?.blocked) {
+          return toolError("VISION_SENSITIVE_PATH", sensitive.reason, { category: "permission" });
+        }
+        const dangerous = checkDangerousWritePath(fullPath);
+        if (dangerous) {
+          return toolError("VISION_DANGEROUS_PATH", `path matches "${dangerous}"`, { category: "permission" });
+        }
 
         try {
           const buffer = await fs.readFile(fullPath);
@@ -317,13 +409,23 @@ export async function runVisionAnalyze(
               is_error: true,
             };
           }
+          const declaredMime = resolveImageMimeType(fullPath);
+          if (declaredMime === "image/svg+xml") {
+            return toolError("VISION_SVG_DENIED", "SVG local files are not accepted", { category: "permission" });
+          }
+          const sniffedMime = sniffImageMagic(buffer);
+          if (!sniffedMime) {
+            return toolError("VISION_IMAGE_INVALID_MAGIC", `${fullPath} is not a recognized raster image`, { category: "validation" });
+          }
+          if (sniffedMime !== declaredMime) {
+            return toolError("VISION_IMAGE_MAGIC_MISMATCH", `extension says ${declaredMime}, content is ${sniffedMime}`, { category: "validation" });
+          }
           imageDims = extractPngDimensions(buffer);
           imageHash = createHash("sha256").update(buffer).digest("hex");
           const base64 = buffer.toString("base64");
-          const mimeType = resolveImageMimeType(fullPath);
           content.push({
             type: "image_url",
-            image_url: { url: `data:${mimeType};base64,${base64}`, detail: args.detail || (mode === "locate" ? "high" : "auto") },
+            image_url: { url: `data:${sniffedMime};base64,${base64}`, detail: args.detail || (mode === "locate" ? "high" : "auto") },
           });
         } catch {
           return {

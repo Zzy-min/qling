@@ -44,8 +44,8 @@ function isGrantReusableFor(
   const record = args && typeof args === "object" ? (args as Record<string, unknown>) : null;
   const raw = record?.command ?? record?.cmd;
   if (typeof raw !== "string" || !raw.trim()) {
-    // 无命令信息：无法判定，沿用旧行为
-    return true;
+    // 无命令信息时无法绑定本次动作，不得复用历史授权。
+    return false;
   }
   const { segments, complex } = splitShell(raw);
   if (complex) return false;

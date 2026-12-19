@@ -14,13 +14,15 @@ import { selectToolsForRequest } from "../../dist/harness/tool-capability.js";
 test("already canceled calls never reach controllers, catalog calls receive the combined signal", async () => {
   const parent = new AbortController(), call = new AbortController();
   let received, ran = false;
+  const registry = {
+    getCatalogTool: () => ({ serverName: "demo", name: "list" }),
+    callTool: async (_server, _tool, _args, signal) => { received = signal; return { output: "ok" }; },
+  };
   const dispatch = createToolDispatcher({
     signal: () => parent.signal,
     computerUse: { execute: async () => { ran = true; return { output: "" }; } },
-    mcpRegistry: {
-      getCatalogTool: () => ({ serverName: "demo", name: "list" }),
-      callTool: async (_server, _tool, _args, signal) => { received = signal; return { output: "ok" }; },
-    },
+    mcpRegistry: registry,
+    mcpInnerCallGate: (server, tool, args, signal) => registry.callTool(server, tool, args, signal),
   });
   await dispatch({ id: "a", name: "use_tool", arguments: { name: "demo", arguments: {} } }, call.signal);
   parent.abort();

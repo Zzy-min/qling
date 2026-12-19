@@ -10,6 +10,7 @@ import { buildLocalHooksReport } from "./hooks-report.js";
 import { getLocalizedText } from "./i18n/index.js";
 import { resolveOtelExportConfig } from "./metrics/otel-config.js";
 import { resolveDefaultCuaDriverPath } from "./computer-use/driver.js";
+import { stripTerminalEscapes } from "./ui-semantics.js";
 
 const t = getLocalizedText();
 
@@ -495,7 +496,8 @@ export async function buildDoctorReport(
   const permissionMode = typeof (context.agentLoop as any).getPermissionMode === "function"
     ? (context.agentLoop as any).getPermissionMode()
     : env.QLING_GUARD_PERMISSIONS_DEFAULT;
-  const branch = gitBranch(workspaceDir);
+  const rawBranch = gitBranch(workspaceDir);
+  const branch = rawBranch ? stripTerminalEscapes(rawBranch) : null;
   const daemon = options.daemonProbe ? await options.daemonProbe() : await probeDaemon(env);
   const ollama = options.ollamaProbe ? await options.ollamaProbe() : await probeOllama(env);
   const secretsCheck = await buildSecretsCheck();
@@ -604,5 +606,5 @@ export function formatDoctorReport(report: DoctorReport): string[] {
   lines.push("-----------------------------------------");
   lines.push("说明: Doctor 只读取本地状态与本机 loopback，不上传诊断数据。");
   lines.push("");
-  return lines;
+  return lines.map((line) => stripTerminalEscapes(line));
 }

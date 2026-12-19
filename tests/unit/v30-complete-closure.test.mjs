@@ -81,6 +81,7 @@ describe("v3.0 Complete Roadmap Closure", () => {
       `,
       {
         registry: mockRegistry,
+        callTool: mockRegistry.callTool,
         allowedTools: ["data__fetch_items", "data__summarize"],
         maxCalls: 8,
       }

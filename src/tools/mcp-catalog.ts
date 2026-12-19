@@ -1,5 +1,6 @@
 import type { ToolResult } from "../types.js";
 import type { MCPRegistry } from "../mcp/registry.js";
+import type { McpToolCaller } from "../mcp/inner-call-gate.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 
 import { searchToolCatalogTool } from "./manifest.js";
@@ -30,7 +31,8 @@ export async function runSearchToolCatalog(
 export async function runUseCatalogTool(
   args: Record<string, unknown>,
   registry: Pick<MCPRegistry, "getCatalogTool" | "callTool"> | null = null,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  callInner?: McpToolCaller,
 ): Promise<ToolResult> {
   if (!registry) return toolError("MCP_CATALOG_UNAVAILABLE", "MCP registry is not initialized");
   const name = String(args.name ?? "").trim();
@@ -42,5 +44,12 @@ export async function runUseCatalogTool(
   if (!toolArgs || typeof toolArgs !== "object" || Array.isArray(toolArgs)) {
     return toolError("MCP_CATALOG_INVALID_ARGUMENTS", "arguments must be an object");
   }
-  return registry.callTool(found.serverName, found.name, toolArgs as Record<string, unknown>, signal);
+  if (!callInner) {
+    return toolError(
+      "MCP_INNER_GATE_MISSING",
+      `no host authorization gate configured for ${found.serverName}/${found.name}`,
+      { category: "permission" },
+    );
+  }
+  return callInner(found.serverName, found.name, toolArgs as Record<string, unknown>, signal);
 }

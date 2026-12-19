@@ -135,3 +135,42 @@ test("resetBrowserSessionPool clears default", () => {
   resetBrowserSessionPool(null);
   assert.ok(true);
 });
+
+test("BrowserSessionPool passes the pinned proxy to launch and stops it on close", async () => {
+  const events = [];
+  const proxy = {
+    proxyUrl: "http://127.0.0.1:43210",
+    port: 43210,
+    stop: async () => { events.push("proxy:stop"); },
+  };
+  const pool = new BrowserSessionPool({
+    proxyFactory: async () => {
+      events.push("proxy:start");
+      return proxy;
+    },
+    launchBrowser: async (proxyUrl) => {
+      events.push(`launch:${proxyUrl}`);
+      return fakeBrowser();
+    },
+  });
+  const handle = await pool.open("proxied");
+  assert.equal(handle.proxy, proxy);
+  assert.deepEqual(events, ["proxy:start", "launch:http://127.0.0.1:43210"]);
+  await pool.close("proxied");
+  assert.equal(events.at(-1), "proxy:stop");
+});
+
+test("BrowserSessionPool stops the proxy when browser launch fails", async () => {
+  let stops = 0;
+  const pool = new BrowserSessionPool({
+    proxyFactory: async () => ({
+      proxyUrl: "http://127.0.0.1:43211",
+      port: 43211,
+      stop: async () => { stops += 1; },
+    }),
+    launchBrowser: async () => { throw new Error("launch failed"); },
+  });
+  await assert.rejects(pool.open("broken"), /launch failed/);
+  assert.equal(stops, 1);
+  assert.equal(pool.size(), 0);
+});

@@ -562,6 +562,10 @@ export class ToolPipeline {
     this.toolDefs = toolDefs;
   }
 
+  getToolDefs(): ToolDefinition[] {
+    return [...this.toolDefs];
+  }
+
   isPlanMode(): boolean {
     return this.hookManager.isPlanMode();
   }

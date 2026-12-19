@@ -39,6 +39,8 @@ export interface FeishuWsChannelOptions {
     onCardAction: (event: unknown) => Promise<unknown> | unknown;
   }) => FeishuWsClientLike;
   onCardAction?: (payload: FeishuCardActionPayload) => Promise<unknown> | unknown;
+  /** Remote card approvals fail closed when this list is empty. */
+  allowedOperatorIds?: string[];
   approvalTimeoutMs?: number;
 }
 
@@ -220,11 +222,12 @@ export class FeishuWsChannel implements Channel {
     const parsed = parseFeishuCardActionEvent(event);
     if (!parsed) return undefined;
 
-    if (parsed.requestId && parsed.decision) {
+    if (parsed.requestId && parsed.decision && this.isAllowedOperator(parsed.operatorId)) {
       this.resolveApproval(parsed.requestId, {
         requestId: parsed.requestId,
         decision: parsed.decision,
         timestamp: Date.now(),
+        operatorId: parsed.operatorId,
       });
     }
 
@@ -299,21 +302,24 @@ export class FeishuWsChannel implements Channel {
     );
   }
 
+  private isAllowedOperator(operatorId: string | undefined): boolean {
+    const allowed = this.options.allowedOperatorIds ?? [];
+    return allowed.length > 0 && Boolean(operatorId) && allowed.includes(operatorId!);
+  }
+
   async requestApproval(request: ApprovalRequest): Promise<ApprovalResponse> {
-    await this.sendCard(
-      buildFeishuInteractiveCard({
-        title: `⚠️ 需要审批：${request.toolName}`,
-        markdown: `**原因**：${request.reason}\n**ID**：\`${request.id}\``,
-        template: "orange",
-        actions: [
-          { label: "允许", value: { requestId: request.id, approved: true } },
-          { label: "拒绝", value: { requestId: request.id, approved: false } },
-        ],
-      })
-    );
+    if ((this.options.allowedOperatorIds ?? []).length === 0) {
+      return { requestId: request.id, decision: "deny", timestamp: Date.now() };
+    }
 
     const timeoutMs = this.options.approvalTimeoutMs ?? 60_000;
     return new Promise<ApprovalResponse>((resolve) => {
+      // Register before sending so an immediate card callback cannot be lost.
+      this.resolveApproval(request.id, {
+        requestId: request.id,
+        decision: "deny",
+        timestamp: Date.now(),
+      });
       const timer = setTimeout(() => {
         if (this.pendingApprovals.delete(request.id)) {
           resolve({ requestId: request.id, decision: "deny", timestamp: Date.now() });
@@ -322,6 +328,25 @@ export class FeishuWsChannel implements Channel {
       this.pendingApprovals.set(request.id, (resp) => {
         clearTimeout(timer);
         resolve(resp);
+      });
+
+      void this.sendCard(
+        buildFeishuInteractiveCard({
+          title: `⚠️ 需要审批：${request.toolName}`,
+          markdown: `**原因**：${request.reason}\n**ID**：\`${request.id}\``,
+          template: "orange",
+          actions: [
+            { label: "允许", value: { requestId: request.id, approved: true } },
+            { label: "拒绝", value: { requestId: request.id, approved: false } },
+          ],
+        })
+      ).catch((err) => {
+        console.error("[Feishu WS] Approval send failed: " + (err as Error).message);
+        this.resolveApproval(request.id, {
+          requestId: request.id,
+          decision: "deny",
+          timestamp: Date.now(),
+        });
       });
     });
   }

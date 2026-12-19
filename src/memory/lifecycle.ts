@@ -12,6 +12,7 @@ import {
   type DreamPracticeCandidate,
 } from "./memory-llm-dream.js";
 import type { CognitiveIndex } from "./cognitive-index.js";
+import { canSendCredentialToEndpoint } from "../providers/resolve-llm.js";
 
 function sanitizeSkillSlug(raw: string): string {
   return raw
@@ -79,6 +80,7 @@ export interface AutoDreamOptions {
   memoryDreamTurnThreshold: number;
   memoryMaxEntries: number;
   model: string;
+  provider?: string;
   apiKey: string;
   endpoint: string;
   cognitiveIndex?: CognitiveIndex;
@@ -97,13 +99,17 @@ export async function runAutoDream(options: AutoDreamOptions): Promise<number> {
   let memories: string[];
   let changedCount = 0;
 
-  if (options.memoryDreamLLMEnabled) {
+  const llmEndpointAllowed = canSendCredentialToEndpoint(
+    options.provider ?? "deepseek",
+    options.endpoint,
+  );
+  if (options.memoryDreamLLMEnabled && llmEndpointAllowed) {
     const structured = await extractDreamStructuredLLM(transcript, options.turnCount, {
       enabled: true,
       model: options.model,
       maxTokens: 300,
       apiKey: options.apiKey,
-      endpoint: options.endpoint || "https://api.deepseek.com",
+      endpoint: options.endpoint,
     });
     memories = structured.legacy_memories;
 
@@ -111,12 +117,12 @@ export async function runAutoDream(options: AutoDreamOptions): Promise<number> {
     const existing = options.memoryStore.exportPersisted();
     const ops = await consolidateMemoriesLLM(memories, existing, {
       apiKey: options.apiKey,
-      endpoint: options.endpoint || "https://api.deepseek.com",
+      endpoint: options.endpoint,
       model: options.model,
+      provider: options.provider,
     });
 
-    options.memoryStore.applyOperations(ops, "workspace");
-    changedCount = ops.filter((op) => op.action !== "NOOP").length;
+    changedCount = options.memoryStore.applyOperations(ops, "workspace");
 
     const cognitiveIndex = options.cognitiveIndex ?? options.memoryStore.getCognitiveIndex?.();
     if (cognitiveIndex) {

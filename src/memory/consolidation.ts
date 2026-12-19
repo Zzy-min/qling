@@ -1,12 +1,17 @@
 import axios from "axios";
 import type { PersistedEntry } from "../types.js";
+import { canSendCredentialToEndpoint } from "../providers/resolve-llm.js";
 
-export interface MemoryOperation {
-  action: "ADD" | "UPDATE" | "DELETE" | "NOOP";
-  fact: string;
-  targetId?: string;
-  reason?: string;
-}
+import {
+  parseMemoryOperations,
+  type MemoryOperation,
+} from "./operations.js";
+
+export {
+  MEMORY_OPERATION_LIMITS,
+  parseMemoryOperations,
+} from "./operations.js";
+export type { MemoryOperation } from "./operations.js";
 
 const CONSOLIDATE_PROMPT = `你是一个记忆合并与冲突消解专家。请比对以下“新提取的候选记忆”和“已有的长期记忆”，消除冲突、冗余，并输出合并整理指令。
 
@@ -37,18 +42,31 @@ const CONSOLIDATE_PROMPT = `你是一个记忆合并与冲突消解专家。请�
 
 请只返回 JSON 格式数据，不要包含 Markdown 格式标记或其他任何文本。`;
 
+function fallbackAddOperations(
+  newCandidates: string[],
+  existingMemories: PersistedEntry[],
+): MemoryOperation[] {
+  const existingContents = new Set(existingMemories.map((entry) => entry.content));
+  return parseMemoryOperations(
+    newCandidates
+      .filter((candidate) => !existingContents.has(candidate))
+      .map((fact) => ({ action: "ADD", fact })),
+  );
+}
+
 export async function consolidateMemoriesLLM(
   newCandidates: string[],
   existingMemories: PersistedEntry[],
-  config: { apiKey: string; endpoint: string; model: string }
+  config: { apiKey: string; endpoint: string; model: string; provider?: string }
 ): Promise<MemoryOperation[]> {
   if (newCandidates.length === 0) return [];
-  if (!config.apiKey || config.apiKey.startsWith("qling-auth:")) {
+  const endpointAllowed = canSendCredentialToEndpoint(
+    config.provider ?? "deepseek",
+    config.endpoint,
+  );
+  if (!config.apiKey || config.apiKey.startsWith("qling-auth:") || !endpointAllowed) {
     // If no API key, default to ADD for all new candidates that are not exact matches.
-    const existingContents = new Set(existingMemories.map(e => e.content));
-    return newCandidates
-      .filter(c => !existingContents.has(c))
-      .map(c => ({ action: "ADD", fact: c }));
+    return fallbackAddOperations(newCandidates, existingMemories);
   }
 
   try {
@@ -82,7 +100,7 @@ export async function consolidateMemoriesLLM(
     if (jsonMatch) {
       const parsed = JSON.parse(jsonMatch[0]);
       if (Array.isArray(parsed)) {
-        return parsed as MemoryOperation[];
+        return parseMemoryOperations(parsed);
       }
     }
   } catch (err) {
@@ -90,8 +108,5 @@ export async function consolidateMemoriesLLM(
   }
 
   // Fallback
-  const existingContents = new Set(existingMemories.map(e => e.content));
-  return newCandidates
-    .filter(c => !existingContents.has(c))
-    .map(c => ({ action: "ADD", fact: c }));
+  return fallbackAddOperations(newCandidates, existingMemories);
 }

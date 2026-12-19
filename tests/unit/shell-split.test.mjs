@@ -88,6 +88,25 @@ describe("splitShell", () => {
     assert.equal(splitShell('sh -c "rm -rf /"').complex, true);
   });
 
+  it("flags attached inline interpreters, expansion, cmd escaping, and git config-env", () => {
+    for (const command of [
+      "cmd /cwhoami",
+      "perl -eprint(1)",
+      "ruby -eputs(1)",
+      "php -rphpinfo();",
+      "node -eprocess.exit(0)",
+      "node --eval=process.exit(0)",
+      "echo $HOME",
+      "echo ${HOME}",
+      "echo %PATH%",
+      "cmd /c echo ^& whoami",
+      "git --config-env=core.sshCommand=EVIL_SSH status",
+      "git --config-env core.sshCommand=EVIL_SSH status",
+    ]) {
+      assert.equal(splitShell(command).complex, true, command);
+    }
+  });
+
   it("does not flag ordinary assignments as complex", () => {
     const { segments, complex } = splitShell("FOO=1 npm test");
     assert.equal(complex, false);
@@ -185,6 +204,20 @@ describe("PermissionMatrix arg_pattern", () => {
       { tool_pattern: "bash", decision: "allow", arg_pattern: "*" },
     ]);
     assert.equal(matrix.evaluate("bash", { command: 'bash -c "git status"' }).decision, "ask");
+  });
+
+  it("fails closed for arg-scoped deny rules on complex syntax", () => {
+    const matrix = new PermissionMatrix("allow", [
+      { tool_pattern: "bash", decision: "deny", arg_pattern: "rm -rf *" },
+    ]);
+    for (const command of [
+      'bash -c "rm -rf /"',
+      'eval "rm -rf /"',
+      "echo $(rm -rf /)",
+      'bash -c "$UNRESOLVED_COMMAND"',
+    ]) {
+      assert.equal(matrix.evaluate("bash", { command }).decision, "deny", command);
+    }
   });
 
   it("keeps tool-level rules working for complex commands", () => {
@@ -318,11 +351,12 @@ describe("guard config permission rule parsing", () => {
 });
 
 describe("PermissionGrantStore reuse boundary", () => {
-  it("does not reuse a scope-less bash grant for concrete commands", () => {
+  it("does not reuse a scope-less bash grant for concrete or missing commands", () => {
     const store = new PermissionGrantStore();
     store.remember("bash", { reason: "legacy broad" });
     assert.equal(store.hasAllow("bash", { command: "echo 1" }), false);
-    assert.equal(store.hasAllow("bash"), true);
+    assert.equal(store.hasAllow("bash"), false);
+    assert.equal(store.hasAllow("bash", { command: 42 }), false);
   });
 
   it("keeps different argv and cwd out of the same bash grant", () => {

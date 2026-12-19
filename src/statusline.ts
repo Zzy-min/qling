@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from "fs";
 import { dirname, join, resolve } from "path";
 import type { SlashCommandContext } from "./slash-context.js";
 import { getLocalizedText } from "./i18n/index.js";
+import { stripTerminalEscapes } from "./ui-semantics.js";
 
 export interface StatusLineSnapshot {
   model: string;
@@ -73,13 +74,14 @@ export function resolveGitBranch(workspaceDir?: string): string | null {
   if (!workspaceDir) return null;
   const gitDir = findGitDir(workspaceDir);
   if (!gitDir) return null;
-  const head = readText(join(gitDir, "HEAD"));
-  if (!head) return null;
+  const rawHead = readText(join(gitDir, "HEAD"));
+  if (!rawHead) return null;
+  const head = stripTerminalEscapes(rawHead);
+  // Git refnames cannot contain newlines; reject ambiguous multi-line HEAD data.
+  if (!head || /[\r\n]/.test(head)) return null;
   const prefix = "ref: refs/heads/";
-  if (head.startsWith(prefix)) {
-    return head.slice(prefix.length);
-  }
-  return head.slice(0, 7);
+  const branch = head.startsWith(prefix) ? head.slice(prefix.length) : head.slice(0, 7);
+  return branch ? stripTerminalEscapes(branch) : null;
 }
 
 export function resolveShortSessionId(sessionId: string): string {
@@ -196,7 +198,7 @@ export function formatStatusLine(snapshot: StatusLineSnapshot): string {
   if (snapshot.completionStatus) {
     parts.push(`判定=${snapshot.completionStatus}`);
   }
-  return parts.join("  ");
+  return stripTerminalEscapes(parts.join("  "));
 }
 
 export function collectLocalStatusLineSnapshot(options: LocalStatusLineSnapshotOptions): StatusLineSnapshot {

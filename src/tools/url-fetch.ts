@@ -1,7 +1,15 @@
 import type { ToolResult } from "../types.js";
 import { toolError, toolSuccess } from "./error-utils.js";
 import { appendGuardAudit, checkUrlFetchPolicy, redactText } from "../guard.js";
-import { guardConfigFromEnv } from "../config.js";
+import { guardConfigFromEnv, type GuardConfig } from "../config.js";
+import * as http from "node:http";
+import * as https from "node:https";
+import axios from "axios";
+import {
+  createPinnedLookup,
+  resolveSafeHttpUrl,
+  type DnsLookupFn,
+} from "../utils/ssrf-guard.js";
 
 const MAX_BODY_CHARS = 200_000;
 const MAX_BODY_BYTES = MAX_BODY_CHARS * 4;
@@ -15,7 +23,7 @@ export async function runUrlFetch(args: {
   body?: string;
   timeout_seconds?: number;
   follow_redirects?: boolean;
-}): Promise<ToolResult> {
+}, deps: { lookupFn?: DnsLookupFn } = {}): Promise<ToolResult> {
   const rawUrl = String(args.url ?? "").trim();
   if (!rawUrl) {
     return toolError("URL_FETCH_MISSING_URL", "url is required");
@@ -33,7 +41,7 @@ export async function runUrlFetch(args: {
   }
 
   const guard = guardConfigFromEnv();
-  const decision = await checkUrlFetchPolicy(target, guard);
+  const decision = await checkUrlFetchPolicy(target, guard, process.env, deps.lookupFn);
   if (!decision.allowed) {
     await appendGuardAudit(guard, {
       tool: "url_fetch",
@@ -59,7 +67,7 @@ export async function runUrlFetch(args: {
       ? guardAllowsFollow
       : Boolean(args.follow_redirects) && guardAllowsFollow;
 
-  const headers = sanitizeHeaders(args.headers ?? {});
+  let headers = sanitizeHeaders(args.headers ?? {});
   let body = args.body !== undefined ? String(args.body) : undefined;
 
   let response: Response;
@@ -67,7 +75,15 @@ export async function runUrlFetch(args: {
     const signal = AbortSignal.timeout(timeoutSeconds * 1000);
     let current = target;
     for (let hop = 0; ; hop++) {
-      response = await fetch(current.toString(), { method, headers, body, redirect: "manual", signal });
+      try {
+        response = await requestPinned(current, { method, headers, body, signal }, guard, deps.lookupFn);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (hop > 0 && message.includes("SSRF_BLOCKED")) {
+          return toolError("URL_FETCH_REDIRECT_BLOCKED", message);
+        }
+        throw err;
+      }
       if (![301, 302, 303, 307, 308].includes(response.status)) break;
       const location = response.headers.get("location");
       await response.body?.cancel();
@@ -75,10 +91,13 @@ export async function runUrlFetch(args: {
         return toolError("URL_FETCH_REDIRECT_BLOCKED", "redirect disabled, missing Location, or redirect limit exceeded");
       }
       const next = new URL(location, current);
-      const nextDecision = await checkUrlFetchPolicy(next, guard);
+      const nextDecision = await checkUrlFetchPolicy(next, guard, process.env, deps.lookupFn);
       if (!nextDecision.allowed) return toolError("URL_FETCH_REDIRECT_BLOCKED", nextDecision.reason ?? "redirect target denied");
       if (response.status === 303 || ([301, 302].includes(response.status) && method === "POST")) {
         method = "GET"; body = undefined;
+      }
+      if (next.origin !== current.origin) {
+        headers = stripRedirectSensitiveHeaders(headers);
       }
       if (method !== "GET" && next.origin !== current.origin) {
         return toolError("URL_FETCH_REDIRECT_BLOCKED", "cross-origin write redirect requires a new explicit request");
@@ -164,14 +183,95 @@ export async function runUrlFetch(args: {
   );
 }
 
-function sanitizeHeaders(input: Record<string, string>): Record<string, string> {
-  const forbidden = new Set(["authorization", "proxy-authorization", "cookie", "set-cookie"]);
+async function requestPinned(
+  current: URL,
+  init: {
+    method: string;
+    headers: Record<string, string>;
+    body?: string;
+    signal: AbortSignal;
+  },
+  guard: GuardConfig,
+  lookupFn?: DnsLookupFn,
+): Promise<Response> {
+  const restrictPrivate = guard.enabled && guard.network.url_fetch.deny_private_ips;
+  const pinned = await resolveSafeHttpUrl(current.toString(), {
+    allowLoopback: !restrictPrivate,
+    allowPrivateNetwork: !restrictPrivate,
+    lookupFn,
+  });
+  const lookup = pinned.pinnedAddress
+    ? createPinnedLookup(pinned.pinnedAddress, pinned.family ?? 4)
+    : undefined;
+  const isHttps = pinned.url.protocol === "https:";
+  const httpAgent = !isHttps && lookup ? new http.Agent({ lookup }) : undefined;
+  const httpsAgent = isHttps && lookup
+    ? new https.Agent({ lookup, servername: pinned.url.hostname })
+    : undefined;
+  try {
+    const response = await axios.request({
+      url: pinned.url.toString(),
+      method: init.method,
+      headers: { ...init.headers },
+      data: init.body,
+      signal: init.signal,
+      responseType: "arraybuffer",
+      maxRedirects: 0,
+      maxContentLength: MAX_BODY_BYTES,
+      maxBodyLength: MAX_BODY_BYTES,
+      proxy: false,
+      validateStatus: () => true,
+      ...(httpAgent ? { httpAgent } : {}),
+      ...(httpsAgent ? { httpsAgent } : {}),
+    });
+    const responseHeaders = new Headers();
+    for (const [key, value] of Object.entries(response.headers)) {
+      if (value === undefined) continue;
+      responseHeaders.set(key, Array.isArray(value) ? value.join(", ") : String(value));
+    }
+    const nullBody = [204, 205, 304].includes(response.status);
+    return new Response(nullBody ? null : Buffer.from(response.data ?? ""), {
+      status: response.status,
+      statusText: response.statusText,
+      headers: responseHeaders,
+    });
+  } finally {
+    httpAgent?.destroy();
+    httpsAgent?.destroy();
+  }
+}
+
+const BASE_SENSITIVE_HEADERS = new Set([
+  "authorization",
+  "proxy-authorization",
+  "cookie",
+  "set-cookie",
+]);
+const REDIRECT_SENSITIVE_HEADERS = new Set([
+  ...BASE_SENSITIVE_HEADERS,
+  "x-api-key",
+  "api-key",
+  "x-auth-token",
+  "x-csrf-token",
+]);
+
+function filterHeaders(
+  input: Record<string, string>,
+  forbidden: ReadonlySet<string>,
+): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(input)) {
-    const key = k.trim();
-    if (!key) continue;
-    if (forbidden.has(key.toLowerCase())) continue;
-    out[key] = String(v);
+  for (const [key, value] of Object.entries(input)) {
+    const normalized = key.trim();
+    if (!normalized || forbidden.has(normalized.toLowerCase())) continue;
+    out[normalized] = String(value);
   }
   return out;
+}
+
+function sanitizeHeaders(input: Record<string, string>): Record<string, string> {
+  return filterHeaders(input, BASE_SENSITIVE_HEADERS);
+}
+
+function stripRedirectSensitiveHeaders(input: Record<string, string>): Record<string, string> {
+  return filterHeaders(input, REDIRECT_SENSITIVE_HEADERS);
 }

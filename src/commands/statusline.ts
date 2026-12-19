@@ -1,6 +1,7 @@
 import { buildStatusLine } from "../statusline.js";
 import { SlashCommand } from "./types.js";
 import { formatInfoCard } from "../tui/info-card.js";
+import { stripTerminalEscapes } from "../ui-semantics.js";
 
 export const statuslineCommand: SlashCommand = {
   name: "/statusline",
@@ -33,7 +34,7 @@ export const statuslineCommand: SlashCommand = {
     const line = context.statusLine?.getLine
       ? await context.statusLine.getLine()
       : await buildStatusLine(context);
-    const plain = String(line ?? "").replace(/\x1b\[[0-9;]*m/g, "");
+    const plain = stripTerminalEscapes(line);
     const width = Math.max(36, Math.min(84, (process.stdout.columns || 100) - 4));
     const card = formatInfoCard({
       title: "◎ statusline",

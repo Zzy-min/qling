@@ -19,6 +19,9 @@ export interface MCPServerConfig {
   call_timeout_ms?: number;
   /** per-server 输出上限（字节），优先于 QLING_MCP_MAX_OUTPUT_BYTES。 */
   max_output_bytes?: number;
+  /** Automatic project-file stdio configuration must recheck trust before spawn. */
+  trust_required?: boolean;
+  workspace_dir?: string;
 }
 
 export interface MCPToolAnnotations {

@@ -13,12 +13,20 @@ function makeChannels(patch = {}) {
       token: "",
       poll_interval_ms: 3000,
       allowed_chat_ids: [],
+      allowed_user_ids: [],
     },
     slack: {
       bot_token: "",
       app_token: "",
       channel_ids: [],
+      allowed_user_ids: [],
       poll_interval_ms: 3000,
+    },
+    feishu_ws: {
+      app_id: "",
+      app_secret: "",
+      domain: "",
+      allowed_operator_ids: [],
     },
     ...patch,
   };
@@ -50,9 +58,23 @@ test("channel bootstrap matrix: run mode mounts configured channel", () => {
     })
   );
 
+  const feishuChannel = resolveRunModeChannel(
+    "run",
+    makeChannels({
+      default: "feishu-ws",
+      feishu_ws: {
+        app_id: "app",
+        app_secret: "secret",
+        domain: "",
+        allowed_operator_ids: ["ou_boss"],
+      },
+    })
+  );
+
   assert.equal(consoleChannel?.name, "console");
   assert.equal(telegramChannel?.name, "telegram");
   assert.equal(slackChannel?.name, "slack");
+  assert.equal(feishuChannel?.name, "feishu-ws");
 });
 
 test("channel bootstrap matrix: non-run modes do not mount channels", () => {

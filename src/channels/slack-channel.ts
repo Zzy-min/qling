@@ -10,6 +10,8 @@ export interface SlackChannelConfig {
   botToken: string;
   appToken?: string;
   channelIds?: string[];
+  /** Remote approvals fail closed when this list is empty. */
+  allowedUserIds?: string[];
   pollIntervalMs?: number;
 }
 
@@ -17,6 +19,7 @@ export class SlackChannel implements Channel {
   name = "slack";
   private botToken: string;
   private channelIds: string[];
+  private allowedUserIds: string[];
   private pollIntervalMs: number;
   private userMessageHandler: ((msg: string) => Promise<void>) | null = null;
   private running = false;
@@ -35,6 +38,7 @@ export class SlackChannel implements Channel {
   constructor(config: SlackChannelConfig) {
     this.botToken = config.botToken;
     this.channelIds = config.channelIds ?? [];
+    this.allowedUserIds = config.allowedUserIds ?? [];
     this.pollIntervalMs = config.pollIntervalMs ?? 3000;
   }
 
@@ -109,6 +113,9 @@ export class SlackChannel implements Channel {
   }
 
   async requestApproval(request: ApprovalRequest): Promise<ApprovalResponse> {
+    if (this.allowedUserIds.length === 0) {
+      return { requestId: request.id, decision: "deny", timestamp: Date.now() };
+    }
     const targets = this.resolveTargetChannelIds();
     if (targets.length === 0) {
       return { requestId: request.id, decision: "deny", timestamp: Date.now() };
@@ -120,17 +127,6 @@ export class SlackChannel implements Channel {
       "*Reason:* " + request.reason + "\n" +
       "Reply with `allow " + request.id.slice(0, 8) + "` or `deny " + request.id.slice(0, 8) + "`";
 
-    for (const channelId of targets) {
-      try {
-        await this.apiCall("chat.postMessage", {
-          channel: channelId,
-          text,
-        });
-      } catch (err) {
-        console.error("[Slack] Approval send failed: " + (err as Error).message);
-      }
-    }
-
     const shortId = request.id.slice(0, 8).toLowerCase();
     return new Promise<ApprovalResponse>((resolve) => {
       const existing = this.pendingApprovals.get(shortId);
@@ -140,20 +136,37 @@ export class SlackChannel implements Channel {
         this.pendingApprovals.delete(shortId);
       }
 
-      const timer = setTimeout(() => {
+      const denyPending = () => {
         const pending = this.pendingApprovals.get(shortId);
-        if (!pending || pending.requestId !== request.id) {
-          return;
-        }
+        if (!pending || pending.requestId !== request.id) return;
+        clearTimeout(pending.timer);
         this.pendingApprovals.delete(shortId);
         pending.resolve({ requestId: request.id, decision: "deny", timestamp: Date.now() });
-      }, 300_000);
+      };
+      const timer = setTimeout(denyPending, 300_000);
 
+      // Register before sending so a fast approval reply cannot be lost.
       this.pendingApprovals.set(shortId, {
         requestId: request.id,
         resolve,
         timer,
       });
+
+      void (async () => {
+        let delivered = false;
+        for (const channelId of targets) {
+          try {
+            await this.apiCall("chat.postMessage", {
+              channel: channelId,
+              text,
+            });
+            delivered = true;
+          } catch (err) {
+            console.error("[Slack] Approval send failed: " + (err as Error).message);
+          }
+        }
+        if (!delivered) denyPending();
+      })();
     });
   }
 
@@ -215,7 +228,7 @@ export class SlackChannel implements Channel {
             this.lastTs.set(channelId, ts);
           }
 
-          if (this.tryHandleApprovalText(text)) {
+          if (this.tryHandleApprovalText(text, String(msg.user ?? ""))) {
             continue;
           }
 
@@ -238,10 +251,15 @@ export class SlackChannel implements Channel {
     return [];
   }
 
-  private tryHandleApprovalText(text: string): boolean {
+  private tryHandleApprovalText(text: string, senderId: string): boolean {
     const m = /^\s*(allow|deny)\s+([a-z0-9]{4,})\b/i.exec(text.trim());
     if (!m) {
       return false;
+    }
+    // Consume approval-shaped text even when unauthorized so it is not forwarded
+    // to the model as a prompt-injection instruction.
+    if (this.allowedUserIds.length === 0 || !senderId || !this.allowedUserIds.includes(senderId)) {
+      return true;
     }
     const decision = m[1].toLowerCase() === "allow" ? "allow" : "deny";
     const token = m[2].toLowerCase();
@@ -255,7 +273,7 @@ export class SlackChannel implements Channel {
     }
     clearTimeout(pending.timer);
     this.pendingApprovals.delete(key);
-    pending.resolve({ requestId: pending.requestId, decision, timestamp: Date.now() });
+    pending.resolve({ requestId: pending.requestId, decision, timestamp: Date.now(), operatorId: senderId });
     return true;
   }
 

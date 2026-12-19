@@ -1,5 +1,6 @@
 import type { MemoryStore } from "./memory.js";
 import type { MCPRegistry } from "./mcp/registry.js";
+import type { McpInnerCallGate } from "./mcp/inner-call-gate.js";
 import type { LlmHttpClient } from "./providers/llm-client.js";
 import { createToolDispatcher, type ToolDispatcher } from "./tools/index.js";
 import { runWithRuntimeRoots } from "./runtime-paths.js";
@@ -29,11 +30,12 @@ export class RuntimeServices {
     readonly provider: LlmHttpClient,
     readonly memory: MemoryStore,
     config: RuntimeConfigSnapshot,
-    options: { signal?: () => AbortSignal | undefined } = {},
+    options: { signal?: () => AbortSignal | undefined; mcpInnerCallGate?: McpInnerCallGate } = {},
   ) {
     this.config = Object.freeze({ ...config });
     const dispatch = createToolDispatcher({
       mcpRegistry: () => this.registry,
+      mcpInnerCallGate: options.mcpInnerCallGate,
       allowedNames: config.toolAllowlist ? new Set(config.toolAllowlist) : undefined,
       computerUseConfig: {
         enabled: /^(1|true|yes|on)$/i.test(process.env.QLING_FEATURES_COMPUTER_USE ?? ""),

@@ -10,7 +10,7 @@ import { fileURLToPath } from "url";
 import path from "path";
 import fs from "fs";
 import os from "os";
-import dotenv from "dotenv";
+import { loadCliEnvFiles } from "./guard/workspace-env.js";
 import axios from "axios";
 
 import { AgentLoop } from "./agent-loop.js";
@@ -74,40 +74,9 @@ import { daemonAuthHeaders } from "./daemon-security.js";
 const CURRENT_FILE = fileURLToPath(import.meta.url);
 const DIST_DIR = path.dirname(CURRENT_FILE);
 
-function findEnvPaths(): string[] {
-  const paths: string[] = [];
-
-  // 1. 项目配置 (从当前目录向上查找，最优先)
-  let dir = process.cwd();
-  while (true) {
-    const envPath = path.join(dir, ".env");
-    if (fs.existsSync(envPath)) {
-      paths.push(envPath);
-      break;
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) break;
-    dir = parent;
-  }
-
-  // 2. 全局配置 (~/.qling/.env，作为回退)
-  const globalEnv = path.join(os.homedir(), ".qling", ".env");
-  if (fs.existsSync(globalEnv)) {
-    paths.push(globalEnv);
-  }
-
-  // 3. 回退: 如果啥也没找到，默认指向当前目录 .env
-  if (paths.length === 0) {
-    paths.push(path.join(process.cwd(), ".env"));
-  }
-
-  return paths;
-}
-
-const envPaths = findEnvPaths();
-for (const p of envPaths) {
-  dotenv.config({ path: p });
-}
+// Project env is loaded only after a synchronous trust decision on the
+// directory that owns the file. The user-global env remains available.
+loadCliEnvFiles({ cwd: process.cwd(), targetEnv: process.env, env: process.env });
 
 function formatTimestamp(value: number): string {
   return new Date(value).toLocaleString();

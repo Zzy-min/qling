@@ -10,6 +10,19 @@ export interface TelegramChannelConfig {
   token: string;
   pollIntervalMs?: number;
   allowedChatIds?: string[];
+  /** Remote approvals require both allowedChatIds and allowedUserIds. */
+  allowedUserIds?: Array<string | number>;
+  approvalTimeoutMs?: number;
+}
+
+export interface TelegramApprovalOperator {
+  userId?: number;
+  chatId?: number;
+}
+
+interface PendingTelegramApproval {
+  resolve: (response: ApprovalResponse) => void;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 export class TelegramChannel implements Channel {
@@ -17,17 +30,21 @@ export class TelegramChannel implements Channel {
   private token: string;
   private pollIntervalMs: number;
   private allowedChatIds: number[];
+  private allowedUserIds: number[];
+  private approvalTimeoutMs: number;
   private baseUrl: string;
   private userMessageHandler: ((msg: string) => Promise<void>) | null = null;
   private running = false;
   private lastUpdateId = 0;
   private lastActiveChatId: number | null = null;
-  private pendingApprovals = new Map<string, (response: ApprovalResponse) => void>();
+  private pendingApprovals = new Map<string, PendingTelegramApproval>();
 
   constructor(config: TelegramChannelConfig) {
     this.token = config.token;
     this.pollIntervalMs = config.pollIntervalMs ?? 3000;
     this.allowedChatIds = (config.allowedChatIds ?? []).map(Number);
+    this.allowedUserIds = (config.allowedUserIds ?? []).map(Number);
+    this.approvalTimeoutMs = config.approvalTimeoutMs ?? 300_000;
     this.baseUrl = "https://api.telegram.org/bot" + this.token;
   }
 
@@ -42,6 +59,9 @@ export class TelegramChannel implements Channel {
 
   async stop(): Promise<void> {
     this.running = false;
+    for (const requestId of [...this.pendingApprovals.keys()]) {
+      this.denyApproval(requestId);
+    }
   }
 
   async sendText(text: string): Promise<void> {
@@ -78,13 +98,12 @@ export class TelegramChannel implements Channel {
   }
 
   async requestApproval(request: ApprovalRequest): Promise<ApprovalResponse> {
+    if (!this.hasApprovalAllowlists()) {
+      return { requestId: request.id, decision: "deny", timestamp: Date.now() };
+    }
     const targets = this.resolveTargetChatIds();
     if (targets.length === 0) {
-      return {
-        requestId: request.id,
-        decision: "deny",
-        timestamp: Date.now(),
-      };
+      return { requestId: request.id, decision: "deny", timestamp: Date.now() };
     }
 
     const text =
@@ -94,7 +113,8 @@ export class TelegramChannel implements Channel {
       "Approve this tool call?";
 
     return new Promise<ApprovalResponse>((resolve) => {
-      this.pendingApprovals.set(request.id, resolve);
+      const timer = setTimeout(() => this.denyApproval(request.id), this.approvalTimeoutMs);
+      this.pendingApprovals.set(request.id, { resolve, timer });
       const keyboard = {
         inline_keyboard: [
           [
@@ -114,11 +134,16 @@ export class TelegramChannel implements Channel {
         )
       ).catch((err) => {
         console.error("[Telegram] Approval send failed: " + (err as Error).message);
+        this.denyApproval(request.id);
       });
     });
   }
 
-  handleCallbackQuery(callbackData: string, callbackQueryId: string): void {
+  handleCallbackQuery(
+    callbackData: string,
+    callbackQueryId: string,
+    operator: TelegramApprovalOperator = {},
+  ): void {
     const match = /^(.*):(allow|deny)$/.exec(callbackData);
     if (!match) {
       axios
@@ -129,18 +154,27 @@ export class TelegramChannel implements Channel {
         .catch(() => {});
       return;
     }
+    if (!this.isAllowedApprovalOperator(operator)) {
+      axios.post(this.baseUrl + "/answerCallbackQuery", {
+        callback_query_id: callbackQueryId,
+        text: "Unauthorized",
+      }).catch(() => {});
+      return;
+    }
+
     const requestId = match[1];
     const decision = match[2];
-    const resolver = this.pendingApprovals.get(requestId);
-    if (resolver) {
+    const pending = this.pendingApprovals.get(requestId);
+    if (pending) {
+      clearTimeout(pending.timer);
       this.pendingApprovals.delete(requestId);
-      resolver({
+      pending.resolve({
         requestId,
         decision: decision === "allow" ? "allow" : "deny",
         timestamp: Date.now(),
+        operatorId: String(operator.userId),
       });
     }
-    // Acknowledge callback
     axios.post(this.baseUrl + "/answerCallbackQuery", {
       callback_query_id: callbackQueryId,
       text: "Processed",
@@ -148,6 +182,26 @@ export class TelegramChannel implements Channel {
   }
 
   // --- Private ---
+
+  private hasApprovalAllowlists(): boolean {
+    return this.allowedChatIds.length > 0 && this.allowedUserIds.length > 0;
+  }
+
+  private isAllowedApprovalOperator(operator: TelegramApprovalOperator): boolean {
+    return this.hasApprovalAllowlists() &&
+      operator.userId !== undefined &&
+      operator.chatId !== undefined &&
+      this.allowedUserIds.includes(operator.userId) &&
+      this.allowedChatIds.includes(operator.chatId);
+  }
+
+  private denyApproval(requestId: string): void {
+    const pending = this.pendingApprovals.get(requestId);
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    this.pendingApprovals.delete(requestId);
+    pending.resolve({ requestId, decision: "deny", timestamp: Date.now() });
+  }
 
   private async pollLoop(): Promise<void> {
     while (this.running) {
@@ -170,9 +224,15 @@ export class TelegramChannel implements Channel {
             }
           }
           if (update.callback_query) {
+            const rawChatId = update.callback_query.message?.chat?.id ?? update.callback_query.chat?.id;
+            const rawUserId = update.callback_query.from?.id;
             this.handleCallbackQuery(
               update.callback_query.data ?? "",
-              update.callback_query.id
+              update.callback_query.id,
+              {
+                chatId: rawChatId === undefined ? undefined : Number(rawChatId),
+                userId: rawUserId === undefined ? undefined : Number(rawUserId),
+              },
             );
           }
         }

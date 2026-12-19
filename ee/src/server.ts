@@ -117,8 +117,10 @@ export async function startEnterpriseControlPlane(
       if (url.pathname === "/api/v1/audit/events" && req.method === "POST") {
         if (!requirePerm("audit:write")) return;
         const body = (await readJson(req)) as unknown as EnterpriseAuditEventInput;
+        const input: EnterpriseAuditEventInput = { ...body, actor: identity.sub };
+        if (body.approver !== undefined) input.approver = identity.sub;
         res.writeHead(201);
-        res.end(JSON.stringify(audit.append(body)));
+        res.end(JSON.stringify(audit.append(input)));
         return;
       }
 
@@ -131,9 +133,50 @@ export async function startEnterpriseControlPlane(
       if (url.pathname === "/api/v1/budgets/check" && req.method === "POST") {
         if (!requirePerm("budget:read")) return;
         const body = await readJson(req);
-        const teamId = String(body.teamId ?? identity.teamId);
-        const addCost = typeof body.addCostUsd === "number" ? body.addCostUsd : 0;
-        const state = addCost > 0 ? budgets.recordUsage(teamId, addCost) : budgets.check(teamId);
+        const requestedTeamId = String(body.teamId ?? identity.teamId);
+        if (identity.role !== "admin" && requestedTeamId !== identity.teamId) {
+          res.writeHead(403);
+          res.end(JSON.stringify({ error: "TENANT_FORBIDDEN" }));
+          return;
+        }
+        const addCost = typeof body.addCostUsd === "number" && Number.isFinite(body.addCostUsd)
+          ? body.addCostUsd
+          : 0;
+        if (addCost > 0) {
+          res.writeHead(403);
+          res.end(JSON.stringify({
+            error: "BUDGET_WRITE_REQUIRED",
+            required: "budget:write",
+            endpoint: "/api/v1/budgets/usage",
+          }));
+          return;
+        }
+        const teamId = identity.role === "admin" ? requestedTeamId : identity.teamId;
+        const state = budgets.check(teamId);
+        res.writeHead(state.blocked ? 402 : 200);
+        res.end(JSON.stringify(state));
+        return;
+      }
+
+      if (url.pathname === "/api/v1/budgets/usage" && req.method === "POST") {
+        if (!requirePerm("budget:write")) return;
+        const body = await readJson(req);
+        const requestedTeamId = String(body.teamId ?? identity.teamId);
+        if (identity.role !== "admin" && requestedTeamId !== identity.teamId) {
+          res.writeHead(403);
+          res.end(JSON.stringify({ error: "TENANT_FORBIDDEN" }));
+          return;
+        }
+        const addCost = typeof body.addCostUsd === "number" && Number.isFinite(body.addCostUsd)
+          ? body.addCostUsd
+          : 0;
+        if (addCost <= 0) {
+          res.writeHead(400);
+          res.end(JSON.stringify({ error: "INVALID_COST" }));
+          return;
+        }
+        const teamId = identity.role === "admin" ? requestedTeamId : identity.teamId;
+        const state = budgets.recordUsage(teamId, addCost);
         res.writeHead(state.blocked ? 402 : 200);
         res.end(JSON.stringify(state));
         return;
@@ -142,9 +185,15 @@ export async function startEnterpriseControlPlane(
       if (url.pathname === "/api/v1/webhooks/trigger" && req.method === "POST") {
         if (!requirePerm("webhook:trigger")) return;
         const body = await readJson(req);
+        const requestedTeamId = String(body.teamId ?? identity.teamId);
+        if (identity.role !== "admin" && requestedTeamId !== identity.teamId) {
+          res.writeHead(403);
+          res.end(JSON.stringify({ error: "TENANT_FORBIDDEN" }));
+          return;
+        }
         const evt = scheduler.dispatchTrigger({
           source: (body.source as CloudTriggerEvent["source"]) ?? "alert_webhook",
-          teamId: String(body.teamId ?? identity.teamId),
+          teamId: identity.role === "admin" ? requestedTeamId : identity.teamId,
           payloadSummary: String(body.payloadSummary ?? ""),
         });
         res.writeHead(202);

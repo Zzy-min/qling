@@ -1,6 +1,7 @@
 import { padVisible, truncateVisible, visibleWidth } from "./terminal-cells.js";
 export { padVisible, truncateVisible, visibleWidth };
 import { getLocalizedText } from "../i18n/index.js";
+import { stripTerminalEscapes } from "../ui-semantics.js";
 import {
   modeBadgeLabel,
   resolveGrokUiMode,
@@ -50,7 +51,7 @@ export interface InputFrameOptions {
 
 
 function normalizeLabel(value: string | null | undefined, fallback = "-"): string {
-  const text = String(value ?? "").trim();
+  const text = stripTerminalEscapes(value).trim();
   return text || fallback;
 }
 

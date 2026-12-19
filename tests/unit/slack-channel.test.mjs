@@ -26,6 +26,7 @@ test("slack channel: pending approvals are routed by id without overriding messa
   const channel = new SlackChannel({
     botToken: "xoxb-test",
     channelIds: ["C1"],
+    allowedUserIds: ["U1"],
     pollIntervalMs: 1000,
   });
 
@@ -57,8 +58,8 @@ test("slack channel: pending approvals are routed by id without overriding messa
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
 
-    assert.equal(channel.tryHandleApprovalText("allow aaaaaaaa"), true);
-    assert.equal(channel.tryHandleApprovalText("deny bbbbbbbb"), true);
+    assert.equal(channel.tryHandleApprovalText("allow aaaaaaaa", "U1"), true);
+    assert.equal(channel.tryHandleApprovalText("deny bbbbbbbb", "U1"), true);
 
     const r1 = await p1;
     const r2 = await p2;
@@ -73,4 +74,25 @@ test("slack channel: pending approvals are routed by id without overriding messa
   } finally {
     await channel.stop();
   }
+});
+
+test("slack channel: unauthorized approval text is consumed without resolving the request", async () => {
+  const channel = new SlackChannel({
+    botToken: "xoxb-test",
+    channelIds: ["C1"],
+    allowedUserIds: ["U1"],
+    pollIntervalMs: 1000,
+  });
+  channel.apiCall = async () => ({ ok: true });
+  const pending = channel.requestApproval({
+    id: "cccccccc-1111-2222-3333-444444444444",
+    toolName: "write",
+    arguments: {},
+    reason: "operator check",
+    timestamp: Date.now(),
+  });
+  assert.equal(channel.tryHandleApprovalText("allow cccccccc", "U2"), true);
+  assert.equal(channel.pendingApprovals.size, 1);
+  await channel.stop();
+  assert.equal((await pending).decision, "deny");
 });

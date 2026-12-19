@@ -4,6 +4,7 @@ import path from "node:path";
 import type { HookManager } from "../pipeline/hooks.js";
 import type { HookResult, ToolHookContext, ToolResult } from "../types.js";
 import { readDisabledHookNames } from "./disabled-hooks.js";
+import { isPathInsideTrustedRoot, isWorkspaceTrusted } from "../guard/workspace-trust.js";
 
 export type JsonHookEvent =
   | "SessionStart"
@@ -823,6 +824,15 @@ export async function installJsonHooks(options: {
   const manifestPath = path.resolve(
     process.env.QLING_JSON_HOOKS_MANIFEST ?? path.join(options.stateDir, "hooks.json")
   );
+  const projectManifest = Boolean(options.workspaceDir) &&
+    isPathInsideTrustedRoot(options.workspaceDir, manifestPath) &&
+    !isPathInsideTrustedRoot(options.stateDir, manifestPath);
+  const trustRequired = process.env.QLING_JSON_HOOKS_TRUST_REQUIRED === "true";
+  if ((projectManifest || trustRequired) &&
+      (!options.workspaceDir || !isWorkspaceTrusted(options.workspaceDir))) {
+    console.error("[Hooks] JSON lifecycle disabled: project hook manifest requires a trusted workspace");
+    return null;
+  }
   let manifest: JsonHookManifest;
   try {
     manifest = JSON.parse(await readFile(manifestPath, "utf8")) as JsonHookManifest;

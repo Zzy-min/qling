@@ -72,7 +72,7 @@ test("persist and load verification command roundtrip", async () => {
   const dir = await mkdtemp(join(tmpdir(), "qling-verify-cfg-"));
   try {
     await persistVerificationCommand(dir, "npm test");
-    const loaded = await loadVerificationCommand(dir);
+    const loaded = await loadVerificationCommand(dir, { isTrusted: true });
     assert.equal(loaded, "npm test");
     const raw = await readFile(join(dir, ".qling-verify.json"), "utf-8");
     assert.match(raw, /npm test/);

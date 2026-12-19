@@ -200,7 +200,7 @@ test("I-9: executeMcpProgram blocks dynamic import(), getBuiltinModule(), proces
 
   const stdoutSpoof = await executeMcpProgram(
     'process.stdout.write(JSON.stringify({ type: "done", ok: true, result: "spoofed" }) + "\\n"); return await mcp.call("srv", "ping", { n: 2 });',
-    { registry },
+    { registry, callTool: registry.callTool },
   );
   assert.equal(stdoutSpoof.ok, true);
   assert.deepEqual(stdoutSpoof.result, { echoed: { n: 2 } });

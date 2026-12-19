@@ -4,6 +4,7 @@ import {
   listProviderPresets,
   lookupModelWindow,
   apiKeyRequiredForEndpoint,
+  isLoopbackEndpoint,
   type ProviderPreset,
 } from "./presets.js";
 import type { AuthProfile } from "../auth/types.js";
@@ -15,6 +16,8 @@ export interface LlmFieldSources {
   endpoint: LlmFieldSource;
   model: LlmFieldSource;
   apiKey: LlmFieldSource;
+  /** True only for explicit user/global endpoint selection, never automatic project config. */
+  endpointTrusted?: boolean;
 }
 
 /** Provider id → env var. QLING_LLM_API_KEY is not in this map; it is startup-provider scoped. */
@@ -43,6 +46,8 @@ export interface ResolveProviderApiKeyOptions {
   endpoint?: string;
   currentProvider?: string;
   currentEndpoint?: string;
+  /** Explicit user/global custom endpoints may use their configured credential. */
+  allowCustomEndpoint?: boolean;
 }
 
 export interface ResolvedProviderApiKey {
@@ -57,6 +62,14 @@ type EnvLike = NodeJS.ProcessEnv | Record<string, string | undefined>;
 
 function normalizeProviderId(provider: string | undefined): string {
   return String(provider ?? "").trim().toLowerCase();
+}
+
+function providerMatchesPreset(provider: string, preset: ProviderPreset): boolean {
+  const normalized = normalizeProviderId(provider);
+  const selected = getProviderPreset(normalized);
+  return normalizeProviderId(preset.provider) === normalized ||
+    preset.id === normalized ||
+    Boolean(selected && (selected.provider === preset.provider || selected.id === preset.id));
 }
 
 /** Full base URL is the credential boundary, including a proxy's routing path. */
@@ -118,7 +131,17 @@ export function resolveProviderApiKey(
   env: EnvLike = process.env,
   options: ResolveProviderApiKeyOptions = {}
 ): ResolvedProviderApiKey {
-  captureGenericCredentialOrigin(env, options.startupProvider ?? provider, options.currentEndpoint ?? options.endpoint);
+  const captureEndpoint = options.currentEndpoint ?? options.endpoint;
+  const captureProvider = options.startupProvider ?? options.currentProvider ?? provider;
+  // Never let an unowned custom destination become the generic key's origin
+  // merely by asking for that destination. Explicit user/global endpoints and
+  // official provider hosts are intentional exceptions.
+  if (options.allowCustomEndpoint || !captureEndpoint ||
+      isLoopbackEndpoint(captureEndpoint) ||
+      isOfficialProviderEndpoint(captureProvider, captureEndpoint) ||
+      Boolean(env.QLING_LLM_API_KEY_ENDPOINT)) {
+    captureGenericCredentialOrigin(env, captureProvider, captureEndpoint);
+  }
   if (["chatgpt","grok-account"].includes(normalizeProviderId(provider))) {
     return {apiKey:"",source:"none",refused:true,message:"Account mode requires qling login"};
   }
@@ -152,10 +175,11 @@ export function resolveProviderApiKey(
     (genericOwner === keyProvider ? String(env.QLING_LLM_API_KEY_ENDPOINT ?? "") : "");
   const switchingEndpoint = normalizeProviderId(options.currentProvider) === keyProvider &&
     normalizeLlmEndpoint(options.currentEndpoint) !== target;
-  const specificOwnedHere = !target || (scopedEndpoint
+  const specificOwnedHere = Boolean(options.allowCustomEndpoint) || !target || (scopedEndpoint
     ? normalizeLlmEndpoint(scopedEndpoint) === target
     : !switchingEndpoint && normalizeLlmEndpoint(preset?.endpoint) === target);
-  const genericEndpointOwned = !target || normalizeLlmEndpoint(env.QLING_LLM_API_KEY_ENDPOINT) === target;
+  const genericEndpointOwned = Boolean(options.allowCustomEndpoint) || !target ||
+    normalizeLlmEndpoint(env.QLING_LLM_API_KEY_ENDPOINT) === target;
   // Keep the legacy unscoped startup lookup order; explicit destination switches
   // prefer the destination's provider variable before generic/vault fallback.
   if (!target && isUsableApiKey(generic) && genericOwnedHere) {
@@ -285,15 +309,51 @@ export function endpointProviderConflict(provider: string, endpoint: string): st
   );
   if (owners.length === 0) return null;
   const normalized = normalizeProviderId(provider);
-  const preset = getProviderPreset(normalized);
-  const compatible = owners.some(
-    (owner) =>
-      normalizeProviderId(owner.provider) === normalized ||
-      owner.id === normalized ||
-      (preset && (owner.provider === preset.provider || owner.id === preset.id))
-  );
+  const compatible = owners.some((owner) => providerMatchesPreset(normalized, owner));
   if (compatible) return null;
   return `provider=${provider} 与 endpoint 主机 ${host}（属于 ${owners[0].id}）不一致。`;
+}
+
+/** Official HTTPS provider hosts are safe destinations for their own keys. */
+export function isOfficialProviderEndpoint(provider: string, endpoint: string): boolean {
+  let target: URL;
+  try {
+    target = new URL(String(endpoint ?? "").trim());
+  } catch {
+    return false;
+  }
+  if (target.protocol !== "https:") return false;
+  return listProviderPresets({ includeAliases: true }).some((preset) => {
+    if (!providerMatchesPreset(provider, preset)) return false;
+    try {
+      const official = new URL(preset.endpoint);
+      return official.protocol === "https:" && official.hostname === target.hostname;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
+ * Defense-in-depth for secondary LLM calls: a raw key may be sent only to an
+ * official/loopback endpoint or to an explicitly recorded credential origin.
+ */
+export function canSendCredentialToEndpoint(
+  provider: string,
+  endpoint: string,
+  env: EnvLike = process.env,
+): boolean {
+  if (!isHttpEndpoint(endpoint)) return false;
+  if (isLoopbackEndpoint(endpoint) || isOfficialProviderEndpoint(provider, endpoint)) return true;
+  const selected = getProviderPreset(provider);
+  const keyProvider = normalizeProviderId(selected?.provider || provider);
+  const owner = normalizeProviderId(env.QLING_LLM_API_KEY_PROVIDER);
+  const origin = String(env.QLING_LLM_API_KEY_ENDPOINT ?? "").trim();
+  return Boolean(
+    origin && owner &&
+    (owner === keyProvider || owner === normalizeProviderId(provider)) &&
+    normalizeLlmEndpoint(origin) === normalizeLlmEndpoint(endpoint)
+  );
 }
 
 export interface ResolveLlmSettingsInput {
@@ -349,7 +409,11 @@ export function resolveLlmSettings(
       input.sources?.apiKey,
       input.apiKey !== undefined && String(input.apiKey).trim() ? "session" : "default"
     ),
+    endpointTrusted: input.sources?.endpointTrusted,
   };
+  if (sources.endpointTrusted === undefined) {
+    sources.endpointTrusted = ["cli", "preset", "session"].includes(sources.endpoint);
+  }
 
   let provider = providerInput || String(env.QLING_LLM_PROVIDER ?? "").trim() || "deepseek";
   let endpoint = endpointInput || String(env.QLING_LLM_ENDPOINT ?? "").trim() || "";
@@ -396,9 +460,17 @@ export function resolveLlmSettings(
     if (conflict) warnings.push(conflict);
   }
 
-  captureGenericCredentialOrigin(env, provider, endpoint);
+  if (sources.endpointTrusted || canSendCredentialToEndpoint(provider, endpoint, env)) {
+    captureGenericCredentialOrigin(env, provider, endpoint);
+  }
   if (!apiKey && !explicitEmptyKey) {
-    const resolved = resolveProviderApiKey(provider, env, { startupProvider: provider });
+    const resolved = resolveProviderApiKey(provider, env, {
+      startupProvider: provider,
+      endpoint,
+      currentProvider: provider,
+      currentEndpoint: preset?.endpoint,
+      allowCustomEndpoint: sources.endpointTrusted === true,
+    });
     if (resolved.apiKey) {
       apiKey = resolved.apiKey;
       sources.apiKey = resolved.source === "session" ? "session" : "env";
@@ -452,9 +524,17 @@ export function alignLoadedLlmConfig(
     const conflict = endpointProviderConflict(llm.provider, llm.endpoint);
     if (conflict) warnings.push(conflict);
   }
-  captureGenericCredentialOrigin(env, llm.provider, llm.endpoint);
+  if (sources.endpointTrusted || canSendCredentialToEndpoint(llm.provider, llm.endpoint, env)) {
+    captureGenericCredentialOrigin(env, llm.provider, llm.endpoint);
+  }
   if (!llm.api_key) {
-    const resolved = resolveProviderApiKey(llm.provider, env, { startupProvider: llm.provider });
+    const resolved = resolveProviderApiKey(llm.provider, env, {
+      startupProvider: llm.provider,
+      endpoint: llm.endpoint,
+      currentProvider: llm.provider,
+      currentEndpoint: preset?.endpoint,
+      allowCustomEndpoint: sources.endpointTrusted === true,
+    });
     if (resolved.apiKey) {
       llm.api_key = resolved.apiKey;
       sources.apiKey = "env";
@@ -467,12 +547,15 @@ export interface ProcessLlmSession {
   endpoint: string;
   model: string;
   apiKey: string;
+  endpointTrusted?: boolean;
 }
 
 export function publishProcessLlmSession(session: ProcessLlmSession, env: EnvLike = process.env): void {
   env.QLING_LLM_SESSION_PROVIDER = session.provider;
   env.QLING_LLM_SESSION_ENDPOINT = session.endpoint;
   env.QLING_LLM_SESSION_MODEL = session.model;
+  if (session.endpointTrusted) env.QLING_LLM_SESSION_ENDPOINT_TRUSTED = "true";
+  else delete env.QLING_LLM_SESSION_ENDPOINT_TRUSTED;
   if (session.apiKey && session.apiKey !== "local") {
     env.QLING_LLM_SESSION_API_KEY = session.apiKey;
   } else {
@@ -497,6 +580,7 @@ export function resolveActiveLlm(env: EnvLike = process.env): ResolvedLlmSetting
         endpoint: "session",
         model: "session",
         apiKey: "session",
+        endpointTrusted: env.QLING_LLM_SESSION_ENDPOINT_TRUSTED === "true",
       },
       warnings: [],
       contextWindow: known?.contextWindow ?? null,

@@ -20,7 +20,7 @@ test("consolidateMemoriesLLM - no key fallback returns ADD for non-duplicates", 
 
   const ops = await consolidateMemoriesLLM(candidates, existing, {
     apiKey: "",
-    endpoint: "http://mock-api.com",
+    endpoint: "http://127.0.0.1:9/v1",
     model: "mock-model",
   });
 
@@ -49,7 +49,7 @@ test("consolidateMemoriesLLM - JSON parse failure fallback", async () => {
 
   const ops = await consolidateMemoriesLLM(candidates, existing, {
     apiKey: "test-key",
-    endpoint: "http://mock-api.com",
+    endpoint: "http://127.0.0.1:9/v1",
     model: "mock-model",
   });
 
@@ -86,7 +86,7 @@ test("consolidateMemoriesLLM - successful mock LLM operations mapping", async ()
 
   const ops = await consolidateMemoriesLLM(candidates, existing, {
     apiKey: "test-key",
-    endpoint: "http://mock-api.com",
+    endpoint: "http://127.0.0.1:9/v1",
     model: "mock-model",
   });
 
@@ -100,4 +100,32 @@ test("consolidateMemoriesLLM - successful mock LLM operations mapping", async ()
 
   assert.equal(ops[2].action, "DELETE");
   assert.equal(ops[2].targetId, "mem_2");
+});
+
+test("consolidateMemoriesLLM - malformed LLM operations are dropped before storage", async () => {
+  mockAxiosPost = async () => ({
+    data: {
+      choices: [{
+        message: {
+          content: JSON.stringify([
+            { action: "ADD", fact: "valid fact" },
+            { action: "DELETE", targetId: 42 },
+            { action: "UPDATE", targetId: "mem_1", fact: "" },
+            { action: "INVALID", fact: "bad" },
+            { action: "DELETE", targetId: "mem_2" },
+          ]),
+        },
+      }],
+    },
+  });
+
+  const ops = await consolidateMemoriesLLM(["valid fact"], [], {
+    apiKey: "test-key",
+    endpoint: "http://127.0.0.1:9/v1",
+    model: "mock-model",
+  });
+  assert.deepEqual(ops, [
+    { action: "ADD", fact: "valid fact" },
+    { action: "DELETE", targetId: "mem_2" },
+  ]);
 });

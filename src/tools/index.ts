@@ -8,6 +8,7 @@ import * as manifest from "./manifest.js";
 import { toolError } from "./error-utils.js";
 import { isMCPTool, parseMCPToolName } from "../mcp/bridge.js";
 import type { MCPRegistry } from "../mcp/registry.js";
+import type { McpInnerCallGate } from "../mcp/inner-call-gate.js";
 import { ToolCapabilityRegistry } from "../harness/tool-capability.js";
 import { computerUseTool } from "../computer-use/schema.js";
 import type { ComputerUseController } from "../computer-use/controller.js";
@@ -116,6 +117,7 @@ export type ToolDispatcher = ((toolCall: ToolCall, signal?: AbortSignal) => Prom
 
 export interface ToolDispatcherOptions {
   mcpRegistry?: MCPRegistry | null | (() => MCPRegistry | null);
+  mcpInnerCallGate?: McpInnerCallGate;
   allowedNames?: ReadonlySet<string>;
   computerUse?: Pick<ComputerUseController, "execute" | "close">;
   computerUseConfig?: { enabled: boolean; driverPath: string; stateDir: string };
@@ -211,9 +213,19 @@ export function createToolDispatcher(options: ToolDispatcherOptions = {}): ToolD
     if (toolCall.name === "search_tool" || toolCall.name === "use_tool") {
       const catalog = await import("./mcp-catalog.js");
       effectiveSignal?.throwIfAborted();
-      return toolCall.name === "search_tool"
-        ? catalog.runSearchToolCatalog(toolCall.arguments, registry)
-        : catalog.runUseCatalogTool(toolCall.arguments, registry, effectiveSignal);
+      if (toolCall.name === "search_tool") {
+        return catalog.runSearchToolCatalog(toolCall.arguments, registry);
+      }
+      const gate = options.mcpInnerCallGate;
+      return catalog.runUseCatalogTool(
+        toolCall.arguments,
+        registry,
+        effectiveSignal,
+        gate
+          ? (serverName, toolName, args, signal) =>
+              gate(serverName, toolName, args, signal, toolCall.id)
+          : undefined,
+      );
     }
     if (toolCall.name === "mcp_code_exec") {
       if (!registry) {
@@ -232,6 +244,10 @@ export function createToolDispatcher(options: ToolDispatcherOptions = {}): ToolD
       const execRes = await executeMcpProgram(code, {
         signal: effectiveSignal,
         registry,
+        callTool: options.mcpInnerCallGate
+          ? (serverName, toolName, args, signal) =>
+              options.mcpInnerCallGate!(serverName, toolName, args, signal, toolCall.id)
+          : undefined,
         allowedTools,
         maxCalls: Number(toolCall.arguments.max_calls ?? 16),
         timeoutMs: Number(toolCall.arguments.timeout_ms ?? 5000),

@@ -773,7 +773,18 @@ async function executePreparedToolsScoped(
     }
 
     if (!preflightResult && context.sessionMode === "plan") {
-      const planGate = checkPlanModeToolGate(tc.name, tc.arguments, "plan", definition?.readOnly);
+      const planGate = checkPlanModeToolGate(
+        tc.name,
+        tc.arguments,
+        "plan",
+        definition?.readOnly,
+        {
+          platform: process.platform,
+          cwd: typeof tc.arguments.cwd === "string"
+            ? tc.arguments.cwd
+            : deps.workspaceDir ?? process.cwd(),
+        },
+      );
       if (!planGate.allowed) {
         preflightResult = {
           tool_call_id: tc.id,

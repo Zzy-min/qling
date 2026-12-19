@@ -5,6 +5,7 @@ import { sanitizeEndpoint } from "./config-report.js";
 import { buildLocalHooksReport } from "./hooks-report.js";
 import { buildLocalMcpReport } from "./mcp-report.js";
 import { resolveGitBranch } from "./statusline.js";
+import { stripTerminalEscapes } from "./ui-semantics.js";
 
 export interface LocalStatusReport {
   provider: string;
@@ -47,7 +48,8 @@ export async function buildLocalStatusReport(
   const workspaceDir = safeText(config.runtime.workspace_dir, process.cwd());
   const stateDir = safeText(config.runtime.file_state_dir);
   const cacheDir = safeText(config.runtime.file_cache_dir);
-  const branch = (options.gitBranch ?? resolveGitBranch)(workspaceDir);
+  const rawBranch = (options.gitBranch ?? resolveGitBranch)(workspaceDir);
+  const branch = rawBranch ? stripTerminalEscapes(rawBranch) : null;
   const mcp = buildLocalMcpReport(config.mcp);
   const hooks = buildLocalHooksReport(config.guard);
 
@@ -75,7 +77,7 @@ export async function buildLocalStatusReport(
 }
 
 export function formatLocalStatusReport(report: LocalStatusReport): string[] {
-  return [
+  const lines = [
     "",
     "📍 本地状态",
     "-----------------------------------------",
@@ -90,4 +92,5 @@ export function formatLocalStatusReport(report: LocalStatusReport): string[] {
     "边界      : 只读取本地配置和文件元数据；不读取会话/导出正文、不连接 MCP、不运行 hooks、不调用模型、不联网、不写配置。",
     "",
   ];
+  return lines.map((line) => stripTerminalEscapes(line));
 }

@@ -20,6 +20,11 @@ import { setSidebarBrowserDriver } from "../tools/browser-act.js";
 import { loadHostEnvFiles } from "./host-env.js";
 import { buildDoctorReport } from "../doctor.js";
 import { KillSwitchController } from "../guard/kill-switch.js";
+import {
+  authorizeBrowserUrl,
+  startGuardedBrowserProxy,
+  type PinnedBrowserProxy,
+} from "../guard/browser-proxy.js";
 import type { ExecutionEvent, RecoveryState, RunOutcome } from "../execution/types.js";
 import { listMcpPresets } from "../mcp/presets.js";
 import {
@@ -221,6 +226,7 @@ export class DesktopSessionSupervisor {
   private readonly approvalBroker: DesktopApprovalBroker;
   private readonly computerUseService: DesktopComputerUseService;
   private readonly killSwitch: KillSwitchController;
+  private browserProxyPromise: Promise<PinnedBrowserProxy> | null = null;
   private activeSessionId: string | null = null;
   private loadedConfig: QlingConfig | null = null;
   private lastAgentMode: DesktopAgentMode | null = null;
@@ -337,6 +343,19 @@ export class DesktopSessionSupervisor {
     setSidebarBrowserDriver(injectedDriver ?? this.sidebarBrowser);
   }
 
+  private async getBrowserProxyConfig(): Promise<{ proxyUrl: string }> {
+    if (!this.browserProxyPromise) {
+      this.browserProxyPromise = startGuardedBrowserProxy("browser_act");
+    }
+    try {
+      const proxy = await this.browserProxyPromise;
+      return { proxyUrl: proxy.proxyUrl };
+    } catch (error) {
+      this.browserProxyPromise = null;
+      throw error;
+    }
+  }
+
   async init(): Promise<void> {
     this.lastAgentMode = await this.loadPreferredAgentMode();
     await this.missionManager.init();
@@ -344,6 +363,12 @@ export class DesktopSessionSupervisor {
   }
 
   async shutdown(): Promise<void> {
+    const browserProxyPromise = this.browserProxyPromise;
+    this.browserProxyPromise = null;
+    if (browserProxyPromise) {
+      const browserProxy = await browserProxyPromise.catch(() => null);
+      if (browserProxy) await browserProxy.stop().catch(() => {});
+    }
     this.sidebarBrowser.detach("宿主已关闭");
     setSidebarBrowserDriver(null);
     await this.computerUseService.close().catch(() => {});
@@ -1633,6 +1658,18 @@ export class DesktopSessionSupervisor {
         await managed.agent.rewindTurns(1).catch(() => {});
         managed.messages = hydrateDesktopMessagesFromRaw(managed.agent.getMessagesSnapshot());
         return this.startChatRun(managed, lastUser.content, lastUser.attachments);
+      }
+
+      case "browser.proxyConfig": {
+        return this.getBrowserProxyConfig();
+      }
+
+      case "browser.authorize": {
+        const decision = await authorizeBrowserUrl(String(params.url ?? ""), "browser_act", "http");
+        return {
+          allowed: decision.allowed,
+          ...(decision.reason ? { reason: decision.reason } : {}),
+        };
       }
 
       case "browser.attach": {

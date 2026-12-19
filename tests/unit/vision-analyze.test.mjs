@@ -81,6 +81,7 @@ test("runVisionAnalyze sends max_tokens=8192 with normalized MIME to DeepSeek an
       {
         env: {
           DEEPSEEK_API_KEY: "ds-key-123",
+          QLING_WORKSPACE_DIR: tmpDir,
         },
         postImpl: async (url, body, config) => {
           calls.push({ url, body, config });

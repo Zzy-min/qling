@@ -6,18 +6,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import dotenv from "dotenv";
 import { isWorkspaceTrusted } from "../guard/workspace-trust.js";
-
-const BLOCKED_WORKSPACE_ENV_KEYS = new Set([
-  "QLING_TRUST_ALL_WORKSPACES",
-  "QLING_TRUSTED_WORKSPACES_FILE",
-  "QLING_COMPUTER_USE_DRIVER_PATH",
-  "QLING_PYTHON_PATH",
-  "QLING_HOME",
-  "QLING_FILE_STATE_DIR",
-  "NODE_OPTIONS",
-  "NODE_TLS_REJECT_UNAUTHORIZED",
-  "PATH",
-]);
+import { isBlockedWorkspaceEnvKey } from "../guard/workspace-env.js";
 
 export interface LoadHostEnvOptions {
   targetEnv?: Record<string, string | undefined>;
@@ -70,7 +59,7 @@ export function loadHostEnvFiles(
   if (fs.existsSync(wsEnvPath)) {
     const parsed = dotenv.parse(fs.readFileSync(wsEnvPath, "utf8"));
     for (const [k, v] of Object.entries(parsed)) {
-      if (BLOCKED_WORKSPACE_ENV_KEYS.has(k.toUpperCase())) continue;
+      if (isBlockedWorkspaceEnvKey(k)) continue;
       if (target[k] === undefined) {
         target[k] = v;
         record(k);

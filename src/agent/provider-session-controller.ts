@@ -205,6 +205,7 @@ export function applyLlmSessionForHost(
     endpoint: host.config.endpoint ?? "",
     model: host.config.model,
     apiKey: host.config.apiKey,
+    endpointTrusted: host.llmSources.endpointTrusted,
   });
   host.verifier = new VerificationAgent(host.llmClient, host.config.model);
   ops.configureCompactorSummarizer();

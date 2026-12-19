@@ -28,6 +28,7 @@ import type { PreparedToolCall } from "../agent/tool-orchestrator.js";
 import type { ToolExecutionObservation } from "../agent/run-efficiency.js";
 import type { ProjectProfile } from "../runtime/project-profile.js";
 import { resolveScopedVerificationCommand } from "../runtime/project-profile.js";
+import { isWorkspaceTrusted } from "../guard/workspace-trust.js";
 import { buildSafeEnv } from "../tools/bash.js";
 import { runManagedCommand } from "./managed-command.js";
 import { resolveProjectProfileIdentity } from "../runtime/project-profile.js";
@@ -262,8 +263,14 @@ export async function persistVerificationCommand(
 }
 
 export async function loadVerificationCommand(
-  workspaceDir: string
+  workspaceDir: string,
+  options: { isTrusted?: boolean; env?: NodeJS.ProcessEnv } = {},
 ): Promise<string | null> {
+  const trusted = options.isTrusted ?? isWorkspaceTrusted(workspaceDir, { env: options.env });
+  if (!trusted) {
+    console.error("[verification] Untrusted workspace: project .qling-verify.json was not loaded");
+    return null;
+  }
   const filePath = path.join(workspaceDir, ".qling-verify.json");
   if (!existsSync(filePath)) return null;
   try {
@@ -335,6 +342,8 @@ export interface WriteVerificationDeps {
   runCommand: (cmd: string, runtime?: "native" | "wsl") => Promise<ShellResult>;
   projectProfile?: ProjectProfile;
   workspaceDir?: string;
+  /** Host/test override; when omitted, auto-discovered commands require the trust store. */
+  workspaceTrusted?: boolean;
   observations?: ToolExecutionObservation[];
   recoveryController: RecoveryController;
   executionEventBus: ExecutionEventBus;
@@ -479,7 +488,9 @@ export async function runWriteToolVerification(
   });
   let projectRuntime: "native" | "wsl" | undefined;
   let projectCommand: Awaited<ReturnType<typeof resolveScopedVerificationCommand>>;
-  if (stages.length === 0 && deps.projectProfile && deps.workspaceDir) {
+  const projectCommandsTrusted = deps.workspaceTrusted ??
+    (deps.workspaceDir ? isWorkspaceTrusted(deps.workspaceDir) : false);
+  if (stages.length === 0 && deps.projectProfile && deps.workspaceDir && projectCommandsTrusted) {
     const candidates = deps.projectProfile.testCommands
       .filter((item) => item.stage === "syntax" || item.stage === "targeted");
     for (const candidate of candidates) {

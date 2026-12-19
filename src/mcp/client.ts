@@ -11,6 +11,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
+import { isWorkspaceTrusted } from "../guard/workspace-trust.js";
 
 interface MCPTransport {
   send(msg: MCPMessage, signal?: AbortSignal): void | Promise<void>;
@@ -64,6 +65,17 @@ export class MCPClient {
   async connect(): Promise<MCPConnectResult> {
     try {
       const transportType = this.config.transport ?? "stdio";
+      if (transportType === "stdio" && this.config.trust_required) {
+        const workspaceDir = this.config.workspace_dir?.trim() ?? "";
+        if (!workspaceDir || !isWorkspaceTrusted(workspaceDir)) {
+          return {
+            serverName: this.config.name,
+            tools: [],
+            status: "failed",
+            error: "Untrusted workspace: project MCP stdio server was not spawned; run qling trust [dir] first",
+          };
+        }
+      }
 
       if (transportType === "http") {
         if (!this.config.url) {

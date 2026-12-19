@@ -291,6 +291,7 @@ test("vision_analyze v3: locate mode caps max_tokens, injects PNG IHDR dimension
       QLING_VISION_PROVIDER: "deepseek",
       QLING_VISION_MODEL: "deepseek-flash",
       QLING_VISION_API_KEY: "sk-test-key",
+      QLING_WORKSPACE_DIR: tmpDir,
     };
 
     const first = await runVisionAnalyze(

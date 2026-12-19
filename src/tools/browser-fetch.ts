@@ -7,6 +7,10 @@ import { ToolResult } from "../types.js";
 import type * as PlaywrightModule from "playwright";
 import { appendGuardAudit, checkUrlFetchPolicy } from "../guard.js";
 import { guardConfigFromEnv } from "../config.js";
+import {
+  startGuardedBrowserProxy,
+  type BrowserProxyHandle,
+} from "../guard/browser-proxy.js";
 import { toolError } from "./error-utils.js";
 
 export { browserFetchTool } from "./manifest.js";
@@ -48,14 +52,21 @@ export async function runBrowserFetch(args: {
   // `playwright` costs ~300ms to load and is only needed when a page is really rendered, so it is
   // imported on first use instead of on every CLI/host startup.
   const { chromium } = (await import("playwright")) as typeof PlaywrightModule;
-  const browser = await chromium.launch({ headless: true });
-  const context = await browser.newContext({
-    serviceWorkers: "block",
-    userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-  });
-  const page = await context.newPage();
+  let proxy: BrowserProxyHandle | null = null;
+  let browser: PlaywrightModule.Browser | null = null;
 
   try {
+    proxy = await startGuardedBrowserProxy("browser_fetch");
+    browser = await chromium.launch({
+      headless: true,
+      proxy: { server: proxy.proxyUrl, bypass: "<-loopback>" },
+    });
+    const context = await browser.newContext({
+      serviceWorkers: "block",
+      userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    });
+    const page = await context.newPage();
+
     // Child targets have independent CDP sessions. This read-only extractor does
     // not need them; disable them instead of leaving an unguarded redirect path.
     await context.addInitScript(() => {
@@ -65,8 +76,8 @@ export async function runBrowserFetch(args: {
       Object.defineProperty(window, "open", { value: () => null, writable: false, configurable: false });
     });
     context.on("page", (child) => { if (child !== page) void child.close().catch(() => undefined); });
-    // A protocol interceptor sees every redirect hop, unlike Playwright route().
-    // Let Chromium navigate normally so the final URL/origin and relative assets remain correct.
+    // Full URL policy is checked at every request/redirect. The proxy independently
+    // pins the actual connection IP, closing the DNS check/connect TOCTOU gap.
     const protocol = await context.newCDPSession(page);
     await protocol.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });
     protocol.on("Fetch.requestPaused", (event) => {
@@ -109,8 +120,6 @@ export async function runBrowserFetch(args: {
       return document.body.innerText;
     });
 
-    await browser.close();
-
     const cleanedContent = content
       .replace(/\n\s*\n/g, "\n\n")
       .trim()
@@ -128,14 +137,15 @@ export async function runBrowserFetch(args: {
       output: `📄 【网页抓取结果】: ${title}\nURL: ${rawUrl}\n\n${cleanedContent}`,
       meta: { title, url: rawUrl }
     };
-
   } catch (err: any) {
-    await browser.close();
     return {
       tool_call_id: "",
       output: `Error: Failed to fetch page via browser: ${err.message}`,
       is_error: true,
       error: { code: "BROWSER_FETCH_FAILED", message: err.message, category: "network" }
     };
+  } finally {
+    if (browser) await browser.close().catch(() => undefined);
+    if (proxy) await proxy.stop().catch(() => undefined);
   }
 }

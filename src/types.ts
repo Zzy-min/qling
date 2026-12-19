@@ -412,6 +412,8 @@ export interface ApprovalResponse {
   requestId: string;
   decision: "allow" | "deny";
   timestamp: number;
+  /** Authenticated remote operator, when the channel provides one. */
+  operatorId?: string;
 }
 
 // --- MCP ---

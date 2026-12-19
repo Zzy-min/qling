@@ -50,7 +50,8 @@ import {
 } from "./agent/skill-review.js";
 import { LlmHttpClient, type LlmChatResponse } from "./providers/llm-client.js";
 import { resolveModelRetryPolicy, type ModelRetryEvent } from "./providers/model-retry.js";
-import { RuntimeServices } from "./runtime-services.js";
+import type { RuntimeServices } from "./runtime-services.js";
+import { createAgentRuntimeServices } from "./agent/runtime-services-factory.js";
 import { ExecutionEventBus } from "./execution/event-bus.js";
 import { RuntimeEventJournal } from "./runtime/event-journal.js";
 import { SessionActor } from "./runtime/session-actor.js";
@@ -242,6 +243,7 @@ export class AgentLoop extends AgentEventEmitter {
           endpoint: config.llmSources?.endpoint ?? (config.endpoint ? "session" : undefined),
           model: config.llmSources?.model ?? (config.model ? "session" : undefined),
           apiKey: config.llmSources?.apiKey ?? (config.apiKey !== undefined ? "session" : undefined),
+          endpointTrusted: config.llmSources?.endpointTrusted,
         },
       },
       process.env,
@@ -292,6 +294,7 @@ export class AgentLoop extends AgentEventEmitter {
         workspaceDir: config.runtime?.workspaceDir ?? process.env.QLING_WORKSPACE_DIR ?? process.cwd(),
         fileCacheDir: config.runtime?.fileCacheDir ?? process.env.QLING_FILE_CACHE_DIR ?? path.join(this.runtimeRootDir, "cache"),
         fileStateDir: this.runtimeRootDir,
+        toolAllowlist: config.runtime?.toolAllowlist,
         maxSteps: config.runtime?.maxSteps ?? 50,
         parseRetries: config.runtime?.parseRetries ?? 2,
         toolRepeatLimit: config.runtime?.toolRepeatLimit ?? 6,
@@ -313,6 +316,7 @@ export class AgentLoop extends AgentEventEmitter {
       endpoint: this.config.endpoint ?? endpoint,
       model: this.config.model,
       apiKey: this.config.apiKey,
+      endpointTrusted: resolved.sources.endpointTrusted,
     });
     if (EXPLICIT_ENABLE_VALUES.has(String(process.env.QLING_EXPERIMENTAL_ANCHORED_EDIT ?? "").toLowerCase())) {
       this.config.tools = [...this.config.tools, ...ANCHORED_EDIT_TOOLS];
@@ -354,19 +358,16 @@ export class AgentLoop extends AgentEventEmitter {
       timeoutMs: resolveLlmRequestTimeoutForHost(this.asProviderHost()),
       provider: this.config.provider,
     });
-    this.runtimeServices = new RuntimeServices(
-      this.llmClient,
-      this.memoryStore,
-      {
-        provider: this.config.provider ?? "unknown",
-        model: this.config.model,
-        workspaceDir: this.config.runtime?.workspaceDir ?? null,
-        stateDir: this.runtimeRootDir,
-        fileCacheDir: this.config.runtime?.fileCacheDir ?? this.runtimeRootDir,
-        toolAllowlist: this.config.runtime?.toolAllowlist ?? null,
-      },
-      { signal: () => this.runAbortController?.signal },
-    );
+    this.runtimeServices = createAgentRuntimeServices({
+      config: this.config,
+      llmClient: this.llmClient, memoryStore: this.memoryStore,
+      stateDir: this.runtimeRootDir,
+      pipeline: this.pipeline, approvalGate: this.approvalGate,
+      channel: () => this.channel,
+      sessionId: () => this.sessionId,
+      registry: () => this.runtimeServices?.getMcpRegistry() ?? null,
+      signal: () => this.runAbortController?.signal,
+    });
     this.runtimeServices.setParentScope(() => ({
       sessionId: this.sessionId,
       hookRunner: this.jsonHookRunner,

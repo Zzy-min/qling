@@ -5,6 +5,7 @@
 import type { MemoryStore } from "../memory.js";
 import { runAutoDream } from "../memory/lifecycle.js";
 import type { LlmHttpClient } from "../providers/llm-client.js";
+import { canSendCredentialToEndpoint } from "../providers/resolve-llm.js";
 import type { AgentConfig, Message } from "../types.js";
 import { runBackgroundSkillReview, type SkillReviewOutcome } from "./skill-review.js";
 
@@ -39,7 +40,8 @@ export async function linkSessionGraph(host: BackgroundLearningHost): Promise<vo
       host.messages.length > 0 &&
       host.config.apiKey &&
       !["chatgpt", "grok-account"].includes(host.config.provider ?? "") &&
-      !host.config.apiKey.startsWith("qling-auth:")
+      !host.config.apiKey.startsWith("qling-auth:") &&
+      canSendCredentialToEndpoint(host.config.provider ?? "", host.config.endpoint ?? "")
     ) {
       try {
         const axios = (await import("axios")).default;
@@ -111,8 +113,9 @@ export async function checkAutoDream(host: BackgroundLearningHost): Promise<void
       memoryDreamTurnThreshold: host.memoryDreamTurnThreshold,
       memoryMaxEntries: host.memoryMaxEntries,
       model: host.config.model,
+      provider: host.config.provider,
       apiKey: host.config.apiKey,
-      endpoint: host.config.endpoint ?? "https://api.deepseek.com",
+      endpoint: host.config.endpoint ?? "",
     });
     if (changedCount > 0) {
       console.error("[AutoDream] " + changedCount + " 项长期记忆已整理并保存");
