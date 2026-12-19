@@ -55,5 +55,8 @@ node dist/index.js repl             # 简易 REPL
 - DeepSeek API 偶尔响应较慢，建议复杂任务设置较长超时
 - write 工具不会追加，会覆盖整个文件
 
+## 代用户安装软件
+用户说「帮我装 / setup 一下 / 按文档装」时，先加载 `skill name="software-install-and-verify"`：覆盖在非交互 shell 里找安装器的非交互开关（避免卡在向导提问）、后台执行与「卡住/慢」的区分、装完用 doctor + 配置 diff 交底、以及密钥不进聊天的做法。
+
 ## 桌面 GUI 操作
 用 `computer_use` 操作本机窗口（画图、设置、Office 等）时，先加载 `skill name="windows-gui-automation"`：覆盖一次性 snapshot_id 的调用循环、最小化窗口被拒绝注入的判定与恢复流程、以及用 `IsIconic` 先探测窗口状态的做法。
