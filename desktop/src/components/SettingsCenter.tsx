@@ -75,6 +75,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const [provider, setProvider] = useState(settings?.provider ?? "deepseek");
   const [model, setModel] = useState(settings?.model ?? "deepseek-flash");
   const [endpoint, setEndpoint] = useState(settings?.endpoint ?? "https://api.deepseek.com");
+  const providerDirtyRef = React.useRef(false);
   const [newApiKey, setNewApiKey] = useState("");
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [savingProvider, setSavingProvider] = useState(false);
@@ -112,7 +113,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const [doctorChecks, setDoctorChecks] = useState<Array<{ name: string; status: string; detail: string }>>([]);
 
   useEffect(() => {
-    if (!settings) return;
+    if (!settings || providerDirtyRef.current) return;
     setProvider(settings.provider);
     setModel(settings.model);
     setEndpoint(settings.endpoint);
@@ -161,6 +162,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
         apiKey: newApiKey.trim() || undefined,
       });
       onSettingsUpdated(updated);
+      providerDirtyRef.current = false;
       setNewApiKey("");
       onToast(tr("模型与连接配置已安全保存至本地 .env", "Model & connection settings saved to local .env"));
     } catch (err) {
@@ -174,6 +176,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
     setTestResult(null);
     try {
       const res = await client.rpc<{ ok: boolean; message: string }>("settings.testConnection", {
+        provider,
         endpoint,
         apiKey: newApiKey.trim() || undefined,
       });
@@ -325,9 +328,10 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                     <button
                       key={p.id}
                       type="button"
-                      className={`btn ${provider === p.provider ? "btn-primary" : ""}`}
+                      className={`btn ${provider === p.provider && (!p.endpoint || endpoint === p.endpoint) ? "btn-primary" : ""}`}
                       style={{ height: 28, fontSize: 12 }}
                       onClick={() => {
+                        providerDirtyRef.current = true;
                         setProvider(p.provider);
                         setModel(p.model);
                         setEndpoint(p.endpoint);
@@ -342,15 +346,15 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
               <form className="section-card" onSubmit={(e) => void handleSaveProvider(e)}>
                 <div className="field-group">
                   <label className="field-label" htmlFor="set-provider">{tr("Provider 标识", "Provider ID")}</label>
-                  <input id="set-provider" className="field-input" value={provider} onChange={(e) => setProvider(e.target.value)} />
+                  <input id="set-provider" className="field-input" value={provider} onChange={(e) => { providerDirtyRef.current = true; setProvider(e.target.value); }} />
                 </div>
                 <div className="field-group">
                   <label className="field-label" htmlFor="set-model">{tr("模型名称", "Model ID")}</label>
-                  <input id="set-model" className="field-input" value={model} onChange={(e) => setModel(e.target.value)} />
+                  <input id="set-model" className="field-input" value={model} onChange={(e) => { providerDirtyRef.current = true; setModel(e.target.value); }} />
                 </div>
                 <div className="field-group">
                   <label className="field-label" htmlFor="set-endpoint">{tr("API 端点 URL", "API Endpoint URL")}</label>
-                  <input id="set-endpoint" className="field-input" value={endpoint} onChange={(e) => setEndpoint(e.target.value)} />
+                  <input id="set-endpoint" className="field-input" value={endpoint} onChange={(e) => { providerDirtyRef.current = true; setEndpoint(e.target.value); }} />
                 </div>
                 <div className="field-group">
                   <label className="field-label" htmlFor="set-apikey">
@@ -517,8 +521,12 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                               type="button"
                               className="btn"
                               onClick={async () => {
-                                await client.rpc("mcp.toggle", { name: s.name });
-                                await loadSectionData();
+                                try {
+                                  await client.rpc("mcp.toggle", { name: s.name });
+                                  await loadSectionData();
+                                } catch (err) {
+                                  onToast(err instanceof Error ? err.message : String(err), "error");
+                                }
                               }}
                             >
                               {s.enabled ? tr("已启用", "Enabled") : tr("已停用", "Disabled")}
@@ -527,8 +535,12 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                               type="button"
                               className="btn btn-danger"
                               onClick={async () => {
-                                await client.rpc("mcp.remove", { name: s.name });
-                                await loadSectionData();
+                                try {
+                                  await client.rpc("mcp.remove", { name: s.name });
+                                  await loadSectionData();
+                                } catch (err) {
+                                  onToast(err instanceof Error ? err.message : String(err), "error");
+                                }
                               }}
                             >
                               {tr("移除", "Remove")}
@@ -612,11 +624,15 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                       className="btn"
                       title={p.description}
                       onClick={async () => {
-                        const res = await client.rpc<{ ok: boolean; message: string }>("mcp.addPreset", {
-                          presetId: p.id,
-                        });
-                        onToast(res.message, res.ok ? "info" : "error");
-                        await loadSectionData();
+                        try {
+                          const res = await client.rpc<{ ok: boolean; message: string }>("mcp.addPreset", {
+                            presetId: p.id,
+                          });
+                          onToast(res.message, res.ok ? "info" : "error");
+                          await loadSectionData();
+                        } catch (err) {
+                          onToast(err instanceof Error ? err.message : String(err), "error");
+                        }
                       }}
                     >
                       + {p.id}

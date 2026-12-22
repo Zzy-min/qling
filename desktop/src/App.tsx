@@ -55,7 +55,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
     return () => {
       active = false;
     };
-  }, [client]);
+  }, [client, wb.activeView === "approvals"]);
 
   const handleToggleKillSwitch = async (nextActive: boolean) => {
     try {
@@ -211,6 +211,48 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
     window.addEventListener("mouseup", onUp);
   };
 
+  const mentionCandidates = useMemo(
+    () => [
+      ...(wb.activeDocumentPath
+        ? [
+            {
+              id: "doc",
+              label: `当前文档 · ${wb.activeDocumentPath}`,
+              insert: `@${wb.activeDocumentPath}`,
+              hint: "文档路径",
+            },
+          ]
+        : []),
+      ...(wb.pendingBrowserNavigation?.target
+        ? [
+            {
+              id: "page",
+              label: `当前网页 · ${wb.pendingBrowserNavigation.target}`,
+              insert: `@${wb.pendingBrowserNavigation.target}`,
+              hint: "网页链接",
+            },
+          ]
+        : []),
+      ...wb.mentionFiles.map((file) => ({
+        id: `file:${file}`,
+        label: file,
+        insert: `@${file}`,
+        hint: "工作区文件",
+      })),
+    ],
+    [wb.activeDocumentPath, wb.mentionFiles, wb.pendingBrowserNavigation?.target],
+  );
+
+  const slashCommands = useMemo(
+    () => [
+      { id: "plan", label: "/plan", hint: "只读规划模式" },
+      { id: "compact", label: "/compact", hint: "压缩上下文" },
+      { id: "review", label: "/review", hint: "审查当前改动" },
+      { id: "clear", label: "/clear", hint: "清空输入" },
+    ],
+    [],
+  );
+
   if (wb.loading && !wb.activeSession) {
     return (
       <div className="desktop-shell" style={{ alignItems: "center", justifyContent: "center", gap: 10 }}>
@@ -244,42 +286,6 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
     activeSession.turnCount === 0 && activeSession.title === activeSession.sessionId
       ? "新对话"
       : activeSession.title;
-
-  const mentionCandidates = [
-    ...(wb.activeDocumentPath
-      ? [
-          {
-            id: "doc",
-            label: `当前文档 · ${wb.activeDocumentPath}`,
-            insert: `@${wb.activeDocumentPath}`,
-            hint: "文档路径",
-          },
-        ]
-      : []),
-    ...(wb.pendingBrowserNavigation?.target
-      ? [
-          {
-            id: "page",
-            label: `当前网页 · ${wb.pendingBrowserNavigation.target}`,
-            insert: `@${wb.pendingBrowserNavigation.target}`,
-            hint: "网页链接",
-          },
-        ]
-      : []),
-    ...wb.mentionFiles.map((file) => ({
-      id: `file:${file}`,
-      label: file,
-      insert: `@${file}`,
-      hint: "工作区文件",
-    })),
-  ];
-
-  const slashCommands = [
-    { id: "plan", label: "/plan", hint: "只读规划模式" },
-    { id: "compact", label: "/compact", hint: "压缩上下文" },
-    { id: "review", label: "/review", hint: "审查当前改动" },
-    { id: "clear", label: "/clear", hint: "清空输入" },
-  ];
 
   const effectiveInspectorWidth = isNarrowViewport
     ? wb.inspectorWidth
@@ -486,21 +492,14 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
                 ? "approvals"
                 : wb.activeView === "computerUse"
                   ? "computerUse"
-                  : undefined
+                  : "models"
             }
             approvalsSlot={
               <div className="approvals-shell">
                 <GovernancePanel
                   posture={governancePosture}
-                  cards={wb.pendingApprovals.map((item) => ({
-                    surfaceId: `approval-${item.requestId}`,
-                    title: `审批请求：${item.toolName}`,
-                    severity: "warning" as const,
-                    summary: item.reason ?? "等待人工确认",
-                    requestId: item.requestId,
-                  }))}
+                  cards={[]}
                   onToggleKillSwitch={handleToggleKillSwitch}
-                  onResolveSurfaceAction={wb.resolveApproval}
                 />
                 <ApprovalsView
                   client={client}
@@ -508,6 +507,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
                   permissionMode={activeSession.permissionMode}
                   onResolveApproval={wb.resolveApproval}
                   onChangePermissionMode={wb.setPermissionMode}
+                  embedded
                 />
               </div>
             }

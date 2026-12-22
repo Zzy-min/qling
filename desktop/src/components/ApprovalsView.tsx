@@ -11,6 +11,7 @@ interface ApprovalsViewProps {
   permissionMode: DesktopPermissionMode;
   onResolveApproval: (requestId: string, decision: DesktopApprovalDecision) => Promise<void>;
   onChangePermissionMode: (mode: DesktopPermissionMode) => Promise<void>;
+  embedded?: boolean;
 }
 
 export const ApprovalsView: React.FC<ApprovalsViewProps> = ({
@@ -19,6 +20,7 @@ export const ApprovalsView: React.FC<ApprovalsViewProps> = ({
   permissionMode,
   onResolveApproval,
   onChangePermissionMode,
+  embedded = false,
 }) => {
   const [auditItems, setAuditItems] = useState<DesktopApprovalItem[]>([]);
   const [rules, setRules] = useState<Array<{ toolPattern: string; decision: string; reason: string | null }>>([]);
@@ -41,30 +43,53 @@ export const ApprovalsView: React.FC<ApprovalsViewProps> = ({
   }, [loadData, pendingApprovals.length]);
 
   return (
-    <div className="full-view" data-testid="approvals-view">
-      <div className="view-header">
-        <div>
-          <h1 className="view-title">工具调用授权与审计中心</h1>
-          <p className="view-subtitle">
-            所有高风险工具调用均通过后端 Guard 与 ApprovalGate 强阻断，GUI 仅用于显式人工授权与可追溯审计。
-          </p>
+    <div className={embedded ? "approvals-embedded" : "full-view"} data-testid="approvals-view">
+      {embedded ? (
+        <div className="approvals-embedded-bar">
+          <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+            高风险工具调用经后端 Guard / ApprovalGate 强阻断，支持人工授权与审计追溯。
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexShrink: 0 }}>
+            <select
+              className="composer-select"
+              aria-label="全局默认权限模式"
+              value={permissionMode}
+              onChange={(e) => void onChangePermissionMode(e.target.value as DesktopPermissionMode)}
+            >
+              <option value="ask">默认策略：敏感操作询问 (ask)</option>
+              <option value="allow">默认策略：自动允许 (allow)</option>
+              <option value="deny">默认策略：默认拒绝 (deny)</option>
+            </select>
+            <button type="button" className="btn" onClick={() => void loadData()}>
+              <IconRefresh size={13} /> 刷新审计
+            </button>
+          </div>
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-          <select
-            className="composer-select"
-            aria-label="全局默认权限模式"
-            value={permissionMode}
-            onChange={(e) => void onChangePermissionMode(e.target.value as DesktopPermissionMode)}
-          >
-            <option value="ask">默认策略：敏感操作询问 (ask)</option>
-            <option value="allow">默认策略：自动允许 (allow)</option>
-            <option value="deny">默认策略：默认拒绝 (deny)</option>
-          </select>
-          <button type="button" className="btn" onClick={() => void loadData()}>
-            <IconRefresh size={13} /> 刷新审计
-          </button>
+      ) : (
+        <div className="view-header">
+          <div>
+            <h1 className="view-title">工具调用授权与审计中心</h1>
+            <p className="view-subtitle">
+              所有高风险工具调用均通过后端 Guard 与 ApprovalGate 强阻断，GUI 仅用于显式人工授权与可追溯审计。
+            </p>
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <select
+              className="composer-select"
+              aria-label="全局默认权限模式"
+              value={permissionMode}
+              onChange={(e) => void onChangePermissionMode(e.target.value as DesktopPermissionMode)}
+            >
+              <option value="ask">默认策略：敏感操作询问 (ask)</option>
+              <option value="allow">默认策略：自动允许 (allow)</option>
+              <option value="deny">默认策略：默认拒绝 (deny)</option>
+            </select>
+            <button type="button" className="btn" onClick={() => void loadData()}>
+              <IconRefresh size={13} /> 刷新审计
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="split-view">
         <div className="split-left" style={{ width: "clamp(280px, 34%, 380px)" }}>

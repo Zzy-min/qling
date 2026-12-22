@@ -101,19 +101,27 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
     }
   }, [client]);
 
+  const openSeqRef = React.useRef(0);
+  const treeMountRef = React.useRef(true);
+
   const openFile = useCallback(
     async (relativePath: string) => {
+      const seq = ++openSeqRef.current;
       setSelectedPath(relativePath);
       setFileError(null);
       setEditor(null);
       try {
         const res = await client.rpc<DesktopDocumentPreview>("document.preview", { path: relativePath });
+        if (seq !== openSeqRef.current) return;
         setDocData(res);
       } catch (primaryErr) {
+        if (seq !== openSeqRef.current) return;
         try {
           const legacy = await client.rpc<DesktopFileReadResult>("workspace.readFile", { relativePath });
+          if (seq !== openSeqRef.current) return;
           setDocData(adaptLegacyFileRead(legacy));
         } catch {
+          if (seq !== openSeqRef.current) return;
           setDocData(null);
           setFileError(primaryErr instanceof Error ? primaryErr.message : String(primaryErr));
         }
@@ -133,9 +141,20 @@ export const FilesWorkspace: React.FC<FilesWorkspaceProps> = ({
   );
 
   useEffect(() => {
-    void loadTree();
     void loadArtifacts();
-  }, [loadTree, loadArtifacts, workspaceDir]);
+  }, [loadArtifacts, workspaceDir]);
+
+  useEffect(() => {
+    if (treeMountRef.current) {
+      treeMountRef.current = false;
+      void loadTree();
+      return;
+    }
+    const timer = setTimeout(() => {
+      void loadTree();
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [loadTree, workspaceDir]);
 
   useEffect(() => {
     if (initialFilePath) {

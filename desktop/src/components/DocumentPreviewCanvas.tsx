@@ -133,6 +133,7 @@ export const DocumentPreviewCanvas: React.FC<DocumentPreviewCanvasProps> = ({
 
   // XLSX state
   const [activeSheetIdx, setActiveSheetIdx] = useState(0);
+  const [xlsxRowLimit, setXlsxRowLimit] = useState(200);
 
   // Reset per-document view state when file changes
   useEffect(() => {
@@ -152,6 +153,7 @@ export const DocumentPreviewCanvas: React.FC<DocumentPreviewCanvasProps> = ({
     setPptxMode("deck");
     setActiveSlideIdx(0);
     setActiveSheetIdx(0);
+    setXlsxRowLimit(200);
   }, [doc.fullPath, doc.modifiedAt]);
 
   // On-demand PDF page rendering
@@ -194,15 +196,37 @@ export const DocumentPreviewCanvas: React.FC<DocumentPreviewCanvasProps> = ({
     setTimeout(() => setCopied(false), 1500);
   }, [doc.blocks, doc.content]);
 
-  // JSON formatting
+  // JSON formatting (skip eager parse on truncated files or when prettify is off)
   const jsonInfo = useMemo(() => {
-    if (doc.format !== "json" || !doc.content) return { formatted: doc.content ?? "", valid: true };
+    if (doc.format !== "json" || !doc.content || doc.truncated || !jsonPretty) {
+      return { formatted: doc.content ?? "", valid: true };
+    }
     try {
       return { formatted: JSON.stringify(JSON.parse(doc.content), null, 2), valid: true };
     } catch {
       return { formatted: doc.content, valid: false };
     }
-  }, [doc.content, doc.format]);
+  }, [doc.content, doc.format, doc.truncated, jsonPretty]);
+
+  // Shared memoized line list for text/code/json/markdown source views
+  const displayRaw = doc.format === "json" && jsonPretty ? jsonInfo.formatted : (doc.content ?? "");
+  const displayLines = useMemo(() => (displayRaw ? displayRaw.split(/\r?\n/) : []), [displayRaw]);
+
+  // XLSX active sheet filtering (memoized at top level)
+  const activeXlsxSheet = useMemo(() => {
+    if (doc.format !== "xlsx") return null;
+    const sheets = doc.sheets ?? [];
+    if (sheets.length === 0) return null;
+    return sheets[Math.max(0, Math.min(sheets.length - 1, activeSheetIdx))];
+  }, [activeSheetIdx, doc.format, doc.sheets]);
+
+  const filteredXlsxRows = useMemo(() => {
+    if (!activeXlsxSheet || activeXlsxSheet.rows.length <= 1) return [];
+    const bodyRows = activeXlsxSheet.rows.slice(1);
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return bodyRows;
+    return bodyRows.filter((r) => r.some((c) => c.toLowerCase().includes(q)));
+  }, [activeXlsxSheet, searchQuery]);
 
   // CSV parsing
   const csvRows = useMemo(() => {
@@ -219,21 +243,19 @@ export const DocumentPreviewCanvas: React.FC<DocumentPreviewCanvasProps> = ({
     return body.filter((row) => row.some((cell) => cell.toLowerCase().includes(q)));
   }, [csvRows, searchQuery]);
 
-  // Text / code / markdown search hits
+  // Text / code / markdown search hits (reuses memoized displayLines)
   const textSearchHits = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const raw = doc.format === "json" && jsonPretty ? jsonInfo.formatted : doc.content;
-    if (!q || !raw) return [];
-    const lines = raw.split(/\r?\n/);
+    if (!q || displayLines.length === 0) return [];
     const hits: Array<{ line: number; preview: string }> = [];
-    for (let i = 0; i < lines.length; i++) {
-      if (lines[i].toLowerCase().includes(q)) {
-        hits.push({ line: i + 1, preview: lines[i].trim().slice(0, 120) });
+    for (let i = 0; i < displayLines.length; i++) {
+      if (displayLines[i].toLowerCase().includes(q)) {
+        hits.push({ line: i + 1, preview: displayLines[i].trim().slice(0, 120) });
         if (hits.length >= 40) break;
       }
     }
     return hits;
-  }, [doc.content, doc.format, jsonInfo.formatted, jsonPretty, searchQuery]);
+  }, [displayLines, searchQuery]);
 
   // Degraded / binary fallback view
   const renderDegradedFallback = (reason?: string) => (
@@ -345,9 +367,9 @@ export const DocumentPreviewCanvas: React.FC<DocumentPreviewCanvasProps> = ({
     );
   };
 
-  // Render line-numbered text/code/json
+  // Render line-numbered text/code/json (reuses shared displayLines when raw matches)
   const renderLineNumberedText = (raw: string) => {
-    const lines = raw.split(/\r?\n/);
+    const lines = raw === displayRaw ? displayLines : raw.split(/\r?\n/);
     if (lines.length > 2500) {
       return (
         <pre className={`doc-raw-pre ${codeWrap ? "wrap" : ""}`} data-testid="doc-raw-pre">
@@ -769,15 +791,13 @@ export const DocumentPreviewCanvas: React.FC<DocumentPreviewCanvasProps> = ({
   // ── 6. XLSX Multi-Sheet Viewer ──────────────────────────────
   if (doc.format === "xlsx") {
     const sheets = doc.sheets ?? [];
-    if (sheets.length === 0) {
+    if (sheets.length === 0 || !activeXlsxSheet) {
       return renderDegradedFallback(doc.previewDegradedReason);
     }
-    const sheet = sheets[Math.max(0, Math.min(sheets.length - 1, activeSheetIdx))];
-    const [headerRow, ...bodyRows] = sheet.rows;
-    const q = searchQuery.trim().toLowerCase();
-    const filtered = q
-      ? bodyRows.filter((r) => r.some((c) => c.toLowerCase().includes(q)))
-      : bodyRows;
+    const sheet = activeXlsxSheet;
+    const headerRow = sheet.rows[0];
+    const filtered = filteredXlsxRows;
+    const visibleXlsxRows = filtered.slice(0, xlsxRowLimit);
 
     return (
       <div className="doc-canvas-shell" data-testid="doc-preview-xlsx">
@@ -788,7 +808,10 @@ export const DocumentPreviewCanvas: React.FC<DocumentPreviewCanvasProps> = ({
                 key={s.name}
                 type="button"
                 className={`btn doc-ctrl-btn ${idx === activeSheetIdx ? "btn-primary" : ""}`}
-                onClick={() => setActiveSheetIdx(idx)}
+                onClick={() => {
+                  setActiveSheetIdx(idx);
+                  setXlsxRowLimit(200);
+                }}
               >
                 {s.name}
               </button>
@@ -809,28 +832,49 @@ export const DocumentPreviewCanvas: React.FC<DocumentPreviewCanvasProps> = ({
             {sheet.truncated ? <span>仅预览前 500 行</span> : null}
           </div>
           {headerRow ? (
-            <div className="md-table-wrap doc-table-wrap">
-              <table className="md-table doc-data-table">
-                <thead>
-                  <tr>
-                    <th className="doc-row-idx-col">#</th>
-                    {headerRow.map((h, ci) => (
-                      <th key={ci}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {filtered.map((row, ri) => (
-                    <tr key={ri}>
-                      <td className="doc-row-idx-col">{ri + 1}</td>
-                      {headerRow.map((_, ci) => (
-                        <td key={ci}>{row[ci] ?? ""}</td>
+            <>
+              <div className="md-table-wrap doc-table-wrap">
+                <table className="md-table doc-data-table">
+                  <thead>
+                    <tr>
+                      <th className="doc-row-idx-col">#</th>
+                      {headerRow.map((h, ci) => (
+                        <th key={ci}>{h}</th>
                       ))}
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody>
+                    {visibleXlsxRows.map((row, ri) => (
+                      <tr key={ri}>
+                        <td className="doc-row-idx-col">{ri + 1}</td>
+                        {headerRow.map((_, ci) => (
+                          <td key={ci}>{row[ci] ?? ""}</td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {filtered.length > xlsxRowLimit ? (
+                <div className="doc-table-footer">
+                  <button
+                    type="button"
+                    className="btn doc-ctrl-btn"
+                    data-testid="xlsx-load-more"
+                    onClick={() => setXlsxRowLimit((prev) => prev + 200)}
+                  >
+                    显示更多 200 行（当前 {visibleXlsxRows.length} / {filtered.length}）
+                  </button>
+                  <button
+                    type="button"
+                    className="btn doc-ctrl-btn"
+                    onClick={() => setXlsxRowLimit(filtered.length)}
+                  >
+                    显示全部
+                  </button>
+                </div>
+              ) : null}
+            </>
           ) : (
             <div className="empty-state">当前工作表为空</div>
           )}
@@ -1023,7 +1067,6 @@ export const DocumentPreviewCanvas: React.FC<DocumentPreviewCanvasProps> = ({
   }
 
   // ── 9. JSON / Code / Plain Text Viewer ──────────────────────
-  const displayRaw = doc.format === "json" && jsonPretty ? jsonInfo.formatted : doc.content ?? "";
 
   return (
     <div className="doc-canvas-shell" data-testid={`doc-preview-${doc.format}`}>

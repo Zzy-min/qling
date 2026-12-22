@@ -519,7 +519,7 @@
 }
 
 .browser-agent-bar.takeover {
-  border-color: var(--warn-border, #b45309);
+  border-color: var(--status-warn, #b45309);
   background: color-mix(in srgb, #b45309 12%, transparent);
 }
 
@@ -557,7 +557,7 @@
   padding: 0 9px;
   border: 1px solid var(--accent-border);
   border-radius: 6px;
-  background: var(--surface-2, transparent);
+  background: var(--bg-surface);
   color: var(--text-primary);
   font-size: 11px;
   cursor: pointer;

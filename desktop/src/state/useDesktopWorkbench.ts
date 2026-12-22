@@ -990,6 +990,7 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
       setActiveView("chat");
       if (cacheRef.current[sessionId]) {
         setActiveSessionId(sessionId);
+        void client.rpc("session.load", { sessionId }).catch(() => {});
         void refreshGitDiff(sessionId);
         return;
       }

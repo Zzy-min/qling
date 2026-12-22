@@ -371,7 +371,7 @@
 
 .codex-diff-sbs-cell.add { background: var(--diff-add-bg); color: var(--diff-add-ink); }
 .codex-diff-sbs-cell.del { background: var(--diff-del-bg); color: var(--diff-del-ink); }
-.codex-diff-sbs-cell.empty { background: var(--bg-subtle, var(--bg-code)); opacity: 0.5; }
+.codex-diff-sbs-cell.empty { background: var(--bg-hover, var(--bg-code)); opacity: 0.5; }
 
 .codex-diff-sbs-cell .codex-diff-ln {
   flex: 0 0 auto;

@@ -88,7 +88,11 @@ export const MissionCenter: React.FC<MissionCenterProps> = ({
     e.preventDefault();
     if (!newDesc.trim()) return;
     try {
-      const res = await client.rpc<{ mission: DesktopMissionSummary; missions: DesktopMissionSummary[] }>("mission.create", {
+      const res = await client.rpc<{
+        mission: DesktopMissionSummary;
+        missions: DesktopMissionSummary[];
+        daemonDispatched?: boolean;
+      }>("mission.create", {
         name: newName.trim() || "新建桌面使命",
         description: newDesc.trim(),
         sessionId: activeSessionId,
@@ -99,7 +103,11 @@ export const MissionCenter: React.FC<MissionCenterProps> = ({
       setNewName("");
       setNewDesc("");
       setCreating(false);
-      onToast(`已创建 Mission：${res.mission.name}`);
+      if (res.daemonDispatched === false) {
+        onToast(`已写入本地队列：${res.mission.name}（守护进程 qlingd 未运行，启动后自动执行）`, "warn");
+      } else {
+        onToast(`已创建 Mission：${res.mission.name}`);
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), "error");
     }
@@ -107,12 +115,25 @@ export const MissionCenter: React.FC<MissionCenterProps> = ({
 
   const handleAction = async (id: string, action: "pause" | "resume" | "cancel" | "retry") => {
     try {
-      await client.rpc("mission.action", {
+      const res = await client.rpc<{
+        mission?: DesktopMissionSummary;
+        missions?: DesktopMissionSummary[];
+        daemonDispatched?: boolean;
+      }>("mission.action", {
         id,
         action,
       });
-      await loadMissions();
-      onToast(`Mission 操作成功：${action}`);
+      if (Array.isArray(res?.missions)) {
+        ++listRequest.current;
+        updateMissions(res.missions);
+      } else {
+        await loadMissions();
+      }
+      if (res?.daemonDispatched === false && action === "retry") {
+        onToast("已重新入队（守护进程 qlingd 未运行，启动后自动执行）", "warn");
+      } else {
+        onToast(`Mission 操作成功：${action}`);
+      }
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), "error");
     }

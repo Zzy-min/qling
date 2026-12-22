@@ -411,10 +411,7 @@ export const ChatWorkbench: React.FC<ChatWorkbenchProps> = ({
     const raf = requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (!el || !stickToBottomRef.current) return;
-      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      if (distanceFromBottom < 180) {
-        el.scrollTop = el.scrollHeight;
-      }
+      el.scrollTop = el.scrollHeight;
     });
     return () => cancelAnimationFrame(raf);
   }, [session.messages.length, lastMsg?.content.length, lastMsg?.toolCalls?.length, session.pendingApprovals.length]);

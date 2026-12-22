@@ -40,6 +40,7 @@ import {
 } from "../memory-report.js";
 import { MissionManager } from "../mission/manager.js";
 import type { Mission } from "../mission/types.js";
+import { daemonAuthHeaders } from "../daemon-security.js";
 import { getPackageVersion } from "../package-version.js";
 import { enqueueFileOperation } from "../persistence/atomic-json.js";
 import {
@@ -1809,14 +1810,24 @@ export class DesktopSessionSupervisor {
         const description = String(params.description ?? "").trim();
         if (!description) throw new Error("Mission 任务描述不能为空");
         const active = await this.ensureInitialSession();
-        const mission = await this.missionManager.createMission(
-          name,
-          description,
-          typeof params.sessionId === "string" && params.sessionId ? params.sessionId : active.sessionId
+        const sessionId =
+          typeof params.sessionId === "string" && params.sessionId ? params.sessionId : active.sessionId;
+        const daemonPort = Number(process.env.QLING_DAEMON_PORT) || 9998;
+        const forwarded = await this.tryForwardMissionToDaemon(
+          `http://127.0.0.1:${daemonPort}/missions`,
+          { name, description, sessionId },
         );
+        if (forwarded.forwarded && forwarded.data?.missionId) {
+          await this.missionManager.refresh();
+          const mission = this.missionManager.getMission(String(forwarded.data.missionId));
+          const missions = this.missionManager.listMissions();
+          this.onPushEvent({ type: "mission.updated", missions });
+          return { mission: mission ?? missions[0], missions, daemonDispatched: true };
+        }
+        const mission = await this.missionManager.createMission(name, description, sessionId);
         const missions = this.missionManager.listMissions();
         this.onPushEvent({ type: "mission.updated", missions });
-        return { mission, missions };
+        return { mission, missions, daemonDispatched: false };
       }
 
       case "mission.detail": {
@@ -1831,16 +1842,30 @@ export class DesktopSessionSupervisor {
       case "mission.action": {
         const id = String(params.id ?? "");
         const action = String(params.action ?? "");
+        if (!["pause", "resume", "cancel", "retry"].includes(action)) {
+          throw new Error(`不支持的 Mission 动作：${action}`);
+        }
+        const daemonPort = Number(process.env.QLING_DAEMON_PORT) || 9998;
+        const forwarded = await this.tryForwardMissionToDaemon(
+          `http://127.0.0.1:${daemonPort}/missions/${encodeURIComponent(id)}/${action}`,
+          {},
+        );
+        if (forwarded.forwarded) {
+          await this.missionManager.refresh();
+          const mission = forwarded.data?.mission ?? this.missionManager.getMission(id);
+          const missions = this.missionManager.listMissions();
+          this.onPushEvent({ type: "mission.updated", missions });
+          return { mission, missions, daemonDispatched: true };
+        }
         await this.missionManager.refresh();
         let updated: Mission;
         if (action === "pause") updated = await this.missionManager.pauseMission(id, "desktop_gui");
         else if (action === "resume") updated = await this.missionManager.resumeMission(id, "desktop_gui");
         else if (action === "cancel") updated = await this.missionManager.cancelMission(id, "desktop_gui");
-        else if (action === "retry") updated = await this.missionManager.retryMission(id);
-        else throw new Error(`不支持的 Mission 动作：${action}`);
+        else updated = await this.missionManager.retryMission(id);
         const missions = this.missionManager.listMissions();
         this.onPushEvent({ type: "mission.updated", missions });
-        return { mission: updated, missions };
+        return { mission: updated, missions, daemonDispatched: false };
       }
 
       default: {
@@ -1864,6 +1889,29 @@ export class DesktopSessionSupervisor {
         if (control.handled) return control.result;
         throw new Error(`未知 Desktop RPC 方法：${method}`);
       }
+    }
+  }
+
+  private async tryForwardMissionToDaemon(
+    url: string,
+    body: Record<string, unknown>,
+  ): Promise<{ forwarded: boolean; data?: Record<string, unknown> }> {
+    try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        ...daemonAuthHeaders(this.stateDir),
+      };
+      const resp = await fetch(url, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!resp.ok) return { forwarded: false };
+      const data = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+      return { forwarded: true, data };
+    } catch {
+      return { forwarded: false };
     }
   }
 }
