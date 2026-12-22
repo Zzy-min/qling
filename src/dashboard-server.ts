@@ -1,6 +1,6 @@
 import * as http from "node:http";
 import { createHash } from "node:crypto";
-import { readdir, readFile, stat } from "node:fs/promises";
+import { open, readdir, readFile, stat } from "node:fs/promises";
 import * as path from "node:path";
 
 import type { AgentLoop } from "./agent-loop.js";
@@ -138,6 +138,7 @@ export class DashboardServer {
   private server!: http.Server;
   private readonly options: DashboardOptions;
   private snapshotCache: SnapshotCache | null = null;
+  private snapshotInFlight: Promise<SnapshotCache> | null = null;
   private daemonHealthy = false;
   private daemonTimer: ReturnType<typeof setInterval> | null = null;
   private indexSource: string | null = null;
@@ -446,17 +447,36 @@ export class DashboardServer {
   private async getSnapshot(): Promise<SnapshotCache> {
     const now = Date.now();
     if (this.snapshotCache && this.snapshotCache.expiresAt > now) return this.snapshotCache;
+    if (this.snapshotInFlight) return this.snapshotInFlight;
 
+    const task = this.buildSnapshot(now);
+    this.snapshotInFlight = task;
+    try {
+      return await task;
+    } finally {
+      if (this.snapshotInFlight === task) this.snapshotInFlight = null;
+    }
+  }
+
+  private async buildSnapshot(now: number): Promise<SnapshotCache> {
     const manager = this.options.agentLoop.getMissionManager();
-    await manager.refresh();
-    const loopsReport = await listLocalSessionTasks(this.getStateDir(), {
-      count: TASK_SCAN_LIMIT,
-      maxCount: TASK_SCAN_LIMIT,
-    });
-    const recent = await this.options.collector.queryRecent({
-      limit: ACTIVITY_LIMIT,
-      maxScanBytes: 1024 * 1024,
-    });
+    const currentId = this.getSessionId();
+    const [, loopsReport, recent, listedResult] = await Promise.all([
+      manager.refresh(),
+      listLocalSessionTasks(this.getStateDir(), {
+        count: TASK_SCAN_LIMIT,
+        maxCount: TASK_SCAN_LIMIT,
+      }),
+      this.options.collector.queryRecent({
+        limit: ACTIVITY_LIMIT,
+        maxScanBytes: 1024 * 1024,
+      }),
+      Promise.resolve()
+        .then(() => this.options.agentLoop.listSessionsDetailed())
+        .then((listed) => ({ ok: true as const, listed }))
+        .catch(() => ({ ok: false as const, listed: [] as Array<never> })),
+    ]);
+
     const allTasks = buildDashboardTasks({
       missions: manager.listMissions(),
       loops: loopsReport.tasks,
@@ -466,35 +486,30 @@ export class DashboardServer {
     });
     const tasks = allTasks.slice(0, TASK_LIMIT);
 
-    let sessions: DashboardSnapshot["sessions"] = [];
-    try {
-      const listed = await this.options.agentLoop.listSessionsDetailed();
-      const currentId = this.getSessionId();
-      sessions = listed.slice(0, 12).map((s) => ({
-        sessionId: s.sessionId,
-        name: s.title || s.name || s.sessionId,
-        updatedAt: s.updatedAt,
-        turnCount: s.turnCount,
-        messageCount: s.messageCount,
-        sessionTokens: s.sessionTokens,
-        active: s.sessionId === currentId,
-        // G4.3 双向深链：Web → TUI
-        resumeCommand: `qling --resume ${s.sessionId}`,
-      }));
-    } catch {
-      sessions = [
-        {
-          sessionId: this.getSessionId(),
-          name: this.getSessionId(),
-          updatedAt: new Date(now).toISOString(),
-          turnCount: Number((this.options.agentLoop as unknown as { turnCount?: number }).turnCount ?? 0),
-          messageCount: 0,
-          sessionTokens: 0,
-          active: true,
-          resumeCommand: `qling --resume ${this.getSessionId()}`,
-        },
-      ];
-    }
+    const sessions: DashboardSnapshot["sessions"] = listedResult.ok
+      ? listedResult.listed.slice(0, 12).map((s) => ({
+          sessionId: s.sessionId,
+          name: s.title || s.name || s.sessionId,
+          updatedAt: s.updatedAt,
+          turnCount: s.turnCount,
+          messageCount: s.messageCount,
+          sessionTokens: s.sessionTokens,
+          active: s.sessionId === currentId,
+          // G4.3 双向深链：Web → TUI
+          resumeCommand: `qling --resume ${s.sessionId}`,
+        }))
+      : [
+          {
+            sessionId: currentId,
+            name: currentId,
+            updatedAt: new Date(now).toISOString(),
+            turnCount: Number((this.options.agentLoop as unknown as { turnCount?: number }).turnCount ?? 0),
+            messageCount: 0,
+            sessionTokens: 0,
+            active: true,
+            resumeCommand: `qling --resume ${currentId}`,
+          },
+        ];
 
     const currentTokens =
       sessions.find((s) => s.active)?.sessionTokens ??
@@ -508,7 +523,7 @@ export class DashboardServer {
     const stable = {
       runtime: {
         ready: actorReady,
-        sessionId: this.getSessionId(),
+        sessionId: currentId,
         daemonHealthy: this.daemonHealthy,
         daemonSource: this.daemonHealthy ? "daemon" as const : "local" as const,
         permissionMode: this.getPermissionMode(),
@@ -518,7 +533,7 @@ export class DashboardServer {
       tasks,
       sessions,
       agentLive: {
-        sessionId: this.getSessionId(),
+        sessionId: currentId,
         turnCount: Number((this.options.agentLoop as unknown as { turnCount?: number }).turnCount ?? 0),
         ready: actorReady,
         ...(actorSnapshot ? {
@@ -539,9 +554,10 @@ export class DashboardServer {
         activityScannedBytes: recent.scannedBytes,
       },
     };
-    const revision = createHash("sha256").update(JSON.stringify(stable)).digest("hex").slice(0, 16);
+    const stableJson = JSON.stringify(stable);
+    const revision = createHash("sha256").update(stableJson).digest("hex").slice(0, 16);
     const snapshot: DashboardSnapshot = { generatedAt: now, revision, ...stable };
-    const payload = JSON.stringify(snapshot);
+    const payload = `{"generatedAt":${now},"revision":${JSON.stringify(revision)},${stableJson.slice(1)}`;
     this.snapshotCache = {
       snapshot,
       payload,
@@ -695,8 +711,22 @@ export class DashboardServer {
     };
   }
 
+  private async readPreviewPrefix(filePath: string): Promise<string | undefined> {
+    let fh: Awaited<ReturnType<typeof open>> | null = null;
+    try {
+      fh = await open(filePath, "r");
+      const buf = Buffer.allocUnsafe(2400);
+      const { bytesRead } = await fh.read(buf, 0, 2400, 0);
+      if (bytesRead <= 0) return undefined;
+      return buf.toString("utf8", 0, bytesRead).slice(0, 600);
+    } catch {
+      return undefined;
+    } finally {
+      await fh?.close().catch(() => undefined);
+    }
+  }
+
   private async listWorkspaceArtifacts(): Promise<DashboardArtifactItem[]> {
-    const items: DashboardArtifactItem[] = [];
     const workspaceDir = (this.options.agentLoop as any).getWorkspaceDir?.() ?? process.cwd();
     const docsRoots: Array<{ dir: string; category: DashboardArtifactItem["category"] }> = [
       { dir: path.join(workspaceDir, "docs", "superpowers", "specs"), category: "spec" },
@@ -705,34 +735,78 @@ export class DashboardServer {
       { dir: path.join(this.getStateDir(), "artifacts", "sha256"), category: "artifact" },
     ];
 
-    for (const root of docsRoots) {
-      const entries = await readdir(root.dir, { withFileTypes: true }).catch(() => []);
+    const rootEntries = await Promise.all(
+      docsRoots.map(async (root) => ({
+        root,
+        entries: await readdir(root.dir, { withFileTypes: true }).catch(() => []),
+      })),
+    );
+
+    const candidates: Array<{
+      name: string;
+      full: string;
+      ext: string;
+      category: DashboardArtifactItem["category"];
+    }> = [];
+    for (const { root, entries } of rootEntries) {
       for (const entry of entries) {
         if (!entry.isFile()) continue;
         if (entry.name.startsWith(".env") || /secret|token|key/i.test(entry.name)) continue;
         const ext = path.extname(entry.name).toLowerCase();
         if (![".md", ".txt", ".json", ".png"].includes(ext)) continue;
-        const full = path.join(root.dir, entry.name);
-        const st = await stat(full).catch(() => null);
-        if (!st) continue;
-        let preview: string | undefined;
-        if (ext !== ".png" && st.size <= 128 * 1024) {
-          const text = await readFile(full, "utf8").catch(() => "");
-          if (text) preview = text.slice(0, 600);
-        }
-        const rel = path.relative(workspaceDir, full);
-        items.push({
+        candidates.push({
           name: entry.name,
-          relativePath: rel && !rel.startsWith("..") ? rel.replace(/\\/g, "/") : `state/artifacts/sha256/${entry.name}`,
+          full: path.join(root.dir, entry.name),
+          ext,
           category: root.category,
-          bytes: st.size,
-          updatedAt: Math.round(st.mtimeMs),
-          ...(preview ? { preview } : {}),
         });
       }
     }
 
-    return items.sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 20);
+    // Bounded concurrent stat pool (16 workers)
+    const stated: Array<{
+      name: string;
+      full: string;
+      ext: string;
+      category: DashboardArtifactItem["category"];
+      size: number;
+      mtimeMs: number;
+    }> = [];
+    let cursor = 0;
+    const workerCount = Math.min(16, candidates.length);
+    await Promise.all(
+      Array.from({ length: workerCount }, async () => {
+        while (cursor < candidates.length) {
+          const item = candidates[cursor++];
+          const st = await stat(item.full).catch(() => null);
+          if (!st) continue;
+          stated.push({ ...item, size: st.size, mtimeMs: Math.round(st.mtimeMs) });
+        }
+      }),
+    );
+
+    // Sort & slice top 20 BEFORE reading any file contents
+    const top20 = stated.sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 20);
+    return Promise.all(
+      top20.map(async (item) => {
+        const preview =
+          item.ext !== ".png" && item.size <= 128 * 1024
+            ? await this.readPreviewPrefix(item.full)
+            : undefined;
+        const rel = path.relative(workspaceDir, item.full);
+        return {
+          name: item.name,
+          relativePath:
+            rel && !rel.startsWith("..")
+              ? rel.replace(/\\/g, "/")
+              : `state/artifacts/sha256/${item.name}`,
+          category: item.category,
+          bytes: item.size,
+          updatedAt: item.mtimeMs,
+          ...(preview ? { preview } : {}),
+        };
+      }),
+    );
   }
 
   private async buildSessionTrace(sessionId: string): Promise<DashboardToolTraceItem[]> {

@@ -25,25 +25,52 @@ function terms(value: string): string[] {
     .filter((token) => token.length > 1);
 }
 
+interface IndexedToolDoc {
+  tool: MCPToolDefinition;
+  tf: Map<string, number>;
+  termCount: number;
+  lowerName: string;
+}
+
 export class ToolCatalog {
   private tools: MCPToolDefinition[] = [];
-  private docs: Array<{ tool: MCPToolDefinition; terms: string[] }> = [];
+  private byFullName = new Map<string, MCPToolDefinition>();
+  private docs: IndexedToolDoc[] = [];
+  private avgLength = 1;
   private documentFrequency = new Map<string, number>();
 
   replace(tools: MCPToolDefinition[]): void {
     this.tools = [...tools];
-    this.docs = this.tools.map((tool) => ({
-      tool,
-      terms: terms(
-        `${tool.serverName} ${tool.name} ${tool.description} ${JSON.stringify(tool.inputSchema)}`
-      ),
-    }));
+    this.byFullName.clear();
     this.documentFrequency.clear();
-    for (const doc of this.docs) {
-      for (const term of new Set(doc.terms)) {
+    let totalTerms = 0;
+
+    this.docs = this.tools.map((tool) => {
+      const fullName = `mcp__${tool.serverName}__${tool.name}`;
+      this.byFullName.set(fullName, tool);
+      this.byFullName.set(`${tool.serverName}__${tool.name}`, tool);
+
+      const docTerms = terms(
+        `${tool.serverName} ${tool.name} ${tool.description} ${JSON.stringify(tool.inputSchema)}`
+      );
+      const tf = new Map<string, number>();
+      for (const term of docTerms) {
+        tf.set(term, (tf.get(term) ?? 0) + 1);
+      }
+      for (const term of tf.keys()) {
         this.documentFrequency.set(term, (this.documentFrequency.get(term) ?? 0) + 1);
       }
-    }
+      totalTerms += docTerms.length;
+      return {
+        tool,
+        tf,
+        termCount: docTerms.length,
+        lowerName: tool.name.toLowerCase(),
+      };
+    });
+
+    const docCount = Math.max(1, this.docs.length);
+    this.avgLength = totalTerms / docCount || 1;
   }
 
   size(): number {
@@ -67,38 +94,37 @@ export class ToolCatalog {
   }
 
   get(fullName: string): MCPToolDefinition | undefined {
+    const direct = this.byFullName.get(fullName);
+    if (direct) return direct;
     const normalized = fullName.replace(/^mcp__/, "");
-    const separator = normalized.indexOf("__");
-    if (separator < 1) return undefined;
-    const serverName = normalized.slice(0, separator);
-    const name = normalized.slice(separator + 2);
-    return this.tools.find((tool) => tool.serverName === serverName && tool.name === name);
+    return this.byFullName.get(normalized);
   }
 
   search(query: string, limit = 5): ToolCatalogMatch[] {
     const queryTerms = terms(query);
     if (queryTerms.length === 0) return [];
+    const queryLower = query.toLowerCase();
     const docCount = Math.max(1, this.docs.length);
-    const avgLength =
-      this.docs.reduce((sum, doc) => sum + doc.terms.length, 0) / docCount || 1;
+    const avgLength = this.avgLength;
     const k1 = 1.2;
     const b = 0.75;
-    const scored = this.docs.map((doc) => {
-      const frequencies = new Map<string, number>();
-      for (const term of doc.terms) frequencies.set(term, (frequencies.get(term) ?? 0) + 1);
+    const scored: Array<{ doc: IndexedToolDoc; score: number }> = [];
+    for (let i = 0; i < this.docs.length; i++) {
+      const doc = this.docs[i];
       let score = 0;
-      for (const term of queryTerms) {
-        const tf = frequencies.get(term) ?? 0;
+      for (let t = 0; t < queryTerms.length; t++) {
+        const term = queryTerms[t];
+        const tf = doc.tf.get(term) ?? 0;
         if (tf === 0) continue;
         const df = this.documentFrequency.get(term) ?? 0;
         const idf = Math.log(1 + (docCount - df + 0.5) / (df + 0.5));
-        score += idf * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + b * (doc.terms.length / avgLength))));
+        score += idf * ((tf * (k1 + 1)) / (tf + k1 * (1 - b + b * (doc.termCount / avgLength))));
       }
-      const exactName = doc.tool.name.toLowerCase().includes(query.toLowerCase()) ? 2 : 0;
-      return { doc, score: score + exactName };
-    });
+      const exactName = doc.lowerName.includes(queryLower) ? 2 : 0;
+      const total = score + exactName;
+      if (total > 0) scored.push({ doc, score: total });
+    }
     return scored
-      .filter((entry) => entry.score > 0)
       .sort(
         (a, b) =>
           b.score - a.score ||

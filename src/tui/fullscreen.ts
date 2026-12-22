@@ -620,8 +620,23 @@ export class FullscreenRenderer {
   private visibleBodyFirstRow = 0;
   private visibleBodyLastRow = 0;
   private entriesRevision = 0;
+  private prefixRevision = 0;
   private entryRenderCache = new WeakMap<Entry, Map<number, EntryCacheRecord>>();
+  private prefixCacheByWidth = new Map<
+    number,
+    {
+      prefixRevision: number;
+      expandThinking: boolean;
+      expandToolOutput: boolean;
+      styledLines: string[];
+      plainLines: string[];
+    }
+  >();
+  private streamBlockCache = new Map<string, string[]>();
   private bodyCacheByWidth = new Map<number, BodyCacheRecord>();
+  private streamRenderTimer: NodeJS.Timeout | null = null;
+  private streamRenderPending = false;
+  private lastStreamRenderAt = 0;
   private lastDragScrollAt = 0;
   private dragScrollSteps = 0;
   private readonly iconMode: TuiIconMode;
@@ -683,6 +698,7 @@ export class FullscreenRenderer {
 
   /** 测试/退出前：立即冲刷被背压合并的最新帧。 */
   flushWriteQueue(): void {
+    this.flushPendingStreamRender(true);
     if (this.drainHandler) {
       process.stdout.removeListener("drain", this.drainHandler);
       this.drainHandler = null;
@@ -691,6 +707,23 @@ export class FullscreenRenderer {
     this.pendingWrite = null;
     // 与 drain 相同：完整重绘，而不是补写可能失真的差分帧。
     if (this.active) this.render(true);
+  }
+
+  private clearStreamRenderTimer(): void {
+    if (this.streamRenderTimer) {
+      clearTimeout(this.streamRenderTimer);
+      this.streamRenderTimer = null;
+    }
+    this.streamRenderPending = false;
+  }
+
+  private flushPendingStreamRender(skipRender = false): void {
+    const hadPending = this.streamRenderPending;
+    this.clearStreamRenderTimer();
+    if (hadPending && !skipRender && this.active) {
+      this.lastStreamRenderAt = Date.now();
+      this.render();
+    }
   }
 
   getWriteWatermark(): { blocked: boolean; queuedFrames: number; writtenFrames: number } {
@@ -715,6 +748,8 @@ export class FullscreenRenderer {
   stop(): void {
     if (!this.active) return;
     this.active = false;
+    this.clearStreamRenderTimer();
+    this.streamBlockCache.clear();
     if (this.scrollbarDragTimer) {
       clearTimeout(this.scrollbarDragTimer);
       this.scrollbarDragTimer = null;
@@ -761,6 +796,7 @@ export class FullscreenRenderer {
     text: string | null,
     input?: { value: string; cursorIndex?: number; placeholder?: string }
   ): void {
+    this.flushPendingStreamRender(true);
     this.transientOutput = text;
     if (input) {
       this.input = input.value;
@@ -774,6 +810,7 @@ export class FullscreenRenderer {
   }
 
   setOverlay(lines: string[] | null): void {
+    this.flushPendingStreamRender(true);
     this.overlay = lines;
     this.render();
   }
@@ -817,11 +854,14 @@ export class FullscreenRenderer {
   foldAssistantIntoThinking(text: string, durationMs?: number): void {
     const raw = String(text ?? "").trim();
     if (!raw) return;
+    this.clearStreamRenderTimer();
+    this.streamBlockCache.clear();
     const previous = this.entries.at(-1);
     const entry: Entry = { kind: "thinking", text: raw, durationMs };
     if (previous?.kind === "assistant" && previous.streaming) {
       this.entries[this.entries.length - 1] = entry;
       this.entriesRevision += 1;
+      this.prefixRevision += 1;
       this.render();
       return;
     }
@@ -834,6 +874,7 @@ export class FullscreenRenderer {
       if (entry?.kind === "thinking" && entry.durationMs === undefined) {
         this.entries[index] = { ...entry, durationMs };
         this.entriesRevision += 1;
+        this.prefixRevision += 1;
         this.render();
         return;
       }
@@ -852,23 +893,48 @@ export class FullscreenRenderer {
     if (previous?.kind === "assistant" && previous.streaming) {
       this.entries[this.entries.length - 1] = { kind: "assistant", text, streaming: true };
       this.entriesRevision += 1;
-      this.render();
+      const now = Date.now();
+      const elapsed = now - this.lastStreamRenderAt;
+      if (elapsed >= 16) {
+        this.clearStreamRenderTimer();
+        this.lastStreamRenderAt = now;
+        this.render();
+      } else {
+        this.streamRenderPending = true;
+        if (!this.streamRenderTimer) {
+          this.streamRenderTimer = setTimeout(() => {
+            this.streamRenderTimer = null;
+            if (!this.streamRenderPending) return;
+            this.streamRenderPending = false;
+            this.lastStreamRenderAt = Date.now();
+            if (this.active) this.render();
+          }, Math.max(1, 16 - elapsed));
+          this.streamRenderTimer.unref?.();
+        }
+      }
       return;
     }
+    this.clearStreamRenderTimer();
+    this.streamBlockCache.clear();
+    this.lastStreamRenderAt = Date.now();
     this.append({ kind: "assistant", text, streaming: true });
   }
 
   completeAssistant(text: string): void {
+    this.clearStreamRenderTimer();
+    this.streamBlockCache.clear();
     const previous = this.entries.at(-1);
     if (previous?.kind === "assistant" && previous.streaming) {
       this.entries[this.entries.length - 1] = { kind: "assistant", text };
       this.entriesRevision += 1;
+      this.prefixRevision += 1;
       this.render();
       return;
     }
     this.appendAssistant(text);
   }
   appendTool(tool: string, command: string, status: "running" | "success" | "error", durationMs?: number, output?: string, callId?: string): void {
+    this.flushPendingStreamRender(true);
     if (status !== "running") {
       for (let i = this.entries.length - 1; i >= 0; i--) {
         const row = this.entries[i];
@@ -876,6 +942,7 @@ export class FullscreenRenderer {
         if (row.callId !== callId || (!callId && command && row.command !== command)) continue;
         this.entries[i] = { ...row, command: row.command || command, status, durationMs, output };
         this.entriesRevision++;
+        this.prefixRevision++;
         this.render();
         return;
       }
@@ -884,8 +951,12 @@ export class FullscreenRenderer {
   }
 
   clearEntries(): void {
+    this.clearStreamRenderTimer();
+    this.streamBlockCache.clear();
     this.entries = [];
     this.entriesRevision += 1;
+    this.prefixRevision += 1;
+    this.prefixCacheByWidth.clear();
     this.bodyCacheByWidth.clear();
     this.scrollOffset = 0;
     this.followTail = true;
@@ -895,8 +966,12 @@ export class FullscreenRenderer {
   }
 
   clearConversationView(placeholder = "输入任务，/help 查看命令"): void {
+    this.clearStreamRenderTimer();
+    this.streamBlockCache.clear();
     this.entries = [];
     this.entriesRevision += 1;
+    this.prefixRevision += 1;
+    this.prefixCacheByWidth.clear();
     this.bodyCacheByWidth.clear();
     this.transientOutput = null;
     this.progress = null;
@@ -1125,10 +1200,12 @@ handleMouse(event: FullscreenMouseEvent): boolean {
   }
 
   snapshot(): string[] {
+    this.flushPendingStreamRender(true);
     return this.compose().map(stripAnsi);
   }
 
   private append(entry: Entry): void {
+    this.flushPendingStreamRender(true);
     this.entries.push(entry);
     if (this.entries.length > 240) {
       this.entries.splice(0, this.entries.length - 240);
@@ -1136,6 +1213,7 @@ handleMouse(event: FullscreenMouseEvent): boolean {
       this.anchoredTop = null;
     }
     this.entriesRevision += 1;
+    this.prefixRevision += 1;
     this.render();
   }
 
@@ -1195,7 +1273,13 @@ handleMouse(event: FullscreenMouseEvent): boolean {
     if (entry.kind === "user") return [fg(TUI_COLORS.secondary, `${userIcon}  You`), ...entry.text.split(/\r\n?|\n/).map((line) => `    ${line}`), ""];
     if (entry.kind === "assistant") {
       const label = entry.streaming ? `${assistantIcon}  轻灵  ·  流式` : `${assistantIcon}  轻灵`;
-      return [paint.primary(label), ...formatMarkdownForTerminal(entry.text, { width: bodyWidth }).map((line) => `    ${line}`), ""];
+      const mdLines = entry.streaming
+        ? this.formatStreamingMarkdown(entry.text, bodyWidth)
+        : formatMarkdownForTerminal(entry.text, { width: bodyWidth });
+      const out = [paint.primary(label)];
+      for (let i = 0; i < mdLines.length; i++) out.push(`    ${mdLines[i]}`);
+      out.push("");
+      return out;
     }
     if (entry.kind === "thinking") {
       const folded = extractImportantSteps(entry.text, 3);
@@ -1331,6 +1415,48 @@ handleMouse(event: FullscreenMouseEvent): boolean {
     return record;
   }
 
+  private formatStreamingMarkdown(text: string, bodyWidth: number): string[] {
+    // Split on blank-line boundaries outside fenced code blocks so completed blocks stay cached.
+    const blocks: string[] = [];
+    const lines = text.split(/\r\n?|\n/);
+    let current: string[] = [];
+    let inFence = false;
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (/^\s*```/.test(line)) inFence = !inFence;
+      if (!inFence && line === "" && current.length > 0) {
+        blocks.push(current.join("\n"));
+        current = [];
+      } else {
+        current.push(line);
+      }
+    }
+    if (current.length > 0) blocks.push(current.join("\n"));
+    if (blocks.length <= 1) {
+      return formatMarkdownForTerminal(text, { width: bodyWidth });
+    }
+    const out: string[] = [];
+    for (let b = 0; b < blocks.length - 1; b++) {
+      const block = blocks[b];
+      const key = `${bodyWidth}\0${block}`;
+      let rendered = this.streamBlockCache.get(key);
+      if (!rendered) {
+        rendered = formatMarkdownForTerminal(block, { width: bodyWidth });
+        if (this.streamBlockCache.size > 128) this.streamBlockCache.clear();
+        this.streamBlockCache.set(key, rendered);
+      }
+      for (let j = 0; j < rendered.length; j++) out.push(rendered[j]);
+      out.push("");
+    }
+    const tail = formatMarkdownForTerminal(blocks[blocks.length - 1], { width: bodyWidth });
+    for (let j = 0; j < tail.length; j++) out.push(tail[j]);
+    return out;
+  }
+
+  private appendLinesSafe(target: string[], source: string[]): void {
+    for (let i = 0; i < source.length; i++) target.push(source[i]);
+  }
+
   private buildBodyWithPlain(width: number): { styledLines: string[]; plainLines: string[] } {
     const progressLabel = this.progress?.label ?? null;
     const progressDuration = this.progress ? duration(this.progress.elapsedMs) : "";
@@ -1350,10 +1476,48 @@ handleMouse(event: FullscreenMouseEvent): boolean {
 
     const styledLines: string[] = [];
     const plainLines: string[] = [];
-    for (const entry of this.entries) {
-      const rendered = this.cachedEntryLines(entry, width);
-      styledLines.push(...rendered.styledLines);
-      plainLines.push(...rendered.plainLines);
+    const lastEntry = this.entries.length > 0 ? this.entries[this.entries.length - 1] : null;
+    const hasStreamingTail = Boolean(lastEntry && lastEntry.kind === "assistant" && lastEntry.streaming);
+
+    if (hasStreamingTail && this.entries.length > 1) {
+      let prefix = this.prefixCacheByWidth.get(width);
+      if (
+        !prefix ||
+        prefix.prefixRevision !== this.prefixRevision ||
+        prefix.expandThinking !== this.expandThinking ||
+        prefix.expandToolOutput !== this.expandToolOutput
+      ) {
+        const pStyled: string[] = [];
+        const pPlain: string[] = [];
+        for (let i = 0; i < this.entries.length - 1; i++) {
+          const rendered = this.cachedEntryLines(this.entries[i], width);
+          this.appendLinesSafe(pStyled, rendered.styledLines);
+          this.appendLinesSafe(pPlain, rendered.plainLines);
+        }
+        if (this.prefixCacheByWidth.size >= 2 && !this.prefixCacheByWidth.has(width)) {
+          const oldest = this.prefixCacheByWidth.keys().next().value;
+          if (oldest !== undefined) this.prefixCacheByWidth.delete(oldest);
+        }
+        prefix = {
+          prefixRevision: this.prefixRevision,
+          expandThinking: this.expandThinking,
+          expandToolOutput: this.expandToolOutput,
+          styledLines: pStyled,
+          plainLines: pPlain,
+        };
+        this.prefixCacheByWidth.set(width, prefix);
+      }
+      this.appendLinesSafe(styledLines, prefix.styledLines);
+      this.appendLinesSafe(plainLines, prefix.plainLines);
+      const tailRendered = this.cachedEntryLines(lastEntry!, width);
+      this.appendLinesSafe(styledLines, tailRendered.styledLines);
+      this.appendLinesSafe(plainLines, tailRendered.plainLines);
+    } else {
+      for (let i = 0; i < this.entries.length; i++) {
+        const rendered = this.cachedEntryLines(this.entries[i], width);
+        this.appendLinesSafe(styledLines, rendered.styledLines);
+        this.appendLinesSafe(plainLines, rendered.plainLines);
+      }
     }
     if (this.transientOutput?.trim()) {
       const transientStyled = [
@@ -1362,8 +1526,8 @@ handleMouse(event: FullscreenMouseEvent): boolean {
         }).map((line) => `    ${line}`),
         "",
       ];
-      styledLines.push(...transientStyled);
-      plainLines.push(...transientStyled.map(stripAnsi));
+      this.appendLinesSafe(styledLines, transientStyled);
+      for (let i = 0; i < transientStyled.length; i++) plainLines.push(stripAnsi(transientStyled[i]));
     }
     if (this.progress) {
       const progressLine = paint.magenta(
@@ -1373,8 +1537,8 @@ handleMouse(event: FullscreenMouseEvent): boolean {
       plainLines.push(stripAnsi(progressLine), "");
     }
     if (this.overlay) {
-      styledLines.push(...this.overlay);
-      plainLines.push(...this.overlay.map(stripAnsi));
+      this.appendLinesSafe(styledLines, this.overlay);
+      for (let i = 0; i < this.overlay.length; i++) plainLines.push(stripAnsi(this.overlay[i]));
     }
 
     const record: BodyCacheRecord = {
@@ -1388,6 +1552,10 @@ handleMouse(event: FullscreenMouseEvent): boolean {
       styledLines,
       plainLines,
     };
+    if (this.bodyCacheByWidth.size >= 2 && !this.bodyCacheByWidth.has(width)) {
+      const oldestWidth = this.bodyCacheByWidth.keys().next().value;
+      if (oldestWidth !== undefined) this.bodyCacheByWidth.delete(oldestWidth);
+    }
     this.bodyCacheByWidth.set(width, record);
     return record;
   }
@@ -1563,20 +1731,19 @@ private decorateScrollbar(
     const bottomContentHeight = Math.max(1, contentHeight - feedbackLineCount);
     const narrowedWidth = width - 2;
     const cachedNarrow = width >= 44 ? this.bodyCacheByWidth.get(narrowedWidth) : undefined;
+    const predictScrollbar =
+      width >= 44 &&
+      (this.lastBodyLength > bottomContentHeight ||
+        Boolean(cachedNarrow && cachedNarrow.styledLines.length > bottomContentHeight));
     let bodyRecord: { styledLines: string[]; plainLines: string[] };
     let showScrollbar = false;
-    if (
-      cachedNarrow &&
-      cachedNarrow.entriesRevision === this.entriesRevision &&
-      cachedNarrow.expandThinking === this.expandThinking &&
-      cachedNarrow.expandToolOutput === this.expandToolOutput &&
-      cachedNarrow.transientOutput === this.transientOutput &&
-      cachedNarrow.overlayRef === this.overlay &&
-      cachedNarrow.styledLines.length > bottomContentHeight
-    ) {
-      // 滚动条已激活用窄宽度缓存直接命中，避免先算 width 再算 width - 2
+    if (predictScrollbar) {
+      // 滚动条已激活用窄宽度优先渲染，避免每帧先算 width 再算 width - 2
       bodyRecord = this.buildBodyWithPlain(narrowedWidth);
-      showScrollbar = true;
+      showScrollbar = bodyRecord.styledLines.length > bottomContentHeight;
+      if (!showScrollbar) {
+        bodyRecord = this.buildBodyWithPlain(width);
+      }
     } else {
       bodyRecord = this.buildBodyWithPlain(width);
       showScrollbar = bodyRecord.styledLines.length > bottomContentHeight && width >= 44;
@@ -1694,6 +1861,7 @@ private decorateScrollbar(
 
   private render(force = false, refreshChrome = false): void {
     if (!this.active) return;
+    if (force) this.clearStreamRenderTimer();
     const lines = this.compose();
     const fixedRows = new Set<number>();
     if (this.frame?.degraded) {

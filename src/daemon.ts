@@ -529,6 +529,45 @@ async function main() {
   supervisor.start();
   const challengeStore = new GatewayChallengeStore();
   const cardCallbackStore = new CardCallbackStore();
+  const SESSION_HANDLE_CACHE_MAX = 64;
+  const schedulerCache = new Map<string, SessionScheduler>();
+  const goalManagerCache = new Map<string, SessionGoalManager>();
+  const getCachedScheduler = async (sessionId: string): Promise<SessionScheduler> => {
+    const existing = schedulerCache.get(sessionId);
+    if (existing) {
+      schedulerCache.delete(sessionId);
+      schedulerCache.set(sessionId, existing);
+      return existing;
+    }
+    const scheduler = new SessionScheduler({
+      stateDir,
+      sessionId,
+      runner: "daemon",
+      onDue: async () => {},
+    });
+    await scheduler.init();
+    if (schedulerCache.size >= SESSION_HANDLE_CACHE_MAX) {
+      const oldest = schedulerCache.keys().next().value;
+      if (oldest !== undefined) schedulerCache.delete(oldest);
+    }
+    schedulerCache.set(sessionId, scheduler);
+    return scheduler;
+  };
+  const getCachedGoalManager = (sessionId: string): SessionGoalManager => {
+    const existing = goalManagerCache.get(sessionId);
+    if (existing) {
+      goalManagerCache.delete(sessionId);
+      goalManagerCache.set(sessionId, existing);
+      return existing;
+    }
+    const manager = new SessionGoalManager({ stateDir, sessionId });
+    if (goalManagerCache.size >= SESSION_HANDLE_CACHE_MAX) {
+      const oldest = goalManagerCache.keys().next().value;
+      if (oldest !== undefined) goalManagerCache.delete(oldest);
+    }
+    goalManagerCache.set(sessionId, manager);
+    return manager;
+  };
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || "/", `http://localhost:${PORT}`);
 
@@ -737,13 +776,7 @@ async function main() {
         const { sessionId, resource, itemId, action } = sessionRoute;
 
         if (resource === "loop-tasks") {
-          const scheduler = new SessionScheduler({
-            stateDir,
-            sessionId,
-            runner: "daemon",
-            onDue: async () => {},
-          });
-          await scheduler.init();
+          const scheduler = await getCachedScheduler(sessionId);
 
           if (!itemId && req.method === "GET") {
             res.end(JSON.stringify(await scheduler.listTasks()));
@@ -771,9 +804,9 @@ async function main() {
         }
 
         if (resource === "goal") {
-          const manager = new SessionGoalManager({ stateDir, sessionId });
+          const goalManager = getCachedGoalManager(sessionId);
           const controller = new SessionGoalController({
-            manager,
+            manager: goalManager,
             runner: "daemon",
           });
           await controller.init();
@@ -838,6 +871,12 @@ async function main() {
   process.once("SIGINT", shutdown);
 }
 
+let cachedToolRegistryBuilder: typeof import("./tools/index.js").buildToolRegistry | null = null;
+let cachedDaemonConfig: {
+  at: number;
+  value: Awaited<ReturnType<typeof loadQlingConfig>>;
+} | null = null;
+
 /** 后台执行使命逻辑 */
 async function executeMissionInBackground(
   id: string,
@@ -860,15 +899,21 @@ async function executeMissionInBackground(
     await manager.updateStatus(id, "running");
     await manager.appendLog(id, "使命开始执行", { source: "daemon" });
 
-    // 重新加载配置
-    const { config: loadedConfig, llmSources } = await loadQlingConfig({});
-    const { buildToolRegistry } = await import("./tools/index.js");
+    // 短 TTL (2s) 缓存配置与工具注册表构造函数，避免连续使命重复解析
+    const now = Date.now();
+    if (!cachedDaemonConfig || now - cachedDaemonConfig.at > 2000) {
+      cachedDaemonConfig = { at: now, value: await loadQlingConfig({}) };
+    }
+    const { config: loadedConfig, llmSources } = cachedDaemonConfig.value;
+    if (!cachedToolRegistryBuilder) {
+      ({ buildToolRegistry: cachedToolRegistryBuilder } = await import("./tools/index.js"));
+    }
 
     const staticEnabled: Record<string, boolean> = {};
     for (const [name, cfg] of Object.entries(loadedConfig.tools)) {
       staticEnabled[name] = cfg.enabled;
     }
-    const tools = buildToolRegistry({ staticEnabled });
+    const tools = cachedToolRegistryBuilder({ staticEnabled });
 
     const agentConfig: any = {
       apiKey: loadedConfig.llm.api_key,

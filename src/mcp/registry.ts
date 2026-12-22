@@ -22,6 +22,8 @@ export class MCPRegistry {
   private perServerMaxBytes = new Map<string, number>();
   private spillCounter = 0;
   private catalog = new ToolCatalog();
+  private catalogDirty = true;
+  private lastCatalogFingerprint = "";
 
   constructor(timeouts?: { connection?: number; call?: number; maxOutputBytes?: number }) {
     this.connectionTimeout = timeouts?.connection ?? 10_000;
@@ -35,6 +37,7 @@ export class MCPRegistry {
       call: config.call_timeout_ms ?? this.callTimeout,
     });
     this.clients.set(config.name, client);
+    this.catalogDirty = true;
     // per-server 上限优先于全局 / 环境变量上限。
     const configured = Number(config.max_output_bytes);
     this.perServerMaxBytes.set(
@@ -46,13 +49,14 @@ export class MCPRegistry {
   }
 
   async connectAll(): Promise<MCPConnectResult[]> {
-    const results: MCPConnectResult[] = [];
-    for (const [name, client] of this.clients) {
+    const targets: MCPClient[] = [];
+    for (const client of this.clients.values()) {
       if (!client.isConnected()) {
-        const result = await client.connect();
-        results.push(result);
+        targets.push(client);
       }
     }
+    const results = await Promise.all(targets.map((client) => client.connect()));
+    this.catalogDirty = true;
     return results;
   }
 
@@ -61,43 +65,40 @@ export class MCPRegistry {
     if (!client) {
       return { serverName: name, tools: [], status: "failed", error: "Server not registered" };
     }
-    return client.connect();
+    const res = await client.connect();
+    this.catalogDirty = true;
+    return res;
   }
 
   async disconnectAll(): Promise<void> {
-    for (const client of this.clients.values()) {
-      await client.disconnect();
-    }
+    await Promise.allSettled([...this.clients.values()].map((client) => client.disconnect()));
+    this.catalogDirty = true;
   }
 
   async disconnectServer(name: string): Promise<void> {
     const client = this.clients.get(name);
-    if (client) await client.disconnect();
+    if (client) {
+      await client.disconnect();
+      this.catalogDirty = true;
+    }
   }
 
   getAllTools(): MCPToolDefinition[] {
-    const all: MCPToolDefinition[] = [];
-    for (const client of this.clients.values()) {
-      if (client.isConnected()) {
-        all.push(...client.getTools());
-      }
-    }
-    this.catalog.replace(all);
-    return all;
+    return this.ensureCatalogFresh();
   }
 
   searchTools(query: string, limit = 5): ToolCatalogMatch[] {
-    this.catalog.replace(this.collectTools());
+    this.ensureCatalogFresh();
     return this.catalog.search(query, limit);
   }
 
   getCatalogTool(fullName: string): MCPToolDefinition | undefined {
-    this.catalog.replace(this.collectTools());
+    this.ensureCatalogFresh();
     return this.catalog.get(fullName);
   }
 
   listDeferredToolStubs(maxSummaryChars = 120): ToolCatalogStub[] {
-    this.catalog.replace(this.collectTools());
+    this.ensureCatalogFresh();
     return this.catalog.listCompactStubs(maxSummaryChars);
   }
 
@@ -105,7 +106,7 @@ export class MCPRegistry {
     query: string,
     limit = 5
   ): { stubs: ToolCatalogStub[]; hydrated: ToolCatalogMatch[] } {
-    this.catalog.replace(this.collectTools());
+    this.ensureCatalogFresh();
     return {
       stubs: this.catalog.listCompactStubs(),
       hydrated: this.catalog.search(query, limit),
@@ -148,6 +149,26 @@ export class MCPRegistry {
 
   getClient(serverName: string): MCPClient | undefined {
     return this.clients.get(serverName);
+  }
+
+  private cachedTools: MCPToolDefinition[] = [];
+
+  private ensureCatalogFresh(): MCPToolDefinition[] {
+    let fp = "";
+    for (const [name, client] of this.clients) {
+      const connected = client.isConnected();
+      const toolLen = connected ? client.getTools().length : -1;
+      fp += `${name}:${connected ? 1 : 0}:${toolLen};`;
+    }
+    if (!this.catalogDirty && fp === this.lastCatalogFingerprint) {
+      return this.cachedTools;
+    }
+    const all = this.collectTools();
+    this.catalog.replace(all);
+    this.cachedTools = all;
+    this.lastCatalogFingerprint = fp;
+    this.catalogDirty = false;
+    return all;
   }
 
   private collectTools(): MCPToolDefinition[] {
