@@ -34,6 +34,16 @@ export class WriteAheadLog {
   private checkpointPath: string;
   private state: WALState = { lastSeq: 0, lastCheckpointSeq: 0 };
   private initialized = false;
+  private opChain: Promise<unknown> = Promise.resolve();
+
+  private enqueueOp<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.opChain.then(fn, fn);
+    this.opChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
 
   constructor(input: string | { walDir: string; checkpointPath?: string }) {
     const walDir = typeof input === "string" ? input : input.walDir;
@@ -53,19 +63,20 @@ export class WriteAheadLog {
   }
 
   async append(op: WALEntry["op"], data: unknown): Promise<number> {
-    if (!this.initialized) throw new Error("WAL not initialized");
-    this.state.lastSeq++;
-    const entry: WALEntry = {
-      seq: this.state.lastSeq,
-      op,
-      timestamp: Date.now(),
-      data,
-      checksum: this.computeChecksum(this.state.lastSeq, op, data),
-    };
-    const line = JSON.stringify(entry) + "\n";
-    await fs.appendFile(this.walPath, line, "utf-8");
-    await this.saveState();
-    return this.state.lastSeq;
+    return this.enqueueOp(async () => {
+      if (!this.initialized) throw new Error("WAL not initialized");
+      this.state.lastSeq++;
+      const entry: WALEntry = {
+        seq: this.state.lastSeq,
+        op,
+        timestamp: Date.now(),
+        data,
+        checksum: this.computeChecksum(this.state.lastSeq, op, data),
+      };
+      const line = JSON.stringify(entry) + "\n";
+      await fs.appendFile(this.walPath, line, "utf-8");
+      return this.state.lastSeq;
+    });
   }
 
   async readEntries(fromSeq: number): Promise<WALEntry[]> {
@@ -93,16 +104,23 @@ export class WriteAheadLog {
   }
 
   async checkpoint(checkpointData: unknown): Promise<void> {
-    if (!this.initialized) throw new Error("WAL not initialized");
-    await atomicWriteJson(this.checkpointPath, checkpointData, { backup: true });
-    this.state.lastCheckpointSeq = this.state.lastSeq;
-    await this.saveState();
-    // truncate WAL: keep only entries after checkpoint
-    await this.truncateBeforeCheckpoint();
+    return this.enqueueOp(async () => {
+      if (!this.initialized) throw new Error("WAL not initialized");
+      await atomicWriteJson(this.checkpointPath, checkpointData, { backup: true });
+      this.state.lastCheckpointSeq = this.state.lastSeq;
+      await this.saveState();
+      // truncate WAL: keep only entries after checkpoint
+      await this.truncateBeforeCheckpoint();
+    });
   }
 
   async close(): Promise<void> {
-    this.initialized = false;
+    return this.enqueueOp(async () => {
+      if (this.initialized && this.isDirty()) {
+        await this.saveState().catch(() => undefined);
+      }
+      this.initialized = false;
+    });
   }
 
   getLastSeq(): number {
@@ -133,22 +151,23 @@ export class WriteAheadLog {
   }
 
   private async loadState(): Promise<void> {
+    this.state = { lastSeq: 0, lastCheckpointSeq: 0 };
     try {
       const raw = await fs.readFile(this.statePath, "utf-8");
-      const parsed = JSON.parse(raw) as WALState;
-      this.state.lastSeq = parsed.lastSeq ?? 0;
-      this.state.lastCheckpointSeq = parsed.lastCheckpointSeq ?? 0;
-      // also scan WAL file for actual max seq (in case state was lost)
-      if (fsSync.existsSync(this.walPath)) {
-        const entries = await this.readEntries(0);
-        for (const entry of entries) {
-          if (entry.seq > this.state.lastSeq) {
-            this.state.lastSeq = entry.seq;
-          }
+      const parsed = JSON.parse(raw) as Partial<WALState>;
+      this.state.lastSeq = typeof parsed.lastSeq === "number" ? parsed.lastSeq : 0;
+      this.state.lastCheckpointSeq =
+        typeof parsed.lastCheckpointSeq === "number" ? parsed.lastCheckpointSeq : 0;
+    } catch {
+      // Missing or corrupted state file: recover lastSeq by scanning wal.jsonl below.
+    }
+    if (fsSync.existsSync(this.walPath)) {
+      const entries = await this.readEntries(0);
+      for (const entry of entries) {
+        if (entry.seq > this.state.lastSeq) {
+          this.state.lastSeq = entry.seq;
         }
       }
-    } catch {
-      this.state = { lastSeq: 0, lastCheckpointSeq: 0 };
     }
   }
 

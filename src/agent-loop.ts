@@ -146,7 +146,7 @@ export class AgentLoop extends AgentEventEmitter {
 
   private hookManager: HookManager;
   private pipeline: ToolPipeline;
-  private sectionRegistry = buildDefaultRegistry(buildToolRegistry());
+  private sectionRegistry: import("./types.js").PromptSectionRegistry;
   private memoryStore: MemoryStore;
   private verifier: VerificationAgent;
   private compactor: ContextCompactor;
@@ -265,9 +265,11 @@ export class AgentLoop extends AgentEventEmitter {
     this.killSwitch = new KillSwitchController({ stateDir: this.runtimeRootDir });
     this.runTraceStore = new RunTraceStore({ rootDir: path.join(this.runtimeRootDir, "runs") });
     this.unsubscribeRunTrace = this.executionEventBus.subscribe((event) => {
-      const write = this.runTraceStore.append(event).catch(() => undefined);
-      this.pendingRunTraceWrites.add(write);
-      void write.then(() => this.pendingRunTraceWrites.delete(write));
+      if (!config.subagent) {
+        const write = this.runTraceStore.append(event).catch(() => undefined);
+        this.pendingRunTraceWrites.add(write);
+        void write.then(() => this.pendingRunTraceWrites.delete(write));
+      }
       this.emit("execution", event);
     });
     this.memoryDir = path.join(this.runtimeRootDir, "memory");
@@ -304,20 +306,12 @@ export class AgentLoop extends AgentEventEmitter {
       logging: this.loggingConfig,
       experimental: { streaming: config.experimental?.streaming ?? false },
       subagent: config.subagent
-        ? {
-            parentSessionId: config.subagent.parentSessionId,
-            role: config.subagent.role,
-            mcpRegistry: config.subagent.mcpRegistry,
-          }
+        ? { parentSessionId: config.subagent.parentSessionId, role: config.subagent.role, mcpRegistry: config.subagent.mcpRegistry }
         : undefined,
     };
-    publishProcessLlmSession({
-      provider: this.config.provider ?? provider,
-      endpoint: this.config.endpoint ?? endpoint,
-      model: this.config.model,
-      apiKey: this.config.apiKey,
-      endpointTrusted: resolved.sources.endpointTrusted,
-    });
+    if (!this.config.subagent) {
+      publishProcessLlmSession({ provider: this.config.provider ?? provider, endpoint: this.config.endpoint ?? endpoint, model: this.config.model, apiKey: this.config.apiKey, endpointTrusted: resolved.sources.endpointTrusted });
+    }
     if (EXPLICIT_ENABLE_VALUES.has(String(process.env.QLING_EXPERIMENTAL_ANCHORED_EDIT ?? "").toLowerCase())) {
       this.config.tools = [...this.config.tools, ...ANCHORED_EDIT_TOOLS];
     }

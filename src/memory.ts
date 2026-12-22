@@ -158,12 +158,14 @@ function similarityTokens(value: string): Set<string> {
   return tokens;
 }
 
-function jaccardSimilarity(left: string, right: string): number {
-  const a = similarityTokens(left);
-  const b = similarityTokens(right);
+function jaccardSimilarityTokens(a: Set<string>, b: Set<string>): number {
   if (a.size === 0 || b.size === 0) return 0;
   let intersection = 0;
-  for (const token of a) if (b.has(token)) intersection++;
+  if (a.size <= b.size) {
+    for (const token of a) if (b.has(token)) intersection++;
+  } else {
+    for (const token of b) if (a.has(token)) intersection++;
+  }
   return intersection / (a.size + b.size - intersection);
 }
 
@@ -184,28 +186,50 @@ function mmrRerank(
   if (limit <= 0) return [];
   if (scored.length <= 1 || lambda >= 1) return scored.slice(0, limit);
   const selected: ScoredMemoryEntry[] = [];
+  const selectedTokens: Set<string>[] = [];
   const remaining: ScoredMemoryEntry[] = [];
+  const remainingTokens: Set<string>[] = [];
   for (const candidate of scored) {
-    if (selected.length < limit && isCorrectionEntry(candidate.entry)) selected.push(candidate);
-    else remaining.push(candidate);
+    if (selected.length < limit && isCorrectionEntry(candidate.entry)) {
+      selected.push(candidate);
+      selectedTokens.push(similarityTokens(candidate.entry.content));
+    } else {
+      remaining.push(candidate);
+      remainingTokens.push(similarityTokens(candidate.entry.content));
+    }
   }
-  while (selected.length < limit && remaining.length > 0) {
-    let bestIndex = 0;
+  const remCount = remaining.length;
+  const maxSim = new Float64Array(remCount);
+  const chosenFlags = new Uint8Array(remCount);
+  // Seed maxSim with any pre-selected correction entries.
+  for (let i = 0; i < remCount; i++) {
+    for (let s = 0; s < selectedTokens.length; s++) {
+      const sim = jaccardSimilarityTokens(remainingTokens[i], selectedTokens[s]);
+      if (sim > maxSim[i]) maxSim[i] = sim;
+    }
+  }
+  while (selected.length < limit && selected.length < scored.length) {
+    let bestIndex = -1;
     let bestMmr = Number.NEGATIVE_INFINITY;
-    for (let index = 0; index < remaining.length; index++) {
-      const candidate = remaining[index];
-      let maxSimilarity = 0;
-      for (const chosen of selected) {
-        const similarity = jaccardSimilarity(candidate.entry.content, chosen.entry.content);
-        if (similarity > maxSimilarity) maxSimilarity = similarity;
-      }
-      const mmr = lambda * candidate.score - (1 - lambda) * maxSimilarity;
+    for (let index = 0; index < remCount; index++) {
+      if (chosenFlags[index]) continue;
+      const mmr = lambda * remaining[index].score - (1 - lambda) * maxSim[index];
       if (mmr > bestMmr) {
         bestMmr = mmr;
         bestIndex = index;
       }
     }
-    selected.push(remaining.splice(bestIndex, 1)[0]);
+    if (bestIndex < 0) break;
+    chosenFlags[bestIndex] = 1;
+    const chosenTokens = remainingTokens[bestIndex];
+    selected.push(remaining[bestIndex]);
+    if (selected.length < limit) {
+      for (let index = 0; index < remCount; index++) {
+        if (chosenFlags[index]) continue;
+        const sim = jaccardSimilarityTokens(remainingTokens[index], chosenTokens);
+        if (sim > maxSim[index]) maxSim[index] = sim;
+      }
+    }
   }
   return selected;
 }
@@ -218,6 +242,7 @@ export class PersistedMemory {
   private wal: WriteAheadLog | null = null;
   private projectionWorker: ProjectionWorker | null = null;
   private readOnlyReason: string | null = null;
+  private mutationVersion = 0;
 
   // v0.5 认知引擎
   private cognitiveIndex: CognitiveIndex | null = null;
@@ -227,6 +252,10 @@ export class PersistedMemory {
     this.memoryDir = memoryDir;
   }
 
+  getMutationVersion(): number {
+    return this.mutationVersion;
+  }
+
   setWAL(
     wal: WriteAheadLog,
     options: { intervalMs?: number; maxPendingEntries?: number } = {}
@@ -234,6 +263,7 @@ export class PersistedMemory {
     this.wal = wal;
     this.projectionWorker = new ProjectionWorker(wal, {
       applyEntry: (entry) => this.applyWALEntry(entry),
+      applyEntries: (entries) => this.applyWALEntries(entries),
       getEntries: () => this.entries,
       onCheckpoint: async (entries) => this.syncCognitiveIndex(entries),
     }, {
@@ -263,8 +293,16 @@ export class PersistedMemory {
       createdAt: Date.now(),
       importance,
     };
-    this.entries.push(entry);
-    this.entries.sort((a, b) => b.importance - a.importance);
+    // Binary-search insert maintaining descending importance (after equal values to preserve insertion order).
+    let lo = 0;
+    let hi = this.entries.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (this.entries[mid].importance >= entry.importance) lo = mid + 1;
+      else hi = mid;
+    }
+    this.entries.splice(lo, 0, entry);
+    this.mutationVersion++;
     return { ...entry };
   }
 
@@ -274,6 +312,7 @@ export class PersistedMemory {
     this.entries.splice(idx, 1);
     // 主存储删除后必须同步删除派生投影，避免语义检索召回已遗忘事实。
     this.cognitiveIndex?.removeVector(id);
+    this.mutationVersion++;
     return true;
   }
 
@@ -287,7 +326,50 @@ export class PersistedMemory {
     if (updates.content !== undefined) entry.content = updates.content;
     if (updates.importance !== undefined) entry.importance = updates.importance;
     this.entries.sort((a, b) => b.importance - a.importance);
+    this.mutationVersion++;
     return true;
+  }
+
+  applyWALEntries(entries: WALEntry[]): void {
+    if (entries.length === 0) return;
+    const byId = new Map<string, PersistedEntry>();
+    for (const existing of this.entries) byId.set(existing.id, existing);
+
+    for (const entry of entries) {
+      switch (entry.op) {
+        case "add": {
+          const data = entry.data as PersistedEntry;
+          if (!byId.has(data.id)) {
+            byId.set(data.id, data);
+          }
+          break;
+        }
+        case "remove": {
+          const data = entry.data as { id: string };
+          byId.delete(data.id);
+          this.cognitiveIndex?.removeVector(data.id);
+          break;
+        }
+        case "update": {
+          const data = entry.data as PersistedEntry;
+          const existing = byId.get(data.id);
+          if (existing) {
+            if (data.content !== undefined) existing.content = data.content;
+            if (data.importance !== undefined) existing.importance = data.importance;
+          }
+          break;
+        }
+        case "compact": {
+          const data = entry.data as PersistedEntry[];
+          byId.clear();
+          for (const item of data) byId.set(item.id, item);
+          break;
+        }
+      }
+    }
+
+    this.entries = [...byId.values()].sort((a, b) => b.importance - a.importance);
+    this.mutationVersion++;
   }
 
   applyWALEntry(entry: WALEntry): void {
@@ -321,13 +403,35 @@ export class PersistedMemory {
         break;
       }
     }
+    this.mutationVersion++;
   }
 
   async getRelevant(query: string, limit: number = 5): Promise<PersistedEntry[]> {
     const now = Date.now();
+    // Hoist query normalization, keywords, and CJK n-grams outside the entry loop.
+    const q = query.toLowerCase().trim();
+    const keywords = q
+      ? q.split(/[\s,，、;；]+/).filter((k) => k.length >= 2)
+      : [];
+    const cjkGrams: string[] = [];
+    if (q && /[\u4e00-\u9fff]/.test(q)) {
+      const maxLen = Math.min(q.length, 24);
+      for (let n = 2; n <= 4; n++) {
+        for (let i = 0; i + n <= maxLen; i++) {
+          cjkGrams.push(q.slice(i, i + n));
+        }
+      }
+    }
 
     // 1. 关键词检索（支持中文：无空格时按整句/子串匹配；用户纠错加权）
-    const keywordResults = this.entries.map((e) => {
+    const keywordResults: Array<{
+      entry: PersistedEntry;
+      score: number;
+      matches: number;
+      isCorrection: boolean;
+      source: "keyword";
+    }> = [];
+    for (const e of this.entries) {
       let score = e.importance;
       // 用户纠错几乎不衰减，避免「记不住还犯错」
       const isCorrection = isCorrectionEntry(e);
@@ -336,22 +440,20 @@ export class PersistedMemory {
       if (isCorrection) score += 0.5;
 
       const content = e.content.toLowerCase();
-      const q = query.toLowerCase().trim();
-      const keywords = q.split(/[\s,，、;；]+/).filter((k) => k.length >= 1);
-      let matches = keywords.filter((k) => k.length >= 2 && content.includes(k)).length;
+      let matches = 0;
+      for (let i = 0; i < keywords.length; i++) {
+        if (content.includes(keywords[i])) matches++;
+      }
       // 中文无空格：query 本身作为关键词；另取 2–4 字滑动窗
       if (q && content.includes(q)) matches += 3;
-      if (/[\u4e00-\u9fff]/.test(q)) {
-        for (let n = 2; n <= 4; n++) {
-          for (let i = 0; i + n <= Math.min(q.length, 24); i++) {
-            const gram = q.slice(i, i + n);
-            if (content.includes(gram)) matches += 0.35;
-          }
-        }
+      for (let i = 0; i < cjkGrams.length; i++) {
+        if (content.includes(cjkGrams[i])) matches += 0.35;
       }
-      score += matches * 0.15;
-      return { entry: e, score, matches, isCorrection, source: "keyword" as const };
-    }).filter((result) => result.matches > 0 || result.isCorrection);
+      if (matches > 0 || isCorrection) {
+        score += matches * 0.15;
+        keywordResults.push({ entry: e, score, matches, isCorrection, source: "keyword" });
+      }
+    }
 
     // 2. 向量检索 (v0.3+)
     let semanticResults: { entry: PersistedEntry, score: number, source: "vector" }[] = [];
@@ -471,13 +573,16 @@ export class PersistedMemory {
 
   private getRelevantSync(query: string, limit: number = 5): PersistedEntry[] {
     const now = Date.now();
+    const keywords = query.toLowerCase().split(/\s+/);
     const scored = this.entries.map((e) => {
       let score = e.importance;
       const ageHours = (now - e.createdAt) / (1000 * 60 * 60);
       score *= Math.pow(0.9, ageHours / 24);
-      const keywords = query.toLowerCase().split(/\s+/);
       const content = e.content.toLowerCase();
-      const matches = keywords.filter((k) => content.includes(k)).length;
+      let matches = 0;
+      for (let i = 0; i < keywords.length; i++) {
+        if (content.includes(keywords[i])) matches++;
+      }
       score += matches * 0.1;
       return { entry: e, score };
     });
@@ -512,6 +617,7 @@ export class PersistedMemory {
       }
       this.entries = normalized;
       this.readOnlyReason = null;
+      this.mutationVersion++;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") {
         this.entries = [];
@@ -714,15 +820,30 @@ export class MemoryStore {
     this.conversation = new ConversationMemory();
   }
 
-  async init(): Promise<void> {
+  getMutationVersion(): number {
+    return (
+      this.persisted.getMutationVersion() +
+      this.globalPersisted.getMutationVersion() +
+      (this.cardIndex?.getMutationVersion() ?? 0)
+    );
+  }
+
+  async init(options?: { lightReadOnly?: boolean }): Promise<void> {
     await migrateMisplacedWorkspaceCheckpoint(this.workspaceMemoryDir);
     await this.globalPersisted.init();
     await this.persisted.init();
-    if (process.env.QLING_FEATURES_MEMORY_CARDS === "true") {
+    if (!options?.lightReadOnly && process.env.QLING_FEATURES_MEMORY_CARDS === "true") {
       this.cardIndex = new MemoryCardIndex({ memoryDir: this.workspaceMemoryDir });
       await this.cardIndex.init();
-      for (const entry of this.persisted.getAll()) this.upsertMemoryCard(entry, "workspace");
-      for (const entry of this.globalPersisted.getAll()) this.upsertMemoryCard(entry, "global");
+      const now = Date.now();
+      const batch: Array<{ card: MemoryCard }> = [];
+      for (const entry of this.persisted.getAll()) {
+        batch.push({ card: this.toMemoryCard(entry, "workspace", now) });
+      }
+      for (const entry of this.globalPersisted.getAll()) {
+        batch.push({ card: this.toMemoryCard(entry, "global", now) });
+      }
+      this.cardIndex.upsertMany(batch);
     }
   }
 
@@ -1009,10 +1130,8 @@ export class MemoryStore {
     return this.cardIndex?.getAlwaysVisible(["global", "workspace"]) ?? [];
   }
 
-  private upsertMemoryCard(entry: PersistedEntry, scope: "global" | "workspace"): void {
-    if (!this.cardIndex) return;
-    const now = Date.now();
-    this.cardIndex.upsert({
+  private toMemoryCard(entry: PersistedEntry, scope: "global" | "workspace", now: number): MemoryCard {
+    return {
       id: this.cardId(scope, entry.id),
       kind: this.inferMemoryKind(entry),
       scope,
@@ -1023,7 +1142,12 @@ export class MemoryStore {
       sensitivity: inferMemorySensitivity(entry.content),
       createdAt: entry.createdAt,
       lastAccessedAt: now,
-    });
+    };
+  }
+
+  private upsertMemoryCard(entry: PersistedEntry, scope: "global" | "workspace"): void {
+    if (!this.cardIndex) return;
+    this.cardIndex.upsert(this.toMemoryCard(entry, scope, Date.now()));
   }
 
   private cardId(scope: "global" | "workspace", id: string): string {

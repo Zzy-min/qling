@@ -288,19 +288,23 @@ export function buildRepoMapSection(
   }
 
   const lines: string[] = [];
+  let currentChars = 0;
   const sortedFiles = Array.from(fileGroups.keys()).sort();
   let truncatedByChars = false;
   for (const file of sortedFiles) {
-    lines.push(`📄 ${file}`);
+    const header = `📄 ${file}`;
+    currentChars += (lines.length > 0 ? 1 : 0) + header.length;
+    lines.push(header);
     const fileSymbols = fileGroups.get(file)!;
     fileSymbols.sort((a, b) => a.line - b.line);
     for (const sym of fileSymbols) {
       const next = `  - [${sym.type}] L${sym.line}: ${sym.name} (${sym.signature})`;
-      const draft = [...lines, next].join("\n");
-      if (draft.length > maxChars) {
+      const nextChars = currentChars + (lines.length > 0 ? 1 : 0) + next.length;
+      if (nextChars > maxChars) {
         truncatedByChars = true;
         break;
       }
+      currentChars = nextChars;
       lines.push(next);
     }
     if (truncatedByChars) break;

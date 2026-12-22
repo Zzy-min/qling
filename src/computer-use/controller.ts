@@ -1130,8 +1130,9 @@ export class ComputerUseController {
           bytes.readUInt32BE(16) === width && bytes.readUInt32BE(20) === height) {
         dimensions = { width, height };
       }
-      const hash = createHash("sha256").update(`${args.pid}:${args.window_id}:`).update(bytes).digest("hex");
+      const hash = `${args.pid}:${args.window_id}:${frameHash}`;
       screenChanged = hash !== this.duplicateHash;
+      const cleanB64 = !/\s/.test(b64) && b64.length % 4 === 0 ? b64 : bytes.toString("base64");
       const screenshotIsOnlyInputReference = Boolean(data.snapshot_id && dimensions && !allElements.some(element => element.enabled));
       if (!screenshotIsOnlyInputReference && hash === this.duplicateHash && this.duplicateStreak < 2) {
         this.duplicateStreak++;
@@ -1140,7 +1141,7 @@ export class ComputerUseController {
         this.duplicateStreak = 0;
         screenshot = { screenshot: await this.artifacts.put(bytes, "image/png") };
         if (bytes.length <= 4 * 1024 * 1024) {
-          screenshotDataUrl = `data:image/png;base64,${b64}`;
+          screenshotDataUrl = `data:image/png;base64,${cleanB64}`;
         }
       }
       this.duplicateHash = hash;
@@ -1185,6 +1186,7 @@ export class ComputerUseController {
       const ownerMeta = parseOwnerIdentity(owner);
       const w = dimensions?.width ?? (pngBytesForTelemetry.length >= 24 ? pngBytesForTelemetry.readUInt32BE(16) : 0);
       const h = dimensions?.height ?? (pngBytesForTelemetry.length >= 24 ? pngBytesForTelemetry.readUInt32BE(20) : 0);
+      const cleanB64ForTelemetry = !/\s/.test(b64!) && b64!.length % 4 === 0 ? b64! : pngBytesForTelemetry.toString("base64");
       emitComputerUseFrameTelemetry(
         {
           ...ownerMeta,
@@ -1196,7 +1198,8 @@ export class ComputerUseController {
           height: h,
           capturedAt: Date.now(),
           frameHash,
-          pngBase64: pngBytesForTelemetry.toString("base64"),
+          pngBase64: cleanB64ForTelemetry,
+          pngBytes: pngBytesForTelemetry,
           elementCount: allElements.length,
           ...(data.degraded === true ? { degraded: true } : {}),
         },

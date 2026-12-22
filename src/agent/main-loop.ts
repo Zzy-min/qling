@@ -39,6 +39,7 @@ import {
 } from "./loop-checkpoint.js";
 import { handleAssistantStopGates } from "./loop-stop-gates.js";
 import { executeToolBatchStep } from "./loop-tool-batch.js";
+import { resolveAutoCompactConfig } from "../session/compact-auto.js";
 import type { InnerLoopHost, InnerLoopOutcome } from "./main-loop-types.js";
 
 export {
@@ -260,7 +261,6 @@ export async function runInnerIterationLoop(host: InnerLoopHost): Promise<InnerL
     }
 
     {
-      const { resolveAutoCompactConfig } = await import("../session/compact-auto.js");
       const autoCfg = resolveAutoCompactConfig();
       const needsCompaction =
         !autoCompactSuppressed && autoCfg.enabled && host.compactor.needsCompaction(host.messages);

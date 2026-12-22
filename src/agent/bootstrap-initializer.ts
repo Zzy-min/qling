@@ -172,23 +172,26 @@ export async function connectConfiguredMcpServers(host: BootstrapHost): Promise<
 }
 
 export async function initAgentRuntime(host: BootstrapHost, ops: BootstrapOps): Promise<void> {
+  const isSubagent = Boolean(host.config.subagent);
   await fs.mkdir(host.runtimeRootDir, { recursive: true });
-  if (host.agentRuntimeMode === "actor") {
+  if (!isSubagent && host.agentRuntimeMode === "actor") {
     await ops.ensureSessionActor();
   }
   await fs.mkdir(host.memoryDir, { recursive: true });
-  await host.missionManager.init();
+  if (!isSubagent) {
+    await host.missionManager.init();
+  }
   await host.loadVerificationCommand();
   host.jsonHookRunner = await installJsonHooks({
     hookManager: host.hookManager,
     stateDir: host.runtimeRootDir,
     workspaceDir: host.getWorkspaceDir(),
     sessionId: host.sessionId,
-    emitSessionStart: !host.config.subagent,
+    emitSessionStart: !isSubagent,
     knownToolNames: host.config.tools.map((tool) => tool.name),
   });
 
-  if (process.env.QLING_FEATURES_DYNAMIC_DISCOVERY === "true") {
+  if (!isSubagent && process.env.QLING_FEATURES_DYNAMIC_DISCOVERY === "true") {
     console.error("🔍 正在同步动态插件与技能...");
     await host.discoveryRegistry.syncAll();
     const discoveredTools = host.discoveryRegistry.getDiscoveredTools();
@@ -224,7 +227,7 @@ export async function initAgentRuntime(host: BootstrapHost, ops: BootstrapOps): 
   host.memoryDreamLLMEnabled = dreamLLM;
   host.memoryDreamTurnThreshold = dreamThreshold;
 
-  if (walEnabled) {
+  if (walEnabled && !isSubagent) {
     try {
       const workspaceMemoryDir = host.memoryStore.getWorkspaceMemoryDir();
       const walDir = path.join(workspaceMemoryDir, "wal");
@@ -283,7 +286,7 @@ export async function initAgentRuntime(host: BootstrapHost, ops: BootstrapOps): 
   }
 
   try {
-    await host.memoryStore.init();
+    await host.memoryStore.init(isSubagent ? { lightReadOnly: true } : undefined);
   } catch {
     // ignore
   }
@@ -291,7 +294,7 @@ export async function initAgentRuntime(host: BootstrapHost, ops: BootstrapOps): 
   const metricsEnabled = process.env.QLING_METRICS_ENABLED === "true";
   const dashboardEnabled = process.env.QLING_FEATURES_DASHBOARD === "true";
 
-  if (metricsEnabled || dashboardEnabled) {
+  if (!isSubagent && (metricsEnabled || dashboardEnabled)) {
     try {
       const metricsDir = path.resolve(
         process.env.QLING_METRICS_DIR ?? path.join(host.runtimeRootDir, "metrics"),
@@ -329,22 +332,24 @@ export async function initAgentRuntime(host: BootstrapHost, ops: BootstrapOps): 
     }
   }
 
-  try {
-    const otel = await createOtelTraceBridge({
-      sessionId: host.sessionId,
-      version: getPackageVersion(),
-      onDisabled: () => console.error("[OTEL] metadata-only export disabled after exporter failure"),
-    });
-    host.otelTraceBridge = otel.bridge;
-    if (otel.bridge) {
-      host.unsubscribeOtelEvents = host.executionEventBus.subscribe((event) => otel.bridge?.record(event));
-      console.error(`[OTEL] metadata-only export enabled: ${otel.config.displayEndpoint}`);
-    } else if (otel.config.state === "armed" || otel.config.state === "invalid") {
-      console.error(`[OTEL] metadata-only export not started: ${otel.config.reason}`);
+  if (!isSubagent) {
+    try {
+      const otel = await createOtelTraceBridge({
+        sessionId: host.sessionId,
+        version: getPackageVersion(),
+        onDisabled: () => console.error("[OTEL] metadata-only export disabled after exporter failure"),
+      });
+      host.otelTraceBridge = otel.bridge;
+      if (otel.bridge) {
+        host.unsubscribeOtelEvents = host.executionEventBus.subscribe((event) => otel.bridge?.record(event));
+        console.error(`[OTEL] metadata-only export enabled: ${otel.config.displayEndpoint}`);
+      } else if (otel.config.state === "armed" || otel.config.state === "invalid") {
+        console.error(`[OTEL] metadata-only export not started: ${otel.config.reason}`);
+      }
+    } catch {
+      console.error("[OTEL] metadata-only export disabled: initialization failed");
+      host.otelTraceBridge = null;
     }
-  } catch {
-    console.error("[OTEL] metadata-only export disabled: initialization failed");
-    host.otelTraceBridge = null;
   }
 
   if (host.config.subagent) {
@@ -365,19 +370,19 @@ export async function initAgentRuntime(host: BootstrapHost, ops: BootstrapOps): 
   } catch {
     // ignore
   }
-  try {
-    const roles = await loadRoleCatalog({
-      workspaceDir: host.getWorkspaceDir(),
-      stateDir: host.runtimeRootDir,
-    });
-    const subtask = host.config.tools.find((tool) => tool.name === "subtask");
-    if (subtask) {
+  const subtask = host.config.tools.find((tool) => tool.name === "subtask");
+  if (subtask) {
+    try {
+      const roles = await loadRoleCatalog({
+        workspaceDir: host.getWorkspaceDir(),
+        stateDir: host.runtimeRootDir,
+      });
       subtask.description =
         `Spawn an isolated sub-agent. Visible callable roles: ${[...roles.keys()].sort().join(", ")}. ` +
         "Unknown roles fail closed; nested subagents remain disabled.";
+    } catch {
+      // role discovery failure keeps the built-in static description
     }
-  } catch {
-    // role discovery failure keeps the built-in static description
   }
 
   if (host.guardConfig.content_filter?.custom_patterns?.length > 0) {
@@ -386,6 +391,7 @@ export async function initAgentRuntime(host: BootstrapHost, ops: BootstrapOps): 
 }
 
 export async function performAgentShutdown(host: BootstrapHost, ops: BootstrapOps): Promise<void> {
+  const isSubagent = Boolean(host.config.subagent);
   await executeAgentShutdown({
     sessionId: host.sessionId,
     runtimeRootDir: host.runtimeRootDir,
@@ -413,11 +419,12 @@ export async function performAgentShutdown(host: BootstrapHost, ops: BootstrapOp
       host.runtimeJournal = null;
     },
     notifyJsonHooksSessionEnd: async () => {
-      if (host.jsonHookRunner) {
+      if (!isSubagent && host.jsonHookRunner) {
         await host.jsonHookRunner.sessionEnd({ sessionId: host.sessionId, status: "shutdown" });
       }
     },
     stopMetricsAndPurge: async (retentionDays) => {
+      if (isSubagent) return;
       if (host.metricsCollector && host.metricsFlushTimer) {
         host.metricsCollector.stopAutoFlush(host.metricsFlushTimer);
         host.metricsFlushTimer = null;
@@ -427,6 +434,7 @@ export async function performAgentShutdown(host: BootstrapHost, ops: BootstrapOp
       }
     },
     flushTelemetrySessionEnd: async () => {
+      if (isSubagent) return;
       if (host.telemetry) {
         host.telemetry.recordSessionEnd();
         await host.telemetry.flush();
@@ -457,7 +465,7 @@ export async function performAgentShutdown(host: BootstrapHost, ops: BootstrapOp
       }
     },
     hasMessages: () => host.messages.length > 0,
-    linkSessionGraph: () => ops.linkSessionGraph(),
+    linkSessionGraph: () => (isSubagent ? Promise.resolve() : ops.linkSessionGraph()),
     shutdownMemoryStore: () => host.memoryStore.shutdown(),
     closeWal: async () => {
       if (host.wal) {

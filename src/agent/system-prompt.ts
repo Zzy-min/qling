@@ -22,6 +22,12 @@ import type { LlmChatResponse } from "../providers/llm-client.js";
 import { SECTION_IDS } from "../pipeline/sections.js";
 import { upsertSyntheticMessage } from "./synthetic-messages.js";
 import { buildPromptEnvelope, renderPromptEnvelope, type PromptEnvelope } from "../harness/prompt-envelope.js";
+import { loadMandatoryRuleFiles, formatMandatoryRulesBlock } from "./rule-files.js";
+
+const memoryPromptCache = new WeakMap<
+  MemoryStore,
+  { mutationVersion: number; lastUserMsg: string; memoryStr: string }
+>();
 
 const DYNAMIC_SECTION_IDS = new Set<string>([
   SECTION_IDS.REPOMAP,
@@ -144,25 +150,39 @@ export async function assembleStructuredSystemPrompt(
   }
 
   let memoryStr = "";
-  if (options.messages.length > 0) {
-    const lastUserMsg = findLastUserMessageContent(options.messages);
-    const relevant = await options.memoryStore.getRelevant(lastUserMsg, 10);
-    if (relevant.length > 0) {
-      memoryStr = relevant.map((e) => "[" + e.source + "] " + e.content).join("\n");
+  const lastUserMsg = options.messages.length > 0 ? findLastUserMessageContent(options.messages) : "";
+  const getMutationVersion = (options.memoryStore as { getMutationVersion?: () => number }).getMutationVersion;
+  const mutationVersion = typeof getMutationVersion === "function" ? getMutationVersion.call(options.memoryStore) : undefined;
+  const cachedMemory =
+    mutationVersion !== undefined ? memoryPromptCache.get(options.memoryStore) : undefined;
+  if (
+    cachedMemory &&
+    cachedMemory.mutationVersion === mutationVersion &&
+    cachedMemory.lastUserMsg === lastUserMsg
+  ) {
+    memoryStr = cachedMemory.memoryStr;
+  } else {
+    if (options.messages.length > 0) {
+      const relevant = await options.memoryStore.getRelevant(lastUserMsg, 10);
+      if (relevant.length > 0) {
+        memoryStr = relevant.map((e) => "[" + e.source + "] " + e.content).join("\n");
+      }
     }
-  }
-  const alwaysVisibleCards = (options.memoryStore as {
-    getAlwaysVisibleMemoryCards?: () => Array<{ kind: string; scope: string; content: string }>;
-  }).getAlwaysVisibleMemoryCards?.() ?? [];
-  if (alwaysVisibleCards.length > 0) {
-    const stableMemory = alwaysVisibleCards
-      .map((card) => `[${card.kind}:${card.scope}] ${card.content}`)
-      .join("\n");
-    memoryStr = [stableMemory, memoryStr].filter(Boolean).join("\n");
+    const alwaysVisibleCards = (options.memoryStore as {
+      getAlwaysVisibleMemoryCards?: () => Array<{ kind: string; scope: string; content: string }>;
+    }).getAlwaysVisibleMemoryCards?.() ?? [];
+    if (alwaysVisibleCards.length > 0) {
+      const stableMemory = alwaysVisibleCards
+        .map((card) => `[${card.kind}:${card.scope}] ${card.content}`)
+        .join("\n");
+      memoryStr = [stableMemory, memoryStr].filter(Boolean).join("\n");
+    }
+    if (mutationVersion !== undefined) {
+      memoryPromptCache.set(options.memoryStore, { mutationVersion, lastUserMsg, memoryStr });
+    }
   }
 
   // 强制加载 user-rules / AGENTS.md 等（硬约束，非可选检索记忆）
-  const { loadMandatoryRuleFiles, formatMandatoryRulesBlock } = await import("./rule-files.js");
   const ruleFiles = await loadMandatoryRuleFiles({
     workspaceDir: options.workspaceDir,
     stateDir: options.fileStateDir ?? path.join(os.homedir(), ".qling"),

@@ -8,6 +8,7 @@ import type {
   DesktopApprovalDecision,
   DesktopBootstrapPayload,
   DesktopChatMessage,
+  DesktopComputerUseFrame,
   DesktopComputerUseStatus,
   DesktopEventFrame,
   DesktopGitDiffPayload,
@@ -28,6 +29,25 @@ import { basenameOf } from "../lib/format";
 import type { BrowserPendingNavigation } from "../components/BrowserPane";
 import type { DesktopComputerUseStatusLive } from "../components/ComputerUseMiniPip";
 import type { RecentDocumentItem } from "../components/DocumentViewerPane";
+
+export function mergeComputerUseState(
+  prev: DesktopComputerUseStatusLive | null,
+  nextState: DesktopComputerUseStatusLive,
+  incomingFrame?: DesktopComputerUseFrame | null,
+): DesktopComputerUseStatusLive {
+  let latestFrame = nextState.latestFrame;
+  if (incomingFrame && incomingFrame.dataUrl) {
+    latestFrame = incomingFrame;
+  } else if (
+    nextState.latestFrame &&
+    !nextState.latestFrame.dataUrl &&
+    prev?.latestFrame?.dataUrl &&
+    prev.latestFrame.frameHash === nextState.latestFrame.frameHash
+  ) {
+    latestFrame = { ...nextState.latestFrame, dataUrl: prev.latestFrame.dataUrl };
+  }
+  return { ...nextState, latestFrame };
+}
 
 export type ActiveNavView = "chat" | "missions" | "computerUse" | "files" | "approvals" | "settings";
 export type InspectorTab = "timeline" | "approvals" | "changes" | "context" | "document" | "browser";
@@ -437,6 +457,7 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
       const rawEvent = event as unknown as {
         type: string;
         state?: DesktopComputerUseStatusLive;
+        frame?: DesktopComputerUseFrame;
         path?: string;
         title?: string;
         reason?: "generated" | "edited" | "opened" | "user";
@@ -454,7 +475,7 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
             setCuaPipDismissed(false);
           }
           wasCuaActiveRef.current = isNowActive;
-          setComputerUseState(rawEvent.state);
+          setComputerUseState((prev) => mergeComputerUseState(prev, rawEvent.state!, rawEvent.frame));
         }
         return;
       }
@@ -1298,7 +1319,12 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
     activeMissionsCount,
     missionSnapshot,
     computerUseState,
-    setComputerUseState,
+    setComputerUseState: useCallback(
+      (next: DesktopComputerUseStatusLive | null) => {
+        setComputerUseState((prev) => (next ? mergeComputerUseState(prev, next) : null));
+      },
+      [],
+    ),
     cuaPipMinimized,
     setCuaPipMinimized,
     cuaPipDismissed,

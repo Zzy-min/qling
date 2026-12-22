@@ -27,6 +27,13 @@ export interface distilledPractice {
 export class CognitiveIndex {
   private db!: Database.Database;
   private dbPath: string;
+  private symbolWriteVersion = 0;
+  private symbolCache: {
+    writeVersion: number;
+    dataVersion: number;
+    symbols: { file: string; name: string; type: string; line: number; signature: string }[];
+  } | null = null;
+  private stmtGetAllSymbols: Database.Statement | null = null;
 
   constructor(memoryDir: string) {
     this.dbPath = path.join(memoryDir, "cognitive_knowledge.db");
@@ -62,6 +69,7 @@ export class CognitiveIndex {
         metadata TEXT,
         last_seen INTEGER NOT NULL
       );
+      CREATE INDEX IF NOT EXISTS idx_kg_nodes_type ON kg_nodes(type);
       CREATE TABLE IF NOT EXISTS kg_edges (
         id TEXT PRIMARY KEY,
         source TEXT NOT NULL,
@@ -73,6 +81,7 @@ export class CognitiveIndex {
         observed_at TEXT NOT NULL,
         superseded_by TEXT
       );
+      CREATE INDEX IF NOT EXISTS idx_kg_edges_relation_source ON kg_edges(relation, source);
     `);
 
     this.migrateBiTemporalColumns();
@@ -111,6 +120,17 @@ export class CognitiveIndex {
         console.error("[CognitiveIndex] Deduplication and index migration failed:", (dedupErr as Error).message);
       }
     }
+    this.stmtGetAllSymbols = this.db.prepare(`
+      SELECT n.label, n.metadata, e.target
+      FROM kg_nodes n
+      JOIN kg_edges e ON n.id = e.source
+      WHERE n.type = 'symbol' AND e.relation = 'part_of' AND e.valid_to IS NULL
+    `);
+  }
+
+  private invalidateSymbolCache(): void {
+    this.symbolWriteVersion++;
+    this.symbolCache = null;
   }
 
   private migrateBiTemporalColumns(): void {
@@ -342,6 +362,7 @@ export class CognitiveIndex {
       upsertNode.run(target.id, target.type, target.label, now);
       upsertEdge.run(randomUUID(), source.id, target.id, relation, weight, validFrom, observedAt);
     })();
+    this.invalidateSymbolCache();
   }
 
   invalidateEdge(
@@ -353,21 +374,25 @@ export class CognitiveIndex {
     const validTo = opts?.validTo ?? new Date().toISOString();
     const supersededBy = opts?.supersededBy ?? null;
     if (target !== undefined) {
-      return this.db
+      const changes = this.db
         .prepare(
           `UPDATE kg_edges
            SET valid_to = ?, superseded_by = COALESCE(?, superseded_by)
            WHERE source = ? AND relation = ? AND target = ? AND valid_to IS NULL`
         )
         .run(validTo, supersededBy, source, relation, target).changes;
+      if (changes > 0) this.invalidateSymbolCache();
+      return changes;
     }
-    return this.db
+    const changes = this.db
       .prepare(
         `UPDATE kg_edges
          SET valid_to = ?, superseded_by = COALESCE(?, superseded_by)
          WHERE source = ? AND relation = ? AND valid_to IS NULL`
       )
       .run(validTo, supersededBy, source, relation).changes;
+    if (changes > 0) this.invalidateSymbolCache();
+    return changes;
   }
 
   supersedeEdge(
@@ -533,6 +558,7 @@ export class CognitiveIndex {
       upsertNode.run(symbolId, "symbol", symbol.name, meta, now);
       upsertEdge.run(randomUUID(), symbolId, fileId, "part_of", nowIso, nowIso);
     })();
+    this.invalidateSymbolCache();
   }
 
   getSymbolsForFile(fileRelativePath: string): { name: string; type: string; line: number; signature: string }[] {
@@ -567,18 +593,29 @@ export class CognitiveIndex {
         WHERE id LIKE ? AND type = 'symbol'
       `).run(`symbol:${fileRelativePath}:%`);
     })();
+    this.invalidateSymbolCache();
   }
 
   getAllSymbols(): { file: string; name: string; type: string; line: number; signature: string }[] {
     if (!this.db) return [];
-    const stmt = this.db.prepare(`
+    const dataVersion = Number(this.db.pragma("data_version", { simple: true }) ?? 0);
+    if (
+      this.symbolCache &&
+      this.symbolCache.writeVersion === this.symbolWriteVersion &&
+      this.symbolCache.dataVersion === dataVersion
+    ) {
+      return this.symbolCache.symbols;
+    }
+    const stmt =
+      this.stmtGetAllSymbols ??
+      (this.stmtGetAllSymbols = this.db.prepare(`
       SELECT n.label, n.metadata, e.target
       FROM kg_nodes n
       JOIN kg_edges e ON n.id = e.source
       WHERE n.type = 'symbol' AND e.relation = 'part_of' AND e.valid_to IS NULL
-    `);
+    `));
     const rows = stmt.all() as any[];
-    return rows.map((r) => {
+    const symbols = rows.map((r) => {
       const meta = JSON.parse(r.metadata || "{}");
       const file = r.target.startsWith("file:") ? r.target.substring(5) : r.target;
       return {
@@ -589,11 +626,19 @@ export class CognitiveIndex {
         signature: meta.signature || "",
       };
     });
+    this.symbolCache = {
+      writeVersion: this.symbolWriteVersion,
+      dataVersion,
+      symbols,
+    };
+    return symbols;
   }
 
   // --- 辅助工具 ---
 
   close(): void {
+    this.stmtGetAllSymbols = null;
+    this.symbolCache = null;
     this.db.close();
   }
 }

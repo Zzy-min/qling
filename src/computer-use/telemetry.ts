@@ -24,6 +24,8 @@ export interface ComputerUseFrameTelemetry {
   capturedAt: number;
   frameHash: string;
   pngBase64: string;
+  /** Optional in-process decoded PNG buffer to avoid redundant base64 decode. */
+  pngBytes?: Buffer;
   elementCount: number;
   degraded?: boolean;
 }

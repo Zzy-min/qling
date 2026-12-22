@@ -5,10 +5,13 @@
 import * as fs from "fs/promises";
 import * as path from "path";
 import os from "node:os";
-import { isWorkspaceTrusted } from "../guard/workspace-trust.js";
+import { isWorkspaceTrusted, trustedWorkspacesFile } from "../guard/workspace-trust.js";
 
 const MAX_FILE_CHARS = 24_000;
 const MAX_TOTAL_CHARS = 48_000;
+const RULE_CACHE_MAX = 64;
+
+const ruleFilesCache = new Map<string, { stamp: string; files: LoadedRuleFile[] }>();
 
 export interface LoadedRuleFile {
   source: string;
@@ -63,8 +66,6 @@ export function ruleFileCandidates(options: RuleFileOptions): string[] {
 
 async function readIfExists(filePath: string): Promise<LoadedRuleFile | null> {
   try {
-    const st = await fs.stat(filePath);
-    if (!st.isFile()) return null;
     let raw = await fs.readFile(filePath, "utf8");
     raw = raw.replace(/^\uFEFF/, "").trim();
     if (!raw) return null;
@@ -77,6 +78,10 @@ async function readIfExists(filePath: string): Promise<LoadedRuleFile | null> {
   }
 }
 
+function statStamp(stat: { dev: number; ino: number; mtimeMs: number; size: number } | null): string {
+  return stat ? `${stat.dev}:${stat.ino}:${stat.mtimeMs}:${stat.size}` : "-";
+}
+
 /**
  * 加载并去重（同内容只保留一份；路径不同保留首次）。工作区文件会明确标记
  * 信任状态，避免未受信仓库内容被渲染成最高优先级指令。
@@ -84,15 +89,34 @@ async function readIfExists(filePath: string): Promise<LoadedRuleFile | null> {
 export async function loadMandatoryRuleFiles(
   options: RuleFileOptions,
 ): Promise<LoadedRuleFile[]> {
+  const candidates = ruleFileEntries(options);
+  const normalizedPaths = candidates.map((c) => path.resolve(c.filePath));
+  const trustPath = options.workspaceDir
+    ? trustedWorkspacesFile({ homeDir: options.homeDir })
+    : null;
+  const trustAll = process.env.QLING_TRUST_ALL_WORKSPACES ?? "";
+  const cacheKey = `${options.homeDir ?? ""}\0${options.stateDir ?? ""}\0${options.workspaceDir ?? ""}\0${trustAll}`;
+
+  const [candidateStats, trustStat] = await Promise.all([
+    Promise.all(normalizedPaths.map((p) => fs.stat(p).catch(() => null))),
+    trustPath ? fs.stat(trustPath).catch(() => null) : Promise.resolve(null),
+  ]);
+  const stamp = `${trustAll}|${statStamp(trustStat)}|${candidateStats.map(statStamp).join(",")}`;
+  const cached = ruleFilesCache.get(cacheKey);
+  if (cached && cached.stamp === stamp) {
+    return cached.files.map((f) => ({ ...f }));
+  }
+
   const seen = new Set<string>();
   const out: LoadedRuleFile[] = [];
   const workspaceTrusted = options.workspaceDir
     ? isWorkspaceTrusted(options.workspaceDir, { homeDir: options.homeDir })
     : false;
   let total = 0;
-  for (const candidate of ruleFileEntries(options)) {
-    const normalized = path.resolve(candidate.filePath);
-    const stat = await fs.stat(normalized).catch(() => null);
+  for (let i = 0; i < candidates.length; i++) {
+    const candidate = candidates[i];
+    const normalized = normalizedPaths[i];
+    const stat = candidateStats[i];
     if (!stat?.isFile()) continue;
     // Physical identity handles case-insensitive volumes and symlink aliases.
     const key = stat.ino !== 0 ? `${stat.dev}:${stat.ino}` : normalized;
@@ -117,7 +141,12 @@ export async function loadMandatoryRuleFiles(
     out.push({ ...file, ...origin });
     total += file.content.length;
   }
-  return out;
+  if (ruleFilesCache.size >= RULE_CACHE_MAX) {
+    const firstKey = ruleFilesCache.keys().next().value;
+    if (firstKey !== undefined) ruleFilesCache.delete(firstKey);
+  }
+  ruleFilesCache.set(cacheKey, { stamp, files: out });
+  return out.map((f) => ({ ...f }));
 }
 
 function formatRuleBody(files: LoadedRuleFile[]): string {

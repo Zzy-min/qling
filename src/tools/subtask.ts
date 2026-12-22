@@ -121,7 +121,11 @@ export async function runSubtask(args: {
   max_iterations?: number;
   timeout_ms?: number;
   owned_paths?: unknown;
-}, { signal, callId }: { signal?: AbortSignal; callId?: string } = {}): Promise<ToolResult> {
+}, { signal, callId, preloadedRoleCatalog }: {
+  signal?: AbortSignal;
+  callId?: string;
+  preloadedRoleCatalog?: Awaited<ReturnType<typeof loadRoleCatalog>>;
+} = {}): Promise<ToolResult> {
   signal?.throwIfAborted();
   if (Array.isArray(args.swarm_nodes) && args.swarm_nodes.length > 0) {
     const roots = getRuntimeRootsFromEnv();
@@ -139,6 +143,12 @@ export async function runSubtask(args: {
     const durableLog = scoped
       ? new (await import("../session/durable-event-log.js")).DurableEventLog(path.join(roots.fileStateDir, "agent-durable.sqlite"))
       : undefined;
+    const swarmRoleCatalog =
+      preloadedRoleCatalog ??
+      (await loadRoleCatalog({
+        workspaceDir: roots.workspaceDir ?? undefined,
+        stateDir: roots.fileStateDir,
+      }));
     const executor = new SwarmWaveExecutor({
       signal, sessionId, durableLog,
       runId: `subtask-swarm-${key}`,
@@ -155,7 +165,7 @@ export async function runSubtask(args: {
           max_iterations: args.max_iterations,
           timeout_ms: args.timeout_ms,
           owned_paths: node.ownedPaths,
-        }, { signal });
+        }, { signal, preloadedRoleCatalog: swarmRoleCatalog });
         if (single.is_error) {
           throw new Error(single.output);
         }
@@ -174,10 +184,12 @@ export async function runSubtask(args: {
   const parallelTasks = parseParallelTasks(args.tasks);
   const singleTask = String(args.task ?? "").trim();
   const rootsForRoles = getRuntimeRootsFromEnv();
-  const roleCatalog = await loadRoleCatalog({
-    workspaceDir: rootsForRoles.workspaceDir ?? undefined,
-    stateDir: rootsForRoles.fileStateDir,
-  });
+  const roleCatalog =
+    preloadedRoleCatalog ??
+    (await loadRoleCatalog({
+      workspaceDir: rootsForRoles.workspaceDir ?? undefined,
+      stateDir: rootsForRoles.fileStateDir,
+    }));
   const requestedRole = String(args.role ?? (parallelTasks.length > 0 ? "explore" : "implement")).trim().toLowerCase();
   const loadedRole = roleCatalog.get(requestedRole);
 

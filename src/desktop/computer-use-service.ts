@@ -218,11 +218,16 @@ export class DesktopComputerUseService {
     this.unsubscribeTelemetry = registerComputerUseTelemetrySink(this.createTelemetrySink());
   }
 
-  getStatus(): DesktopComputerUseStatusWithLive {
+  getStatus(options?: { includeFrameData?: boolean }): DesktopComputerUseStatusWithLive {
+    const includeFrameData = options?.includeFrameData !== false;
     return {
       ...this.state,
       target: this.state.target ? { ...this.state.target } : null,
-      latestFrame: this.state.latestFrame ? { ...this.state.latestFrame } : null,
+      latestFrame: this.state.latestFrame
+        ? includeFrameData
+          ? { ...this.state.latestFrame }
+          : { ...this.state.latestFrame, dataUrl: "" }
+        : null,
       activeExecution: this.state.activeExecution
         ? {
             ...this.state.activeExecution,
@@ -237,12 +242,70 @@ export class DesktopComputerUseService {
 
   private emitStatus(): void {
     this.state.updatedAt = Date.now();
-    this.onPushEvent({ type: "computerUse.status", state: this.getStatus() });
+    this.onPushEvent({ type: "computerUse.status", state: this.getStatus({ includeFrameData: false }) });
+  }
+
+  private static isValidPngHeader(bytes: Buffer): boolean {
+    return (
+      bytes.length >= 24 &&
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47 &&
+      bytes[4] === 0x0d &&
+      bytes[5] === 0x0a &&
+      bytes[6] === 0x1a &&
+      bytes[7] === 0x0a
+    );
   }
 
   ingestAgentFrame(telemetry: ComputerUseFrameTelemetry): void {
     if (this.closed) return;
-    const bytes = decodeValidatedPng(telemetry.pngBase64);
+    const hasValidBytes = Boolean(
+      telemetry.pngBytes && DesktopComputerUseService.isValidPngHeader(telemetry.pngBytes),
+    );
+    const unchanged =
+      this.state.latestFrame?.frameHash === telemetry.frameHash &&
+      this.state.latestFrame?.windowId === telemetry.windowId;
+
+    // Fast path: skip base64 decoding entirely for duplicate frames
+    if (unchanged && this.state.latestFrame) {
+      if (!hasValidBytes && !telemetry.pngBase64.startsWith("iVBORw0KGgo")) return;
+      const width = telemetry.width > 0 ? telemetry.width : this.state.latestFrame.width;
+      const height = telemetry.height > 0 ? telemetry.height : this.state.latestFrame.height;
+      const target: DesktopComputerUseWindow = {
+        pid: telemetry.pid,
+        windowId: telemetry.windowId,
+        title: telemetry.windowTitle || `Window #${telemetry.windowId}`,
+        width,
+        height,
+      };
+      this.state.target = target;
+      this.state.lastError = null;
+      this.state.inputStoppedConfirmed = false;
+      if (this.state.mode !== "takeover") {
+        this.state.mode = "streaming";
+      }
+      const prevExec = this.state.activeExecution;
+      this.state.activeExecution = {
+        active: true,
+        sessionId: telemetry.sessionId ?? prevExec?.sessionId,
+        runId: telemetry.runId ?? prevExec?.runId,
+        deliveryMode: "background",
+        currentAction: prevExec?.currentAction ?? null,
+        recentActions: prevExec?.recentActions ?? [],
+        startedAt: prevExec?.startedAt ?? telemetry.capturedAt,
+        updatedAt: telemetry.capturedAt,
+      };
+      this.state.latestFrame = {
+        ...this.state.latestFrame,
+        capturedAt: telemetry.capturedAt,
+      };
+      this.state.updatedAt = Date.now();
+      return;
+    }
+
+    const bytes = hasValidBytes ? telemetry.pngBytes! : decodeValidatedPng(telemetry.pngBase64);
     if (!bytes) return;
 
     const width = telemetry.width > 0 ? telemetry.width : bytes.readUInt32BE(16);
@@ -274,18 +337,10 @@ export class DesktopComputerUseService {
       updatedAt: telemetry.capturedAt,
     };
 
-    const unchanged =
-      this.state.latestFrame?.frameHash === telemetry.frameHash &&
-      this.state.latestFrame?.windowId === telemetry.windowId;
-
-    if (unchanged && this.state.latestFrame) {
-      this.state.latestFrame = {
-        ...this.state.latestFrame,
-        capturedAt: telemetry.capturedAt,
-      };
-      this.state.updatedAt = Date.now();
-      return;
-    }
+    const cleanB64 =
+      !/\s/.test(telemetry.pngBase64) && telemetry.pngBase64.length % 4 === 0
+        ? telemetry.pngBase64
+        : bytes.toString("base64");
 
     const frame: DesktopComputerUseFrame = {
       snapshotId: telemetry.snapshotId,
@@ -296,14 +351,18 @@ export class DesktopComputerUseService {
       height,
       capturedAt: telemetry.capturedAt,
       frameHash: telemetry.frameHash,
-      dataUrl: `data:image/png;base64,${bytes.toString("base64")}`,
+      dataUrl: `data:image/png;base64,${cleanB64}`,
       elementCount: telemetry.elementCount,
       ...(telemetry.degraded ? { degraded: true } : {}),
     };
 
     this.state.latestFrame = frame;
     this.state.updatedAt = Date.now();
-    this.onPushEvent({ type: "computerUse.frame", frame, state: this.getStatus() });
+    this.onPushEvent({
+      type: "computerUse.frame",
+      frame,
+      state: this.getStatus({ includeFrameData: false }),
+    });
   }
 
   ingestAgentAction(action: ComputerUseActionTelemetry): void {
@@ -356,7 +415,7 @@ export class DesktopComputerUseService {
     }
     this.state.updatedAt = Date.now();
 
-    const statusSnapshot = this.getStatus();
+    const statusSnapshot = this.getStatus({ includeFrameData: false });
     // Emit dedicated computerUse.action push event (protocol.ts adds union member in Wave 2B)
     this.onPushEvent({
       type: "computerUse.action",
@@ -524,6 +583,8 @@ export class DesktopComputerUseService {
         return { frame: this.state.latestFrame, state: this.getStatus(), unchanged: true };
       }
 
+      const cleanEncoded =
+        !/\s/.test(encoded) && encoded.length % 4 === 0 ? encoded : bytes.toString("base64");
       const frame: DesktopComputerUseFrame = {
         snapshotId,
         pid,
@@ -533,14 +594,18 @@ export class DesktopComputerUseService {
         height,
         capturedAt: Date.now(),
         frameHash,
-        dataUrl: `data:image/png;base64,${bytes.toString("base64")}`,
+        dataUrl: `data:image/png;base64,${cleanEncoded}`,
         elementCount,
         ...(data.degraded === true ? { degraded: true } : {}),
       };
 
       this.state.latestFrame = frame;
       this.state.updatedAt = Date.now();
-      this.onPushEvent({ type: "computerUse.frame", frame, state: this.getStatus() });
+      this.onPushEvent({
+        type: "computerUse.frame",
+        frame,
+        state: this.getStatus({ includeFrameData: false }),
+      });
       return { frame, state: this.getStatus(), unchanged: false };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);

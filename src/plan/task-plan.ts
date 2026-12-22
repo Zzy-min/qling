@@ -1,7 +1,7 @@
 import { TaskGraph, TaskRunner } from "../utils/task-graph.js";
 import { assertActive, canceled } from "../utils/task-lifecycle.js";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { getRuntimeRootsFromEnv, resolveEffectiveWorkspace, resolveWorkspaceStatePath } from "../runtime-paths.js";
 import type { ExecutionStrategyTier } from "../execution/types.js";
@@ -444,6 +444,18 @@ function resolvePlanStatePath(workspaceDir?: string | null, ...parts: string[]):
 
 
 const revisions = new WeakMap<StructuredTaskPlan, number>();
+const PLAN_CACHE_MAX = 64;
+const planReadCache = new Map<string, { stamp: string; plan: StructuredTaskPlan | null }>();
+
+function planFilesStamp(database: string, jsonPath: string, backupPath: string): string {
+  const paths = [database, `${database}-wal`, `${database}-journal`, jsonPath, backupPath];
+  const parts: string[] = [];
+  for (const p of paths) {
+    const st = statSync(p, { throwIfNoEntry: false });
+    parts.push(st ? `${st.mtimeMs}:${st.size}` : "-");
+  }
+  return parts.join("|");
+}
 
 function derivePlan(plan: StructuredTaskPlan, change: Partial<StructuredTaskPlan>) {
   const next = { ...plan, ...change };
@@ -477,6 +489,8 @@ export function saveWorkspaceTaskPlan(
   atomicWriteTextSync(jsonPath, JSON.stringify(plan, null, 2));
   atomicWriteTextSync(markdownPath, markdown);
   if (!existsSync(baselinePath)) atomicWriteTextSync(baselinePath, markdown);
+  const dbKey = path.resolve(planDatabase(workspaceDir));
+  planReadCache.delete(dbKey);
   return { jsonPath, markdownPath, baselinePath };
 }
 
@@ -502,22 +516,43 @@ function parseSnapshot(text: string): StructuredTaskPlan | null {
 
 export function loadWorkspaceTaskPlan(workspaceDir?: string | null): StructuredTaskPlan | null {
   const database = planDatabase(workspaceDir);
+  const dbKey = path.resolve(database);
+  const jsonPath = resolvePlanStatePath(workspaceDir, "active-plan.json");
+  const backupPath = resolvePlanStatePath(workspaceDir, "active-plan.json.bak");
+  const stamp = planFilesStamp(database, jsonPath, backupPath);
+  const cached = planReadCache.get(dbKey);
+  if (cached && cached.stamp === stamp) {
+    return cached.plan;
+  }
+
+  let loaded: StructuredTaskPlan | null = null;
   if (existsSync(database)) {
     const row = withJournal(database, journal => journal.getRun("plan:active"));
     if (row) {
       const plan = checkpoint<StructuredTaskPlan>(row);
       revisions.set(plan, row.lastSeq);
-      return plan;
+      loaded = plan;
     }
   }
-  try {
-    const primary = parseSnapshot(readFileSync(resolvePlanStatePath(workspaceDir, "active-plan.json"), "utf8"));
-    if (primary) return primary;
-    const backup = parseSnapshot(readFileSync(resolvePlanStatePath(workspaceDir, "active-plan.json.bak"), "utf8"));
-    return backup && !canceled(backup.status) ? { ...backup, status: "waiting_approval" } : backup;
-  } catch {
-    return null;
+  if (!loaded) {
+    try {
+      const primary = parseSnapshot(readFileSync(jsonPath, "utf8"));
+      if (primary) {
+        loaded = primary;
+      } else {
+        const backup = parseSnapshot(readFileSync(backupPath, "utf8"));
+        loaded = backup && !canceled(backup.status) ? { ...backup, status: "waiting_approval" } : backup;
+      }
+    } catch {
+      loaded = null;
+    }
   }
+  if (planReadCache.size >= PLAN_CACHE_MAX) {
+    const firstKey = planReadCache.keys().next().value;
+    if (firstKey !== undefined) planReadCache.delete(firstKey);
+  }
+  planReadCache.set(dbKey, { stamp, plan: loaded });
+  return loaded;
 }
 
 const CHINESE_STOP_WORDS = new Set([

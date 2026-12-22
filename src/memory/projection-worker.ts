@@ -21,6 +21,7 @@ export class ProjectionWorker {
   private timer: ReturnType<typeof setInterval> | null = null;
   private running = false;
   private applyEntry: (entry: WALEntry) => void;
+  private applyEntries?: (entries: WALEntry[]) => void;
   private getEntries: () => PersistedEntry[];
   private onCheckpoint?: (entries: PersistedEntry[]) => Promise<void>;
   private options: ProjectionWorkerOptions;
@@ -31,6 +32,7 @@ export class ProjectionWorker {
     wal: WriteAheadLog,
     callbacks: {
       applyEntry: (entry: WALEntry) => void;
+      applyEntries?: (entries: WALEntry[]) => void;
       getEntries: () => PersistedEntry[];
       onCheckpoint?: (entries: PersistedEntry[]) => Promise<void>;
     },
@@ -38,6 +40,7 @@ export class ProjectionWorker {
   ) {
     this.wal = wal;
     this.applyEntry = callbacks.applyEntry;
+    this.applyEntries = callbacks.applyEntries;
     this.getEntries = callbacks.getEntries;
     this.onCheckpoint = callbacks.onCheckpoint;
     this.options = { ...DEFAULT_OPTIONS, ...options };
@@ -66,8 +69,12 @@ export class ProjectionWorker {
       return 0;
     }
 
-    for (const entry of entries) {
-      this.applyEntry(entry);
+    if (this.applyEntries) {
+      this.applyEntries(entries);
+    } else {
+      for (const entry of entries) {
+        this.applyEntry(entry);
+      }
     }
 
     // checkpoint
