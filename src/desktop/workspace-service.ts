@@ -146,7 +146,7 @@ export function resolveSafeWorkspacePath(workspaceDir: string, relativePath: str
   };
 }
 
-function isRealPathInsideRoot(realRoot: string, realTarget: string): { inside: boolean; relPosix: string } {
+export function isRealPathInsideRoot(realRoot: string, realTarget: string): { inside: boolean; relPosix: string } {
   const normRoot = process.platform === "win32" ? realRoot.toLowerCase() : realRoot;
   const normTarget = process.platform === "win32" ? realTarget.toLowerCase() : realTarget;
   if (normTarget === normRoot) {

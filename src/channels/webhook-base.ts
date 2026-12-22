@@ -1,8 +1,7 @@
 import * as http from "node:http";
 import * as https from "node:https";
-import type { LookupFunction } from "node:net";
 import axios from "axios";
-import { resolveSafeHttpUrl, type DnsLookupFn } from "../utils/ssrf-guard.js";
+import { createPinnedLookup, resolveSafeHttpUrl, type DnsLookupFn } from "../utils/ssrf-guard.js";
 import type { ApprovalResponse } from "./types.js";
 
 interface Options {
@@ -11,25 +10,6 @@ interface Options {
   approvalTimeoutMs?: number;
   timeoutMs?: number;
   lookupFn?: DnsLookupFn;
-}
-
-function createPinnedLookup(pinnedAddress: string, family: 4 | 6): LookupFunction {
-  return ((_hostname: string, optionsOrCb: unknown, maybeCb?: unknown) => {
-    const opts =
-      typeof optionsOrCb === "object" && optionsOrCb !== null
-        ? (optionsOrCb as { all?: boolean })
-        : {};
-    const cb = (typeof optionsOrCb === "function" ? optionsOrCb : maybeCb) as (
-      err: NodeJS.ErrnoException | null,
-      address: unknown,
-      family?: number
-    ) => void;
-    if (opts.all) {
-      cb(null, [{ address: pinnedAddress, family }]);
-    } else {
-      cb(null, pinnedAddress, family);
-    }
-  }) as LookupFunction;
 }
 
 export abstract class WebhookBase<T extends Options> {

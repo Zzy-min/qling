@@ -1,4 +1,5 @@
 import { default as stringWidth } from "string-width";
+import { hexToRgbChannels } from "./theme.js";
 
 const sw = (s: string): number => stringWidth(s);
 
@@ -14,12 +15,7 @@ const C = {
   m: "#E879F9",   // magenta
 };
 
-function rgb(hex: string): string {
-  const n = parseInt(hex.slice(1), 16);
-  return `${(n >> 16) & 255};${(n >> 8) & 255};${n & 255}`;
-}
-
-const F = (color: string, s: string): string => `\x1b[38;2;${rgb(color)}m${s}\x1b[0m`;
+const F = (color: string, s: string): string => `\x1b[38;2;${hexToRgbChannels(color)}m${s}\x1b[0m`;
 
 const S = {
   p: (s: string) => F(C.p, s),

@@ -7,7 +7,7 @@
 import { open, readFile, realpath, stat } from "node:fs/promises";
 import * as path from "node:path";
 import type { DocumentAST, DocumentNode } from "../documents/types.js";
-import { isSensitiveWorkspaceFile } from "./workspace-service.js";
+import { isSensitiveWorkspaceFile, isRealPathInsideRoot } from "./workspace-service.js";
 
 import type { DesktopDocumentHeading, DesktopDocumentBlock, DesktopSlidePreview, DesktopSheetPreview, DesktopDocumentPreview, DesktopPdfPageRenderResult } from "./protocol.js";
 export type { DesktopDocumentFormat, DesktopDocumentHeading, DesktopDocumentBlock, DesktopSlidePreview, DesktopSheetPreview, DesktopDocumentPreview, DesktopPdfPageRenderResult } from "./protocol.js";
@@ -116,20 +116,6 @@ function cachePdfPage(key: string, value: DesktopPdfPageRenderResult): void {
     if (oldest !== undefined) pdfPageCache.delete(oldest);
     else break;
   }
-}
-
-function isRealPathInsideRoot(realRoot: string, realTarget: string): { inside: boolean; relPosix: string } {
-  const normRoot = process.platform === "win32" ? realRoot.toLowerCase() : realRoot;
-  const normTarget = process.platform === "win32" ? realTarget.toLowerCase() : realTarget;
-  if (normTarget === normRoot) {
-    return { inside: true, relPosix: "" };
-  }
-  const prefix = normRoot.endsWith(path.sep) ? normRoot : normRoot + path.sep;
-  if (!normTarget.startsWith(prefix)) {
-    return { inside: false, relPosix: "" };
-  }
-  const rel = realTarget.slice(realRoot.endsWith(path.sep) ? realRoot.length : realRoot.length + 1);
-  return { inside: true, relPosix: rel.replace(/\\/g, "/") };
 }
 
 export async function resolveSafeDocumentPath(

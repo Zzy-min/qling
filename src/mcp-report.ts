@@ -2,6 +2,8 @@ import type { QlingConfig } from "./config.js";
 
 type McpConfig = QlingConfig["mcp"];
 
+import { safeText, sanitizeEndpoint } from "./config-report.js";
+
 export interface LocalMcpServerReport {
   name: string;
   enabled: boolean;
@@ -21,34 +23,7 @@ export interface LocalMcpReport {
   servers: LocalMcpServerReport[];
 }
 
-function safeText(value: unknown, fallback = "-"): string {
-  return typeof value === "string" && value.trim() ? value.trim() : fallback;
-}
-
-function redactQueryLikeSecrets(value: string): string {
-  return value.replace(
-    /([?&](?:api_?key|key|token|secret|password|authorization)=)[^&#\s]*/gi,
-    "$1<redacted>"
-  );
-}
-
-export function sanitizeMcpUrl(value: string | null | undefined): string {
-  const raw = safeText(value, "");
-  if (!raw) return "-";
-  if (/^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(raw)) {
-    try {
-      const url = new URL(raw);
-      url.username = "";
-      url.password = "";
-      url.search = "";
-      url.hash = "";
-      return url.toString().replace(/\/$/, url.pathname === "/" ? "/" : "");
-    } catch {
-      return redactQueryLikeSecrets(raw);
-    }
-  }
-  return redactQueryLikeSecrets(raw);
-}
+export const sanitizeMcpUrl = sanitizeEndpoint;
 
 function redactKeyMap(values: Record<string, string> | undefined): Array<{ key: string; status: "set(redacted)" }> {
   return Object.keys(values ?? {})

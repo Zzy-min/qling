@@ -24,12 +24,10 @@ export interface LocalStatusReport {
   hooksEnabled: boolean;
 }
 
+import { safeText } from "./config-report.js";
+
 export interface LocalStatusOptions {
   gitBranch?: (workspaceDir?: string) => string | null;
-}
-
-function safeText(value: unknown, fallback = "-"): string {
-  return typeof value === "string" && value.trim() ? value.trim() : fallback;
 }
 
 async function countFilesByExtension(dir: string, extension: string): Promise<number> {

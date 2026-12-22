@@ -38,13 +38,13 @@ export interface LocalConfigReport {
   channelDefault: string;
 }
 
-function safeText(value: unknown, fallback = "-"): string {
+export function safeText(value: unknown, fallback = "-"): string {
   return typeof value === "string" && value.trim() ? value.trim() : fallback;
 }
 
 function redactQueryLikeSecrets(value: string): string {
   return value.replace(
-    /([?&](?:api_?key|key|token|secret|password)=)[^&#\s]*/gi,
+    /([?&](?:api_?key|key|token|secret|password|authorization)=)[^&#\s]*/gi,
     "$1<redacted>"
   );
 }

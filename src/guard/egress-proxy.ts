@@ -5,9 +5,9 @@
 
 import * as http from "node:http";
 import * as https from "node:https";
-import { isIP, type LookupFunction } from "node:net";
+import { isIP } from "node:net";
 import { Transform } from "node:stream";
-import { resolveSafeHttpUrl, type DnsLookupFn } from "../utils/ssrf-guard.js";
+import { createPinnedLookup, resolveSafeHttpUrl, type DnsLookupFn } from "../utils/ssrf-guard.js";
 import type { KillSwitchController } from "./kill-switch.js";
 
 export interface EgressCredentialRule {
@@ -47,22 +47,6 @@ function matchHostPattern(hostname: string, pattern: string): boolean {
     return host.endsWith(suffix) && host.length > suffix.length;
   }
   return host === pat;
-}
-
-function createPinnedLookup(pinnedAddress: string, family: 4 | 6): LookupFunction {
-  return ((_hostname: string, optionsOrCb: unknown, maybeCb?: unknown) => {
-    const opts =
-      typeof optionsOrCb === "object" && optionsOrCb !== null
-        ? (optionsOrCb as { all?: boolean })
-        : {};
-    const cb = (typeof optionsOrCb === "function" ? optionsOrCb : maybeCb) as (
-      err: NodeJS.ErrnoException | null,
-      address: unknown,
-      family?: number
-    ) => void;
-    if (opts.all) cb(null, [{ address: pinnedAddress, family }]);
-    else cb(null, pinnedAddress, family);
-  }) as LookupFunction;
 }
 
 export class ZeroCredentialEgressProxy {

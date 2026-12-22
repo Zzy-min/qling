@@ -767,16 +767,6 @@
   z-index: 38;
 }
 
-.inspector-pane.drawer-mode {
-  position: fixed;
-  top: var(--titlebar-h);
-  right: 0;
-  bottom: var(--statusbar-h);
-  width: min(520px, 92vw) !important;
-  z-index: 40;
-  box-shadow: var(--shadow-lg);
-}
-
 /* Agent 写改当前文档后的静默热刷新提示 */
 .doc-synced-notice {
   display: inline-flex;

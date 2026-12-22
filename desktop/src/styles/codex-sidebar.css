@@ -81,13 +81,6 @@
   white-space: nowrap;
 }
 
-.codex-action-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
 .codex-row-kbd {
   font-family: var(--font-mono);
   font-size: 10.5px;
@@ -122,32 +115,6 @@
 .codex-nav-badge.warn {
   background: var(--status-warn-soft);
   color: var(--status-warn);
-}
-
-.codex-more-toggle {
-  height: 27px;
-  width: 100%;
-  padding: 0 9px;
-  margin-top: 2px;
-  border-radius: 7px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  color: var(--text-tertiary);
-  font-size: 12px;
-  transition: background var(--dur-fast), color var(--dur-fast);
-}
-
-.codex-more-toggle:hover {
-  background: var(--bg-surface-hover);
-  color: var(--text-secondary);
-}
-
-.codex-sublist {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding-left: 10px;
 }
 
 /* ─── Zone 2: Threads Header & On-Demand Search / Filter ─── */

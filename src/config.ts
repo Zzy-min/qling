@@ -19,7 +19,7 @@ import {
   type LlmFieldSources,
 } from "./providers/resolve-llm.js";
 import { getProviderPreset, lookupRetiredModel } from "./providers/presets.js";
-import { isWorkspaceTrusted } from "./utils/workspace-trust.js";
+import { isTrustAllWorkspaces, isWorkspaceTrusted } from "./utils/workspace-trust.js";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 export type LogFormat = "text" | "json";
@@ -874,9 +874,7 @@ export function guardConfigFromEnv(env: NodeJS.ProcessEnv = process.env): GuardC
   };
 }
 
-function isTrustAllWorkspacesEnv(env: NodeJS.ProcessEnv): boolean {
-  return /^(1|true|yes|on)$/i.test(String(env.QLING_TRUST_ALL_WORKSPACES ?? "").trim());
-}
+const isTrustAllWorkspacesEnv = isTrustAllWorkspaces;
 
 /** Project and ad-hoc config files cannot opt the process into trusting every workspace. */
 function configRequestsTrustAll(value: Partial<QlingConfig>): boolean {

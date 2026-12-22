@@ -18,6 +18,7 @@ import { atomicWriteJson } from "./persistence/atomic-json.js";
 import {
   MemoryCardIndex,
   inferMemorySensitivity,
+  jaccardTokens,
   type MemoryCard,
   type MemoryCardKind,
   type MemoryCardScope,
@@ -158,17 +159,6 @@ function similarityTokens(value: string): Set<string> {
   return tokens;
 }
 
-function jaccardSimilarityTokens(a: Set<string>, b: Set<string>): number {
-  if (a.size === 0 || b.size === 0) return 0;
-  let intersection = 0;
-  if (a.size <= b.size) {
-    for (const token of a) if (b.has(token)) intersection++;
-  } else {
-    for (const token of b) if (a.has(token)) intersection++;
-  }
-  return intersection / (a.size + b.size - intersection);
-}
-
 interface ScoredMemoryEntry {
   entry: PersistedEntry;
   score: number;
@@ -204,7 +194,7 @@ function mmrRerank(
   // Seed maxSim with any pre-selected correction entries.
   for (let i = 0; i < remCount; i++) {
     for (let s = 0; s < selectedTokens.length; s++) {
-      const sim = jaccardSimilarityTokens(remainingTokens[i], selectedTokens[s]);
+      const sim = jaccardTokens(remainingTokens[i], selectedTokens[s]);
       if (sim > maxSim[i]) maxSim[i] = sim;
     }
   }
@@ -226,7 +216,7 @@ function mmrRerank(
     if (selected.length < limit) {
       for (let index = 0; index < remCount; index++) {
         if (chosenFlags[index]) continue;
-        const sim = jaccardSimilarityTokens(remainingTokens[index], chosenTokens);
+        const sim = jaccardTokens(remainingTokens[index], chosenTokens);
         if (sim > maxSim[index]) maxSim[index] = sim;
       }
     }

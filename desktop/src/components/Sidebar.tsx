@@ -3,6 +3,7 @@ import type { DesktopSessionListItem, DesktopWorktreeItem } from "@protocol";
 import { t, type DesktopLocale } from "../lib/i18n";
 import { basenameOf, formatCompactRelativeTime, statusMeta } from "../lib/format";
 import type { ActiveNavView } from "../state/useDesktopWorkbench";
+import { writeStored } from "../state/stored-preferences";
 import {
   IconBranch,
   IconChat,
@@ -63,13 +64,7 @@ function readStorage<T>(key: string, fallback: T): T {
   }
 }
 
-function writeStorage(key: string, value: unknown): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // ignore storage errors
-  }
-}
+const writeStorage = writeStored;
 
 function normalizeWorkspaceKey(rawDir: string | null | undefined): string {
   const cleaned = String(rawDir ?? "").trim().replace(/[\\/]+$/, "");

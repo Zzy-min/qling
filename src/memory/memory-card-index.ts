@@ -92,7 +92,7 @@ function tokenize(value: string): Set<string> {
   return new Set(tokens);
 }
 
-function jaccardTokens(a: Set<string>, b: Set<string>): number {
+export function jaccardTokens(a: Set<string>, b: Set<string>): number {
   if (a.size === 0 || b.size === 0) return 0;
   let intersection = 0;
   if (a.size <= b.size) {
