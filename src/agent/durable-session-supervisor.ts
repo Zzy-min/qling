@@ -22,6 +22,8 @@ export class DurableSessionSupervisor {
   private readonly runningSessions = new Set<string>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private ticking = false;
+  private stopped = false;
+  private inFlightTick: Promise<void> | null = null;
 
   constructor(options: DurableSessionSupervisorOptions) {
     this.stateDir = options.stateDir;
@@ -31,43 +33,65 @@ export class DurableSessionSupervisor {
 
   start(): void {
     if (this.timer) return;
+    this.stopped = false;
     this.timer = setInterval(() => {
-      void this.tick();
+      void this.tick().catch((err) => {
+        const message = err instanceof Error ? err.message : String(err);
+        this.log(`[durable-session] tick error: ${message.slice(0, 500)}`);
+      });
     }, this.tickIntervalMs);
     this.timer.unref?.();
-    void this.tick();
+    void this.tick().catch((err) => {
+      const message = err instanceof Error ? err.message : String(err);
+      this.log(`[durable-session] tick error: ${message.slice(0, 500)}`);
+    });
   }
 
   async stop(): Promise<void> {
+    this.stopped = true;
     if (this.timer) {
       clearInterval(this.timer);
       this.timer = null;
     }
+    if (this.inFlightTick) {
+      await this.inFlightTick.catch(() => {});
+    }
   }
 
   private async tick(): Promise<void> {
-    if (this.ticking) return;
+    if (this.ticking || this.stopped) return;
     this.ticking = true;
-    try {
-      const sessionIds = await this.collectSessionIds();
-      for (const sessionId of sessionIds) {
-        if (this.runningSessions.has(sessionId)) {
-          continue;
-        }
-        try {
-          const handledGoal = await this.tryRunDurableGoal(sessionId);
-          if (handledGoal) {
+    let run: Promise<void> | null = null;
+    run = (async () => {
+      try {
+        const sessionIds = await this.collectSessionIds();
+        for (const sessionId of sessionIds) {
+          if (this.stopped) break;
+          if (this.runningSessions.has(sessionId)) {
             continue;
           }
-          await this.tryRunDurableLoopTasks(sessionId);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          this.log(`[durable-session] session=${sessionId} failed: ${message.slice(0, 500)}`);
+          try {
+            const handledGoal = await this.tryRunDurableGoal(sessionId);
+            if (handledGoal) {
+              continue;
+            }
+            if (this.stopped) break;
+            await this.tryRunDurableLoopTasks(sessionId);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            this.log(`[durable-session] session=${sessionId} failed: ${message.slice(0, 500)}`);
+          }
         }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        this.log(`[durable-session] tick failed: ${message.slice(0, 500)}`);
+      } finally {
+        this.ticking = false;
+        if (this.inFlightTick === run) this.inFlightTick = null;
       }
-    } finally {
-      this.ticking = false;
-    }
+    })();
+    this.inFlightTick = run;
+    await run;
   }
 
   private async collectSessionIds(): Promise<string[]> {

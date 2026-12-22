@@ -33,9 +33,10 @@ export interface McpCodeExecutionResult {
   error?: string;
 }
 
-function buildWorkerBootstrap(ipcToken: string): string {
+function buildWorkerBootstrap(): string {
   return `"use strict";
-const IPC_TOKEN = ${JSON.stringify(ipcToken)};
+const IPC_TOKEN = String(process.env.QLING_IPC_TOKEN || "");
+delete process.env.QLING_IPC_TOKEN;
 const Module = require("node:module");
 const _call = Function.prototype.call;
 const _setHas = Set.prototype.has;
@@ -190,10 +191,10 @@ export async function executeMcpProgram(
   return new Promise<McpCodeExecutionResult>((resolve) => {
     const child = spawn(
       process.execPath,
-      ["--permission", "-e", buildWorkerBootstrap(ipcToken)],
+      ["--permission", "-e", buildWorkerBootstrap()],
       {
         stdio: ["ignore", "pipe", "pipe", "ipc"],
-        env: { NODE_ENV: "qling-mcp-sandbox" },
+        env: { NODE_ENV: "qling-mcp-sandbox", QLING_IPC_TOKEN: ipcToken },
         windowsHide: true,
       }
     );
@@ -313,7 +314,16 @@ export async function executeMcpProgram(
         !Array.isArray(msg) &&
         (msg as Record<string, unknown>).__qlingToken === ipcToken
       ) {
-        void handleChildMessage(msg as Record<string, unknown>);
+        void handleChildMessage(msg as Record<string, unknown>).catch((err) => {
+          finish({
+            ok: false,
+            callsExecuted,
+            rawToolBytes,
+            returnedBytes: 0,
+            estimatedSavedBytes: 0,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        });
       }
     });
 

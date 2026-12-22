@@ -79,9 +79,16 @@ export function readNextStreamChunk(
   stream: { destroy?: () => void },
   provider = "",
 ): Promise<IteratorResult<Uint8Array>> {
-  return withDeadline({ signal, timeoutMs: idleMs, unref: !provider }, () => iterator.next(), why => {
-    try { stream.destroy?.(); } catch { /* preserve the original interruption */ }
-    return why === "abort" ? canceledRequestError() :
-      Object.assign(new Error((provider ? provider + " " : "") + "stream idle timeout"), { code: "stream_interrupted" });
-  });
+  let pendingNext: Promise<IteratorResult<Uint8Array>> | null = null;
+  return withDeadline(
+    { signal, timeoutMs: idleMs, unref: !provider },
+    () => (pendingNext = iterator.next()),
+    (why) => {
+      pendingNext?.catch(() => {});
+      try { void iterator.return?.().catch(() => {}); } catch { /* preserve the original interruption */ }
+      try { stream.destroy?.(); } catch { /* preserve the original interruption */ }
+      return why === "abort" ? canceledRequestError() :
+        Object.assign(new Error((provider ? provider + " " : "") + "stream idle timeout"), { code: "stream_interrupted" });
+    },
+  );
 }

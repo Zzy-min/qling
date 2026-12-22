@@ -90,10 +90,23 @@ export class PinnedBrowserProxy implements BrowserProxyHandle {
   async start(): Promise<BrowserProxyHandle> {
     if (this.server) return this;
     const server = http.createServer((req, res) => {
-      void this.handleHttp(req, res);
+      void this.handleHttp(req, res).catch(() => {
+        if (!res.headersSent) {
+          res.writeHead(502);
+          res.end("Bad Gateway");
+        } else {
+          res.destroy();
+        }
+      });
     });
+    server.headersTimeout = 10_000;
+    server.requestTimeout = 30_000;
+    server.keepAliveTimeout = 5_000;
     server.on("connect", (req, socket, head) => {
-      void this.handleConnect(req, socket as net.Socket, head);
+      const netSocket = socket as net.Socket;
+      void this.handleConnect(req, netSocket, head).catch(() => {
+        netSocket.destroy();
+      });
     });
     server.on("connection", (socket) => this.track(socket));
     this.server = server;

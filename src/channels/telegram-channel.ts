@@ -54,7 +54,10 @@ export class TelegramChannel implements Channel {
       return;
     }
     this.running = true;
-    this.pollLoop().catch(() => {});
+    this.pollLoop().catch((err) => {
+      this.running = false;
+      console.error("[Telegram] pollLoop error:", err instanceof Error ? err.message : String(err));
+    });
   }
 
   async stop(): Promise<void> {

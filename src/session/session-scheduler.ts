@@ -133,15 +133,21 @@ export class SessionScheduler {
     this.timer.unref();
   }
 
+  private consecutiveFailures = 0;
+
   private async tick(): Promise<void> {
     this.ticking = true;
     this.wakeRequested = false;
     let delay = 1000;
     try {
       await this.runDueTasksOnce();
+      this.consecutiveFailures = 0;
       if (this.idleUntil > this.clock()) delay = this.idleUntil - this.clock();
-    } catch {
-      process.emitWarning("Session scheduler could not check task state; retrying.");
+    } catch (err) {
+      this.consecutiveFailures++;
+      const message = err instanceof Error ? err.message : String(err);
+      process.emitWarning(`Session scheduler could not check task state (${message.slice(0, 200)}); retrying.`);
+      delay = Math.min(30_000, 1000 * 2 ** Math.min(5, this.consecutiveFailures - 1));
     } finally {
       this.ticking = false;
       this.arm(this.wakeRequested ? 0 : delay);

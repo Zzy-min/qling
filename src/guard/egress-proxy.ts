@@ -5,7 +5,8 @@
 
 import * as http from "node:http";
 import * as https from "node:https";
-import type { LookupFunction } from "node:net";
+import { isIP, type LookupFunction } from "node:net";
+import { Transform } from "node:stream";
 import { resolveSafeHttpUrl, type DnsLookupFn } from "../utils/ssrf-guard.js";
 import type { KillSwitchController } from "./kill-switch.js";
 
@@ -33,6 +34,7 @@ export interface ZeroCredentialEgressProxyOptions {
   lookupFn?: DnsLookupFn;
   maxAuditEntries?: number;
   maxRequestBodyBytes?: number;
+  maxResponseBytes?: number;
   upstreamTimeoutMs?: number;
 }
 
@@ -85,8 +87,22 @@ export class ZeroCredentialEgressProxy {
     }
 
     const server = http.createServer((req, res) => {
-      void this.handleRequest(req, res);
+      void this.handleRequest(req, res).catch((err) => {
+        if (!res.headersSent) {
+          this.sendJsonError(
+            res,
+            500,
+            "INTERNAL_ERROR",
+            err instanceof Error ? err.message : "Proxy request failed",
+          );
+        } else {
+          res.destroy();
+        }
+      });
     });
+    server.headersTimeout = 10_000;
+    server.requestTimeout = 30_000;
+    server.keepAliveTimeout = 5_000;
     this.server = server;
 
     await new Promise<void>((resolve, reject) => {
@@ -248,23 +264,38 @@ export class ZeroCredentialEgressProxy {
     outHeaders["content-length"] = String(reqBody.byteLength);
 
     const isHttps = pinned.url.protocol === "https:";
+    const cleanHost = pinned.url.hostname.replace(/^\[|\]$/g, "");
+    if (!pinned.pinnedAddress && isIP(cleanHost) === 0) {
+      this.recordAudit({
+        timestamp,
+        method,
+        host: hostname,
+        path: parsedUrl.pathname,
+        status: 403,
+        credentialInjected,
+        blockedReason: "DNS_PIN_REQUIRED",
+      });
+      this.sendJsonError(res, 403, "DNS_PIN_REQUIRED", "Failed to pin upstream DNS address");
+      return;
+    }
     const port = pinned.url.port ? Number(pinned.url.port) : isHttps ? 443 : 80;
     const lookup = pinned.pinnedAddress
       ? createPinnedLookup(pinned.pinnedAddress, pinned.family ?? 4)
       : undefined;
     const upstreamTimeoutMs = this.options.upstreamTimeoutMs ?? 30_000;
+    const maxResponseBytes = Math.max(1024, this.options.maxResponseBytes ?? 16 * 1024 * 1024);
 
     await new Promise<void>((resolve) => {
       const upstreamReq = (isHttps ? https : http).request(
         {
           protocol: pinned.url.protocol,
-          hostname: pinned.url.hostname.replace(/^\[|\]$/g, ""),
+          hostname: cleanHost,
           port,
           path: `${pinned.url.pathname}${pinned.url.search}`,
           method,
           headers: outHeaders,
           ...(lookup ? { lookup } : {}),
-          ...(isHttps ? { servername: pinned.url.hostname.replace(/^\[|\]$/g, "") } : {}),
+          ...(isHttps ? { servername: cleanHost } : {}),
         },
         (upstreamRes) => {
           const status = upstreamRes.statusCode ?? 502;
@@ -292,9 +323,28 @@ export class ZeroCredentialEgressProxy {
             credentialInjected,
           });
           res.writeHead(status, upstreamRes.headers);
-          upstreamRes.pipe(res);
+          let streamedBytes = 0;
+          const limiter = new Transform({
+            transform(chunk, _encoding, callback) {
+              streamedBytes += chunk.length;
+              if (streamedBytes > maxResponseBytes) {
+                callback(new Error(`Response exceeded ${maxResponseBytes} bytes`));
+                return;
+              }
+              callback(null, chunk);
+            },
+          });
+          limiter.on("error", () => {
+            upstreamRes.destroy();
+            res.destroy();
+            resolve();
+          });
+          upstreamRes.pipe(limiter).pipe(res);
           upstreamRes.on("end", () => resolve());
-          upstreamRes.on("error", () => resolve());
+          upstreamRes.on("error", () => {
+            res.destroy();
+            resolve();
+          });
         }
       );
 
