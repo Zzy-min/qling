@@ -270,16 +270,38 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
   };
 
   const tr = (zh: string, en: string) => (locale === "en" ? en : zh);
-  const navItems: Array<{ id: SettingsSection; label: string }> = [
-    { id: "models", label: tr("模型与 API 连接", "Models & API") },
-    { id: "mcp", label: tr("MCP 外部工具", "MCP Servers") },
-    { id: "skills", label: tr("Skills 技能库", "Skills Library") },
-    { id: "permissions", label: tr("权限与安全策略", "Permissions & Guard") },
-    ...(approvalsSlot ? [{ id: "approvals" as const, label: tr("授权与急停治理", "Approvals & Kill Switch") }] : []),
-    ...(computerUseSlot ? [{ id: "computerUse" as const, label: tr("桌面控制 (CUA)", "Computer Use (CUA)") }] : []),
-    { id: "memory", label: tr("记忆与上下文", "Memory & Context") },
-    { id: "appearance", label: tr("外观、语言与快捷键", "Appearance, Language & Keys") },
-    { id: "diagnostics", label: tr("日志、存储与诊断", "Logs, Storage & Doctor") },
+  const navGroups: Array<{
+    id: "core" | "governance" | "system";
+    label: string;
+    items: Array<{ id: SettingsSection; label: string }>;
+  }> = [
+    {
+      id: "core",
+      label: tr("核心与扩展", "Core & Extensions"),
+      items: [
+        { id: "models", label: tr("模型与 API 连接", "Models & API") },
+        { id: "mcp", label: tr("MCP 外部工具", "MCP Servers") },
+        { id: "skills", label: tr("Skills 技能库", "Skills Library") },
+      ],
+    },
+    {
+      id: "governance",
+      label: tr("安全与控制", "Safety & Control"),
+      items: [
+        ...(approvalsSlot ? [{ id: "approvals" as const, label: tr("授权与急停治理", "Approvals & Kill Switch") }] : []),
+        { id: "permissions", label: tr("权限与安全策略", "Permissions & Guard") },
+        ...(computerUseSlot ? [{ id: "computerUse" as const, label: tr("桌面控制 (CUA)", "Computer Use (CUA)") }] : []),
+      ],
+    },
+    {
+      id: "system",
+      label: tr("偏好与系统", "Preferences & System"),
+      items: [
+        { id: "memory", label: tr("记忆与上下文", "Memory & Context") },
+        { id: "appearance", label: tr("外观、语言与快捷键", "Appearance, Language & Keys") },
+        { id: "diagnostics", label: tr("日志、存储与诊断", "Logs, Storage & Doctor") },
+      ],
+    },
   ];
 
   return (
@@ -294,19 +316,25 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
       </div>
 
       <div className="split-view">
-        <div className="settings-nav">
-          {navItems.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`nav-item ${section === item.id ? "active" : ""}`}
-              data-testid={`settings-tab-${item.id}`}
-              onClick={() => setSection(item.id)}
-            >
-              {item.label}
-            </button>
+        <nav className="settings-nav" aria-label={tr("设置分组导航", "Settings navigation")}>
+          {navGroups.map((group) => (
+            <div key={group.id} className="settings-nav-group" data-testid={`settings-group-${group.id}`}>
+              <div className="settings-nav-group-label">{group.label}</div>
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`nav-item ${section === item.id ? "active" : ""}`}
+                  data-testid={`settings-tab-${item.id}`}
+                  aria-current={section === item.id ? "page" : undefined}
+                  onClick={() => setSection(item.id)}
+                >
+                  <span className="nav-item-label">{item.label}</span>
+                </button>
+              ))}
+            </div>
           ))}
-        </div>
+        </nav>
 
         <div
           className={`settings-panel ${
@@ -1048,7 +1076,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                   <span>{tr("新建对话", "New Thread")}</span><span className="kbd-hint">Ctrl + N</span>
                   <span>{tr("新建独立工作台窗口", "New Window")}</span><span className="kbd-hint">Ctrl + Shift + N</span>
                   <span>{tr("命令面板与会话跳转", "Command Palette")}</span><span className="kbd-hint">Ctrl + K</span>
-                  <span>{tr("折叠/展开左侧边栏", "Toggle Left Sidebar")}</span><span className="kbd-hint">Ctrl + B</span>
+                  <span>{tr("打开/收起线程切换浮层", "Toggle Thread Switcher")}</span><span className="kbd-hint">Ctrl + B</span>
                   <span>{tr("折叠/展开右侧检查器", "Toggle Right Inspector")}</span><span className="kbd-hint">Ctrl + I</span>
                   <span>{tr("打开设置与系统管理", "Open Settings")}</span><span className="kbd-hint">Ctrl + ,</span>
                   <span>{tr("全局快捷提问浮窗（Quick Ask）", "Quick Ask Popup")}</span><span className="kbd-hint">Ctrl + Alt + Q</span>

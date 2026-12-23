@@ -4,6 +4,8 @@ import React from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { DesktopSessionListItem } from "@protocol";
+import type { DesktopBridgeClient } from "../lib/desktop-client";
+import { SettingsCenter } from "./SettingsCenter";
 import { ThreadSwitcherPopover } from "./ThreadSwitcherPopover";
 import { TitleBar } from "./TitleBar";
 
@@ -164,5 +166,30 @@ describe("Stitch Option 2 Zero-Sidebar Pill Workbench", () => {
       .filter((f) => f.endsWith(".css"))
       .reduce((sum, f) => sum + fs.readFileSync(path.join(stylesDir, f), "utf8").split(/\r?\n/).length, 0);
     expect(totalCssLines).toBeLessThan(4700);
+  });
+
+  it("SettingsCenter organizes left navigation into 3 clear groups", () => {
+    const mockClient = { rpc: vi.fn(async () => ({})) } as unknown as DesktopBridgeClient;
+    render(
+      <SettingsCenter
+        client={mockClient}
+        settings={null}
+        theme="light"
+        fontScale="md"
+        density="comfortable"
+        approvalsSlot={<div>Approvals</div>}
+        computerUseSlot={<div>CUA</div>}
+        onSettingsUpdated={vi.fn()}
+        onChangeTheme={vi.fn()}
+        onChangeFontScale={vi.fn()}
+        onChangeDensity={vi.fn()}
+        onChangePermissionMode={vi.fn(async () => {})}
+        onCompactContext={vi.fn(async () => {})}
+        onToast={vi.fn()}
+      />,
+    );
+    expect(screen.getByTestId("settings-group-core")).toBeTruthy();
+    expect(screen.getByTestId("settings-group-governance")).toBeTruthy();
+    expect(screen.getByTestId("settings-group-system")).toBeTruthy();
   });
 });

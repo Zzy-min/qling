@@ -4,6 +4,24 @@ import type { DesktopBridgeClient } from "../lib/desktop-client";
 import { formatRelativeTime, statusMeta } from "../lib/format";
 import { IconPlus, IconRefresh } from "./Icons";
 
+const ACTIVE_MISSION_STATUSES = new Set(["queued", "running", "blocked", "paused"]);
+
+export function formatMissionDisplayTitle(mission: Pick<DesktopMissionSummary, "name" | "description">): string {
+  const rawName = (mission.name ?? "").trim();
+  const isRawId = !rawName || /^mission[-_][a-z0-9-]+$/i.test(rawName);
+  if (!isRawId) return rawName;
+  const firstLine = (mission.description ?? "")
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s+/g, " ").trim())
+    .find(Boolean);
+  if (!firstLine) return "未命名自动任务";
+  return firstLine.length > 42 ? `${firstLine.slice(0, 42).trim()}…` : firstLine;
+}
+
+function shortMissionCode(id: string): string {
+  return id.length > 14 ? `#${id.slice(-6)}` : `#${id}`;
+}
+
 interface MissionCenterProps {
   client: DesktopBridgeClient;
   activeSessionId: string;
@@ -139,21 +157,70 @@ export const MissionCenter: React.FC<MissionCenterProps> = ({
     }
   };
 
-  const visibleMissions = missions.filter((m) => {
-    if (filter === "active" && !["queued", "running", "blocked", "paused"].includes(m.status)) return false;
-    if (filter === "failed" && !["failed", "exhausted"].includes(m.status)) return false;
-    const q = searchQuery.trim().toLowerCase();
-    if (q && !m.name.toLowerCase().includes(q) && !m.id.toLowerCase().includes(q)) return false;
-    return true;
-  });
+  const visibleMissions = missions
+    .filter((m) => {
+      if (filter === "active" && !ACTIVE_MISSION_STATUSES.has(m.status)) return false;
+      if (filter === "failed" && !["failed", "exhausted"].includes(m.status)) return false;
+      const q = searchQuery.trim().toLowerCase();
+      if (q) {
+        const displayTitle = formatMissionDisplayTitle(m).toLowerCase();
+        if (
+          !displayTitle.includes(q) &&
+          !(m.name ?? "").toLowerCase().includes(q) &&
+          !(m.description ?? "").toLowerCase().includes(q) &&
+          !m.id.toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const aActive = ACTIVE_MISSION_STATUSES.has(a.status) ? 1 : 0;
+      const bActive = ACTIVE_MISSION_STATUSES.has(b.status) ? 1 : 0;
+      if (aActive !== bActive) return bActive - aActive;
+      return b.updatedAt - a.updatedAt;
+    });
+
+  const activeGroup = visibleMissions.filter((m) => ACTIVE_MISSION_STATUSES.has(m.status));
+  const historyGroup = visibleMissions.filter((m) => !ACTIVE_MISSION_STATUSES.has(m.status));
+  const activeCount = missions.filter((m) => ACTIVE_MISSION_STATUSES.has(m.status)).length;
+  const failedCount = missions.filter((m) => ["failed", "exhausted"].includes(m.status)).length;
+
+  const renderMissionRow = (m: DesktopMissionSummary) => {
+    const st = statusMeta(m.status);
+    const displayTitle = formatMissionDisplayTitle(m);
+    return (
+      <button
+        key={m.id}
+        type="button"
+        className={`session-row ${selectedId === m.id ? "active" : ""}`}
+        data-testid={`mission-item-${m.id}`}
+        onClick={() => setSelectedId(m.id)}
+      >
+        <div className="session-row-top">
+          <span className="session-row-title" title={displayTitle}>{displayTitle}</span>
+          <span className={`status-pill tone-${st.tone}`} style={{ height: 18, fontSize: 10.5, flexShrink: 0 }}>
+            <span className="status-dot" />
+            {st.label}
+          </span>
+        </div>
+        <div className="session-row-meta">
+          <span>{shortMissionCode(m.id)}</span>
+          <span>·</span>
+          <span>{formatRelativeTime(m.updatedAt)}</span>
+        </div>
+      </button>
+    );
+  };
 
   return (
     <div className="full-view" data-testid="mission-center">
       <div className="view-header">
         <div>
-          <h1 className="view-title">Mission 任务管理中心</h1>
+          <h1 className="view-title">自动任务</h1>
           <p className="view-subtitle">
-            基于真实 Qling MissionManager 持久化队列，支持暂停、恢复、取消、重试与审计事件查询。
+            基于持久化 MissionManager 队列，支持暂停、恢复、取消、重试与执行审计回溯。
           </p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
@@ -166,7 +233,7 @@ export const MissionCenter: React.FC<MissionCenterProps> = ({
             data-testid="mission-new-toggle"
             onClick={() => setCreating((v) => !v)}
           >
-            <IconPlus size={13} /> 新建 Mission
+            <IconPlus size={13} /> 新建任务
           </button>
         </div>
       </div>
@@ -180,7 +247,7 @@ export const MissionCenter: React.FC<MissionCenterProps> = ({
             <input
               className="field-input"
               style={{ width: 260 }}
-              placeholder="Mission 名称（如：夜间回归测试）"
+              placeholder="任务名称（如：夜间回归测试）"
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
             />
@@ -204,53 +271,45 @@ export const MissionCenter: React.FC<MissionCenterProps> = ({
           <input
             type="search"
             className="sidebar-search"
-            placeholder="搜索 Mission 名称或 ID…"
+            placeholder="搜索任务名称、描述或编号…"
             aria-label="搜索 Mission"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            style={{ marginBottom: 6 }}
           />
-          <div style={{ display: "flex", gap: 4, marginBottom: 6 }}>
+          <div className="mission-filter-tabs" role="tablist" aria-label="任务状态筛选">
             {(["all", "active", "failed"] as const).map((f) => (
               <button
                 key={f}
                 type="button"
-                className={`btn ${filter === f ? "btn-primary" : ""}`}
-                style={{ flex: 1, height: 26, fontSize: 12, justifyContent: "center" }}
+                role="tab"
+                aria-selected={filter === f}
+                className={`mission-filter-btn ${filter === f ? "active" : ""}`}
                 onClick={() => setFilter(f)}
               >
-                {f === "all" ? `全部 (${missions.length})` : f === "active" ? "进行中" : "异常"}
+                {f === "all"
+                  ? `全部 (${missions.length})`
+                  : f === "active"
+                    ? `进行中${activeCount > 0 ? ` (${activeCount})` : ""}`
+                    : `异常${failedCount > 0 ? ` (${failedCount})` : ""}`}
               </button>
             ))}
           </div>
 
           {visibleMissions.length === 0 ? (
-            <div className="empty-state">暂无 Mission 记录</div>
+            <div className="empty-state">暂无自动任务记录</div>
+          ) : filter === "all" && activeGroup.length > 0 && historyGroup.length > 0 ? (
+            <>
+              <div className="mission-group-label" data-testid="mission-group-active">
+                进行中 · {activeGroup.length}
+              </div>
+              {activeGroup.map(renderMissionRow)}
+              <div className="mission-group-label" data-testid="mission-group-history">
+                历史任务 · {historyGroup.length}
+              </div>
+              {historyGroup.map(renderMissionRow)}
+            </>
           ) : (
-            visibleMissions.map((m) => {
-              const st = statusMeta(m.status);
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={`session-row ${selectedId === m.id ? "active" : ""}`}
-                  onClick={() => setSelectedId(m.id)}
-                >
-                  <div className="session-row-top">
-                    <span className="session-row-title">{m.name}</span>
-                    <span className={`status-pill tone-${st.tone}`} style={{ height: 18, fontSize: 10.5 }}>
-                      <span className="status-dot" />
-                      {st.label}
-                    </span>
-                  </div>
-                  <div className="session-row-meta">
-                    <span>{m.id}</span>
-                    <span>·</span>
-                    <span>{formatRelativeTime(m.updatedAt)}</span>
-                  </div>
-                </button>
-              );
-            })
+            visibleMissions.map(renderMissionRow)
           )}
         </div>
 
@@ -262,9 +321,9 @@ export const MissionCenter: React.FC<MissionCenterProps> = ({
               <div className="section-card">
                 <div className="row-between">
                   <div>
-                    <h2 style={{ margin: 0, fontSize: 16 }}>{detail.mission.name}</h2>
+                    <h2 style={{ margin: 0, fontSize: 16 }}>{formatMissionDisplayTitle(detail.mission)}</h2>
                     <div style={{ fontSize: 12, color: "var(--text-tertiary)", fontFamily: "var(--font-mono)" }}>
-                      {detail.mission.id} · 会话 {detail.mission.sessionId}
+                      {shortMissionCode(detail.mission.id)} · 会话 {detail.mission.sessionId}
                     </div>
                   </div>
                   <span className={`status-pill tone-${statusMeta(detail.mission.status).tone}`}>
