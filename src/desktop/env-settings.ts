@@ -11,6 +11,7 @@ import {
   knownModelsForProvider,
   listProviderPresets,
   lookupModelWindow,
+  resolveModelCapabilities,
 } from "../providers/presets.js";
 import { isUsableApiKey, providerApiKeyEnv } from "../providers/resolve-llm.js";
 import type {
@@ -33,6 +34,10 @@ export function buildProviderPresetsSummary(activeContext?: {
   const summaries = listProviderPresets().map((preset) => {
     const known = knownModelsForProvider(preset.provider);
     const models = Array.from(new Set([preset.model, ...known]));
+    const modelEntries = models.map((id) => ({
+      id,
+      ...resolveModelCapabilities(preset.provider, id),
+    }));
     const envKeyName = providerApiKeyEnv(preset.provider);
     const envHasKey = Boolean(envKeyName && isUsableApiKey(process.env[envKeyName]));
     const isActiveConfigured = Boolean(
@@ -50,6 +55,7 @@ export function buildProviderPresetsSummary(activeContext?: {
       requiresApiKey: preset.requiresApiKey,
       contextWindow: preset.contextWindow,
       models,
+      modelEntries,
       tags: preset.tags,
       available,
     };
@@ -87,6 +93,11 @@ export function buildSanitizedSettingsSnapshot(input: {
     contextWindow: win?.contextWindow ?? getProviderPreset(input.provider)?.contextWindow ?? null,
     permissionMode: input.permissionMode,
     presets: buildProviderPresetsSummary({ provider: input.provider, hasActiveKey: usableKey || !requiresApiKey }),
+    roles: {
+      ...(process.env.QLING_LLM_PLANNER_MODEL?.trim() ? { planner: process.env.QLING_LLM_PLANNER_MODEL.trim() } : {}),
+      ...(process.env.QLING_LLM_FAST_MODEL?.trim() ? { fast: process.env.QLING_LLM_FAST_MODEL.trim() } : {}),
+      ...(process.env.QLING_LLM_FALLBACK_MODEL?.trim() ? { fallback: process.env.QLING_LLM_FALLBACK_MODEL.trim() } : {}),
+    },
     storagePaths: {
       workspaceDir: input.workspaceDir,
       stateDir: input.stateDir,
@@ -197,4 +208,52 @@ export async function persistProviderEnvFile(
   for (const [key, value] of updates.entries()) {
     process.env[key] = value;
   }
+}
+
+export async function persistModelRolesEnvFile(
+  envFilePath: string,
+  roles: { planner?: string; fast?: string; fallback?: string }
+): Promise<void> {
+  await mkdir(path.dirname(envFilePath), { recursive: true });
+  let existing = "";
+  try {
+    existing = await readFile(envFilePath, "utf8");
+  } catch {
+    existing = "";
+  }
+  const entries: Array<[string, string | undefined]> = [
+    ["QLING_LLM_PLANNER_MODEL", roles.planner?.trim() || undefined],
+    ["QLING_LLM_FAST_MODEL", roles.fast?.trim() || undefined],
+    ["QLING_LLM_FALLBACK_MODEL", roles.fallback?.trim() || undefined],
+  ];
+  const updates = new Map<string, string>();
+  const removals = new Set<string>();
+  for (const [key, val] of entries) {
+    if (val) updates.set(key, val);
+    else removals.add(key);
+  }
+  const nextLines: string[] = [];
+  const written = new Set<string>();
+  for (const line of existing.split(/\r?\n/)) {
+    const match = /^\s*([A-Z0-9_]+)\s*=/.exec(line);
+    const key = match?.[1];
+    if (key && removals.has(key)) continue;
+    if (key && updates.has(key)) {
+      if (written.has(key)) continue;
+      written.add(key);
+      nextLines.push(`${key}=${escapeEnvValue(updates.get(key)!)}`);
+      continue;
+    }
+    nextLines.push(line);
+  }
+  for (const [key, value] of updates.entries()) {
+    if (!written.has(key)) nextLines.push(`${key}=${escapeEnvValue(value)}`);
+  }
+  const finalBody = nextLines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+  const tmpPath = `${envFilePath}.${process.pid}.tmp`;
+  await writeFile(tmpPath, finalBody, { encoding: "utf8", mode: 0o600 });
+  await rename(tmpPath, envFilePath);
+
+  for (const key of removals) delete process.env[key];
+  for (const [key, value] of updates.entries()) process.env[key] = value;
 }

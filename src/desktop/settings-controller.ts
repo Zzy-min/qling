@@ -40,7 +40,7 @@ import { isHttpEndpoint, normalizeLlmEndpoint } from "../providers/resolve-llm.j
 import { listSkills } from "../skills/registry.js";
 import { getSkillDirs } from "../tools/skill.js";
 import { DesktopComputerUseService } from "./computer-use-service.js";
-import { persistProviderEnvFile } from "./env-settings.js";
+import { persistModelRolesEnvFile, persistProviderEnvFile } from "./env-settings.js";
 import { probeMcpServer } from "./mcp-probe.js";
 import type {
   DesktopAgentMode,
@@ -142,6 +142,19 @@ export async function dispatchDesktopControlRpc(
         for (const a of agents) a.applyLlmSession(patch);
       });
       await ctx.broadcastSessionList();
+      return { handled: true, result: ctx.buildSettingsSnapshot(agent) };
+    }
+
+    case "settings.setModelRoles": {
+      const roles = {
+        planner: typeof params.planner === "string" ? params.planner.trim() || undefined : undefined,
+        fast: typeof params.fast === "string" ? params.fast.trim() || undefined : undefined,
+        fallback: typeof params.fallback === "string" ? params.fallback.trim() || undefined : undefined,
+      };
+      const agent = await ctx.ensureInitialSessionAgent();
+      await enqueueFileOperation(ctx.envFile, async () => {
+        await persistModelRolesEnvFile(ctx.envFile, roles);
+      });
       return { handled: true, result: ctx.buildSettingsSnapshot(agent) };
     }
 

@@ -165,13 +165,16 @@ export class SwarmOrchestrator {
     const assignments: SwarmRouteDecision[] = [];
     const unassigned: string[] = [];
 
+    const workingProfiles = profiles.map((p) => ({ ...p, activeTasks: p.activeTasks ?? 0 }));
     for (const wave of plan.waves) {
       for (const node of wave) {
-        const decision = selectAgentForNode(node, profiles);
+        const decision = selectAgentForNode(node, workingProfiles);
         if (!decision) {
           unassigned.push(node.id);
           continue;
         }
+        const assigned = workingProfiles.find((p) => p.id === decision.agentId);
+        if (assigned) assigned.activeTasks = (assigned.activeTasks ?? 0) + 1;
         assignments.push(decision);
       }
     }

@@ -168,11 +168,11 @@ it("groups ready vs unconfigured models and invokes onPause when running", () =>
     />
   );
 
-  const groups = Array.from(container.querySelectorAll("#model-select optgroup, [data-testid='model-select'] optgroup"));
+  fireEvent.click(screen.getByTestId("model-selector-trigger"));
+  const groups = Array.from(container.querySelectorAll(".model-picker-group-head"));
   expect(groups).toHaveLength(2);
-  expect(groups[0]?.getAttribute("label")).toContain("可用模型");
-  expect(groups[0]?.textContent).toContain("● DeepSeek");
-  expect(groups[1]?.getAttribute("label")).toContain("未配置");
+  expect(groups[0]?.textContent).toContain("DeepSeek");
+  expect(groups[1]?.textContent).toContain("未配凭证");
 
   fireEvent.click(screen.getByTestId("chat-pause-btn"));
   expect(onPause).toHaveBeenCalledTimes(1);
@@ -221,9 +221,8 @@ it("filters model dropdown by visibleModels while always retaining active model"
     />
   );
 
-  const opts = Array.from(container.querySelectorAll("[data-testid='model-select'] option")).map(
-    (o) => o.textContent
-  );
+  fireEvent.click(screen.getByTestId("model-selector-trigger"));
+  const opts = Array.from(container.querySelectorAll(".model-picker-row")).map((o) => o.textContent);
   expect(opts.some((t) => t?.includes("deepseek-chat"))).toBe(true);
   expect(opts.some((t) => t?.includes("o3"))).toBe(true);
   expect(opts.some((t) => t?.includes("gpt-4.1"))).toBe(false);
@@ -355,4 +354,68 @@ it("recalls sent prompts with ArrowUp / ArrowDown", async () => {
   await waitFor(() => expect(input.value).toBe("第一条任务"));
   fireEvent.keyDown(input, { key: "ArrowDown" });
   await waitFor(() => expect(input.value).toBe(""));
+});
+
+it("opens searchable ModelPickerPopover grouped by provider with capability badges and blocks unconfigured rows", async () => {
+  const onChangeModel = vi.fn(async () => {});
+  render(
+    <Composer
+      draft=""
+      onDraftChange={() => {}}
+      isRunning={false}
+      model="deepseek-flash"
+      provider="deepseek"
+      mode="agent"
+      presets={[
+        {
+          id: "deepseek",
+          displayName: "DeepSeek",
+          provider: "deepseek",
+          endpoint: "https://api.deepseek.com",
+          model: "deepseek-flash",
+          requiresApiKey: true,
+          available: true,
+          models: ["deepseek-flash", "deepseek-r1"],
+          modelEntries: [
+            { id: "deepseek-flash", contextWindow: 128000, tools: true, vision: false, reasoning: true, tier: "fast" },
+            { id: "deepseek-r1", contextWindow: 128000, tools: true, vision: false, reasoning: true, tier: "reasoning" },
+          ],
+        },
+        {
+          id: "anthropic",
+          displayName: "Anthropic",
+          provider: "anthropic",
+          endpoint: "https://api.anthropic.com",
+          model: "claude-sonnet-4",
+          requiresApiKey: true,
+          available: false,
+          models: ["claude-sonnet-4"],
+          modelEntries: [
+            { id: "claude-sonnet-4", contextWindow: 200000, tools: true, vision: true, reasoning: true, tier: "balanced" },
+          ],
+        },
+      ]}
+      sessionTokens={0}
+      contextWindow={128000}
+      onSend={async () => true}
+      onCancel={async () => {}}
+      onPickFiles={async () => []}
+      onChangeMode={async () => {}}
+      onChangeModel={onChangeModel}
+      onCompact={async () => {}}
+    />,
+  );
+
+  fireEvent.click(screen.getByTestId("model-selector-trigger"));
+  expect(screen.getByTestId("model-selector-popover")).toBeInTheDocument();
+  expect(screen.getByTestId("model-option-anthropic::claude-sonnet-4")).toBeDisabled();
+
+  fireEvent.change(screen.getByTestId("model-selector-search"), { target: { value: "r1" } });
+  expect(screen.queryByTestId("model-option-anthropic::claude-sonnet-4")).toBeNull();
+  fireEvent.click(screen.getByTestId("model-option-deepseek::deepseek-r1"));
+  expect(onChangeModel).toHaveBeenCalledWith({
+    provider: "deepseek",
+    endpoint: "https://api.deepseek.com",
+    model: "deepseek-r1",
+  });
 });

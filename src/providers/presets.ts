@@ -158,6 +158,46 @@ function lookupModel<T>(registry: Record<string, T>, model: string): T | null {
   return Object.entries(registry).find(([key]) => key.toLowerCase() === lower)?.[1] ?? null;
 }
 
+export type ModelTier = "fast" | "balanced" | "reasoning";
+
+export interface ModelCapabilities {
+  contextWindow: number;
+  maxOutputTokens?: number;
+  tools: boolean;
+  vision: boolean;
+  reasoning: boolean;
+  tier: ModelTier;
+}
+
+export function inferModelTier(model: string): ModelTier {
+  const m = String(model ?? "").toLowerCase();
+  if (/(reasoner|thinking|-r1\b|\bo[134]\b|opus|fable|-pro\b)/.test(m)) return "reasoning";
+  if (/(flash|mini|haiku|lite|nano|fast|turbo|small)/.test(m)) return "fast";
+  return "balanced";
+}
+
+export function resolveModelCapabilities(provider: string, model: string): ModelCapabilities {
+  const m = String(model ?? "").toLowerCase();
+  const win = lookupModelWindow(model);
+  const preset = getProviderPreset(provider);
+  const contextWindow = win?.contextWindow ?? preset?.contextWindow ?? 128_000;
+  const maxOutputTokens = win?.maxOutputTokens;
+  const tier = inferModelTier(model);
+  const reasoning =
+    tier === "reasoning" ||
+    /(deepseek-r|deepseek-flash|deepseek-v4|claude-(sonnet-4|opus|3-7)|gemini-(2\.5|3)|glm-5|kimi-k2|kimi-k3)/.test(m);
+  const vision =
+    /(vision|-vl\b|gpt-4o|gpt-4\.1|gpt-5|claude-(3|4|sonnet|opus|haiku)|gemini|grok-4|qwen.*vl|mimo-v2)/.test(m);
+  return {
+    contextWindow,
+    ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
+    tools: true,
+    vision,
+    reasoning,
+    tier,
+  };
+}
+
 export function lookupModelWindow(model: string): ModelWindowMeta | null {
   return lookupModel(KNOWN_MODEL_WINDOWS, model);
 }

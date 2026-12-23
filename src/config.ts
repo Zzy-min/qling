@@ -301,6 +301,39 @@ export type { LlmFieldSource, LlmFieldSources };
 const HOME = os.homedir();
 export const DEFAULT_STATE_DIR = path.join(HOME, ".qling");
 const DEFAULT_CACHE_DIR = path.join(DEFAULT_STATE_DIR, "cache");
+export interface ModelRoleConfig {
+  planner?: string;
+  fast?: string;
+  fallback?: string;
+}
+
+/** Resolve an optional role binding (`provider::model` or `model`) with safe fallback to primary LLM. */
+export function resolveRoleModel(
+  llm: { provider?: string; model: string; roles?: ModelRoleConfig },
+  role: keyof ModelRoleConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): { provider: string; model: string; source: "role" | "env" | "primary" } {
+  const primaryProvider = (llm.provider ?? "deepseek").trim();
+  const primaryModel = llm.model.trim();
+  const envKey =
+    role === "planner"
+      ? "QLING_LLM_PLANNER_MODEL"
+      : role === "fast"
+        ? "QLING_LLM_FAST_MODEL"
+        : "QLING_LLM_FALLBACK_MODEL";
+  const fromConfig = llm.roles?.[role]?.trim();
+  const fromEnv = env[envKey]?.trim();
+  const raw = fromConfig || fromEnv;
+  if (!raw) return { provider: primaryProvider, model: primaryModel, source: "primary" };
+  const sep = raw.indexOf("::");
+  if (sep > 0) {
+    const p = raw.slice(0, sep).trim();
+    const m = raw.slice(sep + 2).trim();
+    if (p && m) return { provider: p, model: m, source: fromConfig ? "role" : "env" };
+  }
+  return { provider: primaryProvider, model: raw, source: fromConfig ? "role" : "env" };
+}
+
 export const DEFAULT_DAEMON_PORT = 9998;
 
 /** Parse QLING_DAEMON_PORT safely into a valid TCP port (1–65535), falling back to 9998. */

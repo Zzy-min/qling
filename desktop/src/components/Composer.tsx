@@ -67,6 +67,10 @@ export const Composer: React.FC<ComposerProps> = ({
   const [attachments, setAttachments] = useState<DesktopAttachment[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isDragOver, setIsDragOver] = useState(false);
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
+  const [modelSearch, setModelSearch] = useState("");
+  const modelPickerRef = useRef<HTMLDivElement>(null);
+  const modelSearchRef = useRef<HTMLInputElement>(null);
   const [history, setHistory] = useState<string[]>([]);
   const [historyCursor, setHistoryCursor] = useState<number | null>(null);
   const [popover, setPopover] = useState<null | "mention" | "slash">(null);
@@ -197,25 +201,80 @@ export const Composer: React.FC<ComposerProps> = ({
       : 0;
   const meterTone = pct >= 95 ? "err" : pct >= 85 ? "warn" : "normal";
 
+  useEffect(() => {
+    if (!modelPickerOpen) return;
+    setModelSearch("");
+    const timer = window.setTimeout(() => modelSearchRef.current?.focus(), 0);
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setModelPickerOpen(false);
+    };
+    const onDown = (ev: MouseEvent) => {
+      const t = ev.target as Node | null;
+      if (!t || modelPickerRef.current?.contains(t)) return;
+      setModelPickerOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("mousedown", onDown);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mousedown", onDown);
+    };
+  }, [modelPickerOpen]);
+
   const sortedPresets = [...presets].sort((a, b) => Number(Boolean(b.available)) - Number(Boolean(a.available)));
-  const modelOptions = sortedPresets.flatMap((p) =>
-    p.models.slice(0, 5).map((m) => ({
-      key: `${p.id}::${m}`,
-      label: `${p.available ? "● " : ""}${p.displayName} · ${m}`,
-      provider: p.provider,
-      endpoint: p.endpoint,
-      model: m,
-      available: Boolean(p.available),
-    }))
-  );
-  const visibleSet = visibleModels && visibleModels.length > 0 ? new Set(visibleModels) : null;
+  const modelOptions = sortedPresets.flatMap((p) => {
+    const entryMap = new Map((p.modelEntries ?? []).map((e) => [e.id, e]));
+    return p.models.map((m) => {
+      const meta = entryMap.get(m);
+      return {
+        key: `${p.id}::${m}`,
+        presetId: p.id,
+        presetName: p.displayName,
+        provider: p.provider,
+        endpoint: p.endpoint,
+        model: m,
+        available: Boolean(p.available),
+        contextWindow: meta?.contextWindow ?? p.contextWindow,
+        vision: Boolean(meta?.vision),
+        reasoning: Boolean(meta?.reasoning),
+        tier: meta?.tier ?? "balanced",
+      };
+    });
+  });
+  const visibleSet = Array.isArray(visibleModels) ? new Set(visibleModels) : null;
   const filteredModelOptions = visibleSet
-    ? modelOptions.filter((o) => visibleSet.has(`${o.provider}::${o.model}`) || (o.provider === provider && o.model === model))
+    ? modelOptions.filter((o) => visibleSet.has(o.key) || (o.provider === provider && o.model === model))
     : modelOptions;
-  const availableModelOptions = filteredModelOptions.filter((o) => o.available);
-  const unconfiguredModelOptions = filteredModelOptions.filter((o) => !o.available);
-  const currentOptionValue =
-    modelOptions.find((o) => o.provider === provider && o.model === model)?.key ?? "__current__";
+  const modelQuery = modelSearch.trim().toLowerCase();
+  const searchedModelOptions = modelQuery
+    ? filteredModelOptions.filter((o) =>
+        `${o.model} ${o.presetName} ${o.provider} ${o.tier} ${o.reasoning ? "推理 reasoning" : ""} ${o.vision ? "视觉 vision" : ""}`
+          .toLowerCase()
+          .includes(modelQuery),
+      )
+    : filteredModelOptions;
+  const activeOption = modelOptions.find((o) => o.provider === provider && o.model === model);
+  const groupedModelOptions = Array.from(
+    searchedModelOptions.reduce((map, opt) => {
+      const bucket = map.get(opt.presetId) ?? {
+        presetId: opt.presetId,
+        displayName: opt.presetName,
+        available: opt.available,
+        items: [] as typeof searchedModelOptions,
+      };
+      bucket.items.push(opt);
+      map.set(opt.presetId, bucket);
+      return map;
+    }, new Map<string, { presetId: string; displayName: string; available: boolean; items: typeof searchedModelOptions }>())
+      .values(),
+  );
+  const formatCtxBadge = (tokens?: number) => {
+    if (!tokens || tokens <= 0) return null;
+    return tokens >= 1_000_000 ? `${Math.round(tokens / 100_000) / 10}M` : `${Math.round(tokens / 1000)}k`;
+  };
+  const tierLabel = (tier: "fast" | "balanced" | "reasoning") =>
+    tier === "reasoning" ? "推理" : tier === "fast" ? "快" : "均衡";
 
   return (
     <div className="composer-dock">
@@ -389,44 +448,89 @@ export const Composer: React.FC<ComposerProps> = ({
               ))}
             </div>
 
-            <select
-              className="composer-select"
-              aria-label="选择模型"
-              data-testid="model-select"
-              value={currentOptionValue}
-              onChange={(e) => {
-                const chosen = modelOptions.find((o) => o.key === e.target.value);
-                if (chosen) {
-                  void onChangeModel({
-                    provider: chosen.provider,
-                    endpoint: chosen.endpoint,
-                    model: chosen.model,
-                  });
-                }
-              }}
-            >
-              {currentOptionValue === "__current__" ? (
-                <option value="__current__">{provider} · {model}</option>
+            <div ref={modelPickerRef} className="model-picker-anchor">
+              <button
+                type="button"
+                className={`model-picker-trigger ${modelPickerOpen ? "open" : ""}`}
+                data-testid="model-selector-trigger"
+                aria-haspopup="listbox"
+                aria-expanded={modelPickerOpen}
+                aria-label="选择模型"
+                onClick={() => setModelPickerOpen((v) => !v)}
+              >
+                <span className={`model-ready-dot ${activeOption ? (activeOption.available ? "ok" : "off") : "ok"}`} />
+                <span className="model-trigger-name">{activeOption ? activeOption.model : model}</span>
+                {activeOption?.tier ? (
+                  <span className={`model-tier-chip tier-${activeOption.tier}`}>{tierLabel(activeOption.tier)}</span>
+                ) : null}
+                <span className="model-trigger-caret" aria-hidden="true">▾</span>
+              </button>
+
+              {modelPickerOpen ? (
+                <div
+                  className="model-picker-popover"
+                  role="dialog"
+                  aria-label="模型选择器"
+                  data-testid="model-selector-popover"
+                >
+                  <input
+                    ref={modelSearchRef}
+                    type="search"
+                    className="model-picker-search"
+                    placeholder="搜索模型、提供商或能力 (推理/视觉)…"
+                    data-testid="model-selector-search"
+                    value={modelSearch}
+                    onChange={(e) => setModelSearch(e.target.value)}
+                  />
+                  <div className="model-picker-list" role="listbox">
+                    {groupedModelOptions.length === 0 ? (
+                      <div className="model-picker-empty">未找到匹配模型</div>
+                    ) : (
+                      groupedModelOptions.map((group) => (
+                        <div key={group.presetId} className="model-picker-group">
+                          <div className="model-picker-group-head">
+                            <span className={`model-ready-dot ${group.available ? "ok" : "off"}`} />
+                            <span>{group.displayName}</span>
+                            {!group.available ? <span className="model-cap-chip">未配凭证</span> : null}
+                          </div>
+                          {group.items.map((opt) => {
+                            const isCurrent = opt.provider === provider && opt.model === model;
+                            const ctxBadge = formatCtxBadge(opt.contextWindow);
+                            return (
+                              <button
+                                key={opt.key}
+                                type="button"
+                                role="option"
+                                aria-selected={isCurrent}
+                                disabled={!opt.available && !isCurrent}
+                                data-testid={`model-option-${opt.key}`}
+                                className={`model-picker-row ${isCurrent ? "active" : ""}`}
+                                onClick={() => {
+                                  if (!opt.available && !isCurrent) return;
+                                  setModelPickerOpen(false);
+                                  void onChangeModel({
+                                    provider: opt.provider,
+                                    endpoint: opt.endpoint,
+                                    model: opt.model,
+                                  });
+                                }}
+                              >
+                                <span className="model-row-id">{isCurrent ? "✓ " : ""}{opt.model}</span>
+                                <span className="model-row-badges">
+                                  {ctxBadge ? <span className="model-cap-chip">{ctxBadge}</span> : null}
+                                  {opt.vision ? <span className="model-cap-chip">视觉</span> : null}
+                                  <span className={`model-tier-chip tier-${opt.tier}`}>{tierLabel(opt.tier)}</span>
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
               ) : null}
-              {availableModelOptions.length > 0 ? (
-                <optgroup label={t(locale, "availableModelsGroup")}>
-                  {availableModelOptions.map((opt) => (
-                    <option key={opt.key} value={opt.key}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </optgroup>
-              ) : null}
-              {unconfiguredModelOptions.length > 0 ? (
-                <optgroup label={t(locale, "unconfiguredModelsGroup")}>
-                  {unconfiguredModelOptions.map((opt) => (
-                    <option key={opt.key} value={opt.key}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </optgroup>
-              ) : null}
-            </select>
+            </div>
           </div>
 
           <div className="composer-tools-right">

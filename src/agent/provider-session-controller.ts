@@ -145,11 +145,36 @@ export function validateLlmSessionPatchForHost(
   return { providerChanged, endpointChanged };
 }
 
+export function sanitizeMessagesForModelHandoff(
+  messages: Message[],
+  fromProvider: string,
+  toProvider: string,
+): number {
+  const from = String(fromProvider ?? "").trim().toLowerCase();
+  const to = String(toProvider ?? "").trim().toLowerCase();
+  if (!from || !to || from === to) return 0;
+  let stripped = 0;
+  for (const msg of messages) {
+    if (msg.role !== "assistant") continue;
+    const rec = msg as unknown as Record<string, unknown>;
+    if ("reasoning_content" in rec && rec.reasoning_content !== undefined) {
+      delete rec.reasoning_content;
+      stripped++;
+    }
+    if ("thinking" in rec && rec.thinking !== undefined) {
+      delete rec.thinking;
+      stripped++;
+    }
+  }
+  return stripped;
+}
+
 export function applyLlmSessionForHost(
   host: ProviderSessionHost,
   ops: ProviderSessionOps,
   patch: LlmSessionPatch,
 ): { provider: string; endpoint: string; model: string } {
+  const previousProvider = host.config.provider ?? "";
   const { providerChanged, endpointChanged } = validateLlmSessionPatchForHost(host, patch);
   captureGenericCredentialOrigin(process.env, host.config.provider, host.config.endpoint);
   if (typeof patch.provider === "string" && patch.provider.trim()) {
@@ -190,6 +215,14 @@ export function applyLlmSessionForHost(
       host.config.provider ?? "",
     );
     if (ensured) host.config.apiKey = ensured;
+  }
+  if (modelChanged || providerChanged) {
+    // Explicit switch always supersedes any prior fallback sticky model or temporal tier.
+    host.stickyModel = null;
+    host.lockedTemporalTier = undefined;
+  }
+  if (providerChanged) {
+    sanitizeMessagesForModelHandoff(host.messages, previousProvider, host.config.provider ?? "");
   }
   if (modelChanged) ops.refreshCompactor();
 

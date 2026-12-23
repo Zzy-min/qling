@@ -531,6 +531,5 @@ export async function callModelWithRetry<T>(options: CallModelWithRetryOptions<T
       }
     }
   }
-
-  return raiseModelRetry(terminalError());
+  throw terminalError();
 }

@@ -293,6 +293,22 @@ export interface DesktopArtifactSummary {
   updatedAt: string;
 }
 
+export interface DesktopModelEntry {
+  id: string;
+  contextWindow: number;
+  maxOutputTokens?: number;
+  tools: boolean;
+  vision: boolean;
+  reasoning: boolean;
+  tier: "fast" | "balanced" | "reasoning";
+}
+
+export interface DesktopModelRoles {
+  planner?: string;
+  fast?: string;
+  fallback?: string;
+}
+
 export interface DesktopProviderPresetSummary {
   id: string;
   displayName: string;
@@ -302,6 +318,7 @@ export interface DesktopProviderPresetSummary {
   requiresApiKey: boolean;
   contextWindow?: number;
   models: string[];
+  modelEntries?: DesktopModelEntry[];
   tags?: string[];
   /** True when the provider requires no API key or has a usable credential configured in env */
   available?: boolean;
@@ -317,6 +334,7 @@ export interface DesktopSettingsSnapshot {
   contextWindow: number | null;
   permissionMode: DesktopPermissionMode;
   presets: DesktopProviderPresetSummary[];
+  roles?: DesktopModelRoles;
   storagePaths: {
     workspaceDir: string;
     stateDir: string;

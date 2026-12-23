@@ -81,6 +81,33 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
   const [newApiKey, setNewApiKey] = useState("");
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [savingProvider, setSavingProvider] = useState(false);
+  const [rolePlanner, setRolePlanner] = useState(settings?.roles?.planner ?? "");
+  const [roleFast, setRoleFast] = useState(settings?.roles?.fast ?? "");
+  const [roleFallback, setRoleFallback] = useState(settings?.roles?.fallback ?? "");
+  const [savingRoles, setSavingRoles] = useState(false);
+
+  useEffect(() => {
+    setRolePlanner(settings?.roles?.planner ?? "");
+    setRoleFast(settings?.roles?.fast ?? "");
+    setRoleFallback(settings?.roles?.fallback ?? "");
+  }, [settings?.roles?.planner, settings?.roles?.fast, settings?.roles?.fallback]);
+
+  const handleSaveRoles = async () => {
+    setSavingRoles(true);
+    try {
+      const updated = await client.rpc<DesktopSettingsSnapshot>("settings.setModelRoles", {
+        planner: rolePlanner.trim() || undefined,
+        fast: roleFast.trim() || undefined,
+        fallback: roleFallback.trim() || undefined,
+      });
+      onSettingsUpdated(updated);
+      onToast(tr("模型角色分配已保存", "Model role allocations saved"));
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setSavingRoles(false);
+    }
+  };
 
   // MCP
   const [mcpServers, setMcpServers] = useState<DesktopMcpServerItem[]>([]);
@@ -436,7 +463,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                         onClick={() => {
                           const readyKeys = (settings?.presets ?? [])
                             .filter((p) => p.available)
-                            .flatMap((p) => p.models.slice(0, 4).map((m) => `${p.provider}::${m}`));
+                            .flatMap((p) => p.models.map((m) => `${p.id}::${m}`));
                           onChangeVisibleModels(readyKeys);
                         }}
                       >
@@ -446,7 +473,10 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                         type="button"
                         className="btn"
                         style={{ height: 26, fontSize: 11.5 }}
-                        onClick={() => onChangeVisibleModels([`${provider}::${model}`])}
+                        onClick={() => {
+                          const activePreset = (settings?.presets ?? []).find((p) => p.provider === provider);
+                          onChangeVisibleModels([`${activePreset?.id ?? provider}::${model}`]);
+                        }}
                       >
                         {tr("仅保留当前", "Current Only")}
                       </button>
@@ -470,8 +500,8 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                           </span>
                         </div>
                         <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                          {p.models.slice(0, 5).map((m) => {
-                            const key = `${p.provider}::${m}`;
+                          {p.models.map((m) => {
+                            const key = `${p.id}::${m}`;
                             const isChecked = visibleModels === null ? true : visibleModels.includes(key);
                             return (
                               <button
@@ -482,7 +512,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                                 style={{ height: 26, fontSize: 11.5, padding: "0 9px" }}
                                 onClick={() => {
                                   const allDefault = (settings?.presets ?? []).flatMap((pr) =>
-                                    pr.models.slice(0, 5).map((mm) => `${pr.provider}::${mm}`)
+                                    pr.models.map((mm) => `${pr.id}::${mm}`)
                                   );
                                   const base = visibleModels ?? allDefault;
                                   const next = base.includes(key)
@@ -501,6 +531,30 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                   </div>
                 </div>
               ) : null}
+
+              <div className="section-card" data-testid="model-roles-card">
+                <div className="field-label">{tr("模型角色分配（规划 / 快速 / 降级兜底）", "Model Role Allocation (Planner / Fast / Fallback)")}</div>
+                <div style={{ fontSize: 12, color: "var(--text-tertiary)" }}>
+                  {tr("留空则默认使用当前主模型；支持 provider::model 或直接填模型 ID。", "Leave blank to follow the primary model; accepts provider::model or a bare model ID.")}
+                </div>
+                <div className="field-group">
+                  <label className="field-label" htmlFor="role-planner">{tr("规划 / 架构师 (Planner)", "Planner")}</label>
+                  <input id="role-planner" className="field-input" placeholder={`${provider}::${model}`} value={rolePlanner} onChange={(e) => setRolePlanner(e.target.value)} />
+                </div>
+                <div className="field-group">
+                  <label className="field-label" htmlFor="role-fast">{tr("快速执行 / 摘要 (Fast)", "Fast")}</label>
+                  <input id="role-fast" className="field-input" placeholder="deepseek::deepseek-flash" value={roleFast} onChange={(e) => setRoleFast(e.target.value)} />
+                </div>
+                <div className="field-group">
+                  <label className="field-label" htmlFor="role-fallback">{tr("降级兜底 (Fallback)", "Fallback")}</label>
+                  <input id="role-fallback" className="field-input" placeholder="anthropic::claude-sonnet-4" value={roleFallback} onChange={(e) => setRoleFallback(e.target.value)} />
+                </div>
+                <div>
+                  <button type="button" className="btn btn-primary" disabled={savingRoles} data-testid="save-model-roles-btn" onClick={() => void handleSaveRoles()}>
+                    {savingRoles ? tr("保存中…", "Saving…") : tr("保存角色分配", "Save Roles")}
+                  </button>
+                </div>
+              </div>
             </>
           ) : null}
 
