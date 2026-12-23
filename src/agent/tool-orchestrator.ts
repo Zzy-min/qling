@@ -1091,8 +1091,7 @@ async function executePreparedToolsScoped(
         recoveryAction: backgroundTaskId,
       });
     }
-    const efficiencyRedirect = result.error?.code === "EFFICIENCY_RECOVERY_SCOPE"
-      || result.error?.code === "EFFICIENCY_ACTION_BLOCKED";
+    const efficiencyRedirect = result.error?.code === "EFFICIENCY_RECOVERY_SCOPE";
     const desktopMeta = result.meta?.computerUse as { inputDispatchAttempted?: unknown } | undefined;
     deps.executionEventBus.completeTool({
       runId,

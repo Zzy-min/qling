@@ -508,7 +508,6 @@ async function main() {
           },
         })
       : null;
-  heartbeatRunner?.start();
   const rawMaxConcurrent = Number(process.env.QLING_DAEMON_MAX_CONCURRENT_MISSIONS);
   const missionScheduler = new DaemonMissionScheduler({
     manager,
@@ -517,6 +516,7 @@ async function main() {
     executeMission: (mission, payload) =>
       executeMissionInBackground(mission.id, manager, stateDir, payload, activeMissionAgents),
   });
+  heartbeatRunner?.start();
   if (!authEnabled) {
     console.error("[qlingd] SECURITY WARNING: daemon authentication is disabled for loopback compatibility");
   }

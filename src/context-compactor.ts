@@ -1286,17 +1286,9 @@ export function getModifiedFilesFromHistory(messages: Message[]): Set<string> {
   for (const msg of messages) {
     if (msg.role === "assistant" && msg.tool_calls) {
       for (const tc of msg.tool_calls) {
-        if (tc.function.name === "write" || tc.function.name === "patch") {
-          try {
-            const args = typeof tc.function.arguments === "string"
-              ? JSON.parse(tc.function.arguments)
-              : tc.function.arguments;
-            if (args && args.path) {
-              modified.add(args.path);
-            }
-          } catch {
-            // Ignore
-          }
+        if (MUTATION_TOOL_NAMES.has(tc.function.name)) {
+          const target = callPathArgument(parseCallArgs(tc));
+          if (target) modified.add(target);
         }
       }
     }
@@ -1312,18 +1304,10 @@ export function skeletonizeMessages(messages: Message[], modifiedFiles: Set<stri
     if (msg.role === "assistant" && msg.tool_calls) {
       for (const tc of msg.tool_calls) {
         if (tc.id) {
-          let filePath = "";
-          try {
-            const args = typeof tc.function.arguments === "string"
-              ? JSON.parse(tc.function.arguments)
-              : tc.function.arguments;
-            if (args && args.path) {
-              filePath = args.path;
-            }
-          } catch {
-            // Ignore
-          }
-          toolCallMap.set(tc.id, { name: tc.function.name, path: filePath });
+          toolCallMap.set(tc.id, {
+            name: tc.function.name,
+            path: callPathArgument(parseCallArgs(tc)) ?? "",
+          });
         }
       }
     }

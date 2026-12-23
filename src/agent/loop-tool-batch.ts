@@ -4,7 +4,7 @@
 
 import type { RawToolCall } from "../types.js";
 import type { FailureCategory } from "../execution/types.js";
-import { executePreparedTools, fingerprintToolAction, prepareToolCalls } from "./tool-orchestrator.js";
+import { executePreparedTools, prepareToolCalls } from "./tool-orchestrator.js";
 import { runWriteToolVerification } from "../execution/verification-loop.js";
 import type { EfficiencySignal, RunEfficiencyGuard } from "./run-efficiency.js";
 import { analyzeStallAndStrategyShift, type DecisionLedger } from "./decision-engine.js";
@@ -97,21 +97,6 @@ export async function executeToolBatchStep(ctx: ToolBatchStepContext): Promise<T
         verifierId: commandId,
         mutationId: activeBeforeTools,
         scope: efficiency.getActiveMutationPaths(),
-      };
-    }
-  }
-  for (const prepared of preparedCalls) {
-    const actionFingerprint = fingerprintToolAction(prepared.call);
-    if (!prepared.immediateResult && efficiency.isActionBlocked(actionFingerprint)) {
-      prepared.immediateResult = {
-        tool_call_id: prepared.call.id,
-        output: `Error: [EFFICIENCY_ACTION_BLOCKED] ${prepared.call.name} 的相同参数已连续失败；必须修改参数或策略。`,
-        is_error: true,
-        error: {
-          code: "EFFICIENCY_ACTION_BLOCKED",
-          message: "action fingerprint is blocked after repeated failures",
-          category: "guard",
-        },
       };
     }
   }

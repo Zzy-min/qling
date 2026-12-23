@@ -97,7 +97,6 @@ test("repeating the identical malformed patch escalates without a hard policy de
     repeated?.directive.action === "correct_parameters" ? repeated.directive.suggestedTools : undefined,
     undefined,
   );
-  assert.equal(guard.isActionBlocked(observation.actionFingerprint), false);
   assert.equal(guard.isToolAllowed("patch"), true);
   assert.equal(guard.isToolAllowed("write"), true);
 });
@@ -517,7 +516,6 @@ test("failed threshold reporting does not discard new evidence later in the batc
   ];
   assert.equal(guard.recordTools(observations)?.directive.action, "correct_parameters");
   assert.equal(guard.recordObservationProgress(observations), null);
-  assert.equal(guard.isActionBlocked("bash:bad"), false, "new evidence should release the stale action block");
 });
 
 test("historical 14182 and 14365 receive verify advice without a hard capability denial", () => {

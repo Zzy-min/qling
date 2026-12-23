@@ -129,7 +129,6 @@ export interface RecoveryEpisode {
   startedAtSequence: number;
   lastProgressSequence: number;
   preferredCapabilities: ToolCapabilityId[];
-  blockedActionFingerprints: string[];
   exitConditions: RecoveryExitCondition[];
 }
 
@@ -161,7 +160,7 @@ export function createInitialProgressState(): ProgressState {
 
 function makeEpisode(
   state: ProgressState,
-  input: Omit<RecoveryEpisode, "id" | "startedAtSequence" | "lastProgressSequence" | "blockedActionFingerprints">
+  input: Omit<RecoveryEpisode, "id" | "startedAtSequence" | "lastProgressSequence">
 ): RecoveryEpisode {
   const sequence = state.sequence + 1;
   if (input.exitConditions.length === 0) throw new Error("RecoveryEpisode requires an exit condition");
@@ -170,7 +169,6 @@ function makeEpisode(
     id: `recovery-${sequence}`,
     startedAtSequence: sequence,
     lastProgressSequence: sequence,
-    blockedActionFingerprints: [],
   };
 }
 
@@ -563,7 +561,6 @@ export class RunEfficiencyGuard {
   private lastCompactionTurn: number | null = null;
   private noProgressActions = 0;
   private readonly evidenceFingerprints = new RecentObservations();
-  private readonly blockedActionFingerprints = new Set<string>();
   private readonly seenNovelActionFingerprints = new RecentObservations();
   private readonly seenNovelOutputHashes = new RecentObservations();
   private readonly seenStateFingerprints = new RecentObservations();
@@ -954,7 +951,6 @@ export class RunEfficiencyGuard {
         const count = this.consecutiveFailureCount;
         this.consecutiveFailureCount = 0;
         this.lastFailureKey = null;
-        this.blockedActionFingerprints.add(observation.actionFingerprint ?? failureKey);
         pendingSignal ??= {
           code: "SAME_FAILURE_LIMIT",
           disposition: "redirect",
@@ -1010,7 +1006,6 @@ export class RunEfficiencyGuard {
       if (signal.kind === "successful_mutation" || signal.kind === "state_delta" || signal.kind === "plan_delta") {
         this.noProgressActions = 0;
         this.resetStuckStreaks();
-        this.blockedActionFingerprints.clear();
         if (signal.kind !== "successful_mutation" && !this.activeMutationId) {
           this.releaseDomainRecovery();
         }
@@ -1039,7 +1034,6 @@ export class RunEfficiencyGuard {
       const canRelease = !inRecovery || matchesRootCause || resolvesExplorationRecovery;
       if (canRelease) {
         this.noProgressActions = 0;
-        this.blockedActionFingerprints.clear();
         if (matchesRootCause || resolvesExplorationRecovery) {
           this.phase = "explore";
           this.recoveryAllowedTools = null;
@@ -1304,7 +1298,6 @@ export class RunEfficiencyGuard {
       }
       this.noProgressActions = 0;
       this.resetStuckStreaks();
-      this.blockedActionFingerprints.clear();
       this.releaseDomainRecovery();
       this.pushRecentStep({
         tool: planAdvance.tool,
@@ -1375,7 +1368,6 @@ export class RunEfficiencyGuard {
 
       this.noProgressActions = 0;
       this.resetStuckStreaks();
-      this.blockedActionFingerprints.clear();
       this.releaseDomainRecovery();
       this.pushRecentStep({
         tool: stateDeltaItem.tool,
@@ -1685,11 +1677,6 @@ export class RunEfficiencyGuard {
       stallKind: this.lastStallKind,
       ...(lastTool && !signal.tool ? { tool: lastTool } : {}),
     };
-  }
-
-  isActionBlocked(actionFingerprint: string): boolean {
-    void actionFingerprint;
-    return false;
   }
 
   isToolAllowed(tool: string, args: Record<string, unknown> = {}): boolean {

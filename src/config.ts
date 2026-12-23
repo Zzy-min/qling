@@ -583,7 +583,12 @@ export async function loadQlingConfig(
   applyPermissionModeCompat(withCli);
   normalizeAgentsIsolationConfig(withCli);
   normalizeVisionConfig(withCli);
-  normalizeRuntimeRoots(withCli);
+  const preserveExplicitCacheDir = Boolean(
+    cli.fileCacheDir ||
+    env.QLING_FILE_CACHE_DIR ||
+    fromFile.runtime?.file_cache_dir,
+  );
+  normalizeRuntimeRoots(withCli, preserveExplicitCacheDir);
   if (automaticProjectConfig && usedConfigPath) {
     // Preserve the origin across config->env publication so consumers can
     // recheck trust at the actual spawn/install boundary.
@@ -832,46 +837,47 @@ const compactionKeys = ["compaction_trigger_ratio", "compaction_min_summary_char
 
 export function guardConfigFromEnv(env: NodeJS.ProcessEnv = process.env): GuardConfig {
   const defaults = buildDefaultConfig().guard;
-  const prefixes = parseStringArray(
-    env.QLING_GUARD_NETWORK_URL_FETCH_ALLOWED_URL_PREFIXES,
-    defaults.network.url_fetch.allowed_url_prefixes
-  );
-  const redactionPatterns = parseStringArray(
-    env.QLING_GUARD_REDACTION_PATTERNS,
-    defaults.redaction.patterns
-  );
+  const parseEnvBool = (raw: string | undefined, fb: boolean): boolean =>
+    raw === undefined ? fb : Boolean(parseEnvValue(raw, fb));
+  const parseEnvNum = (raw: string | undefined, fb: number): number =>
+    raw === undefined ? fb : (parseEnvValue(raw, fb) as number);
+  const parseEnvArr = (raw: string | undefined, fb: string[]): string[] =>
+    raw === undefined ? fb : (parseEnvValue(raw, fb) as string[]);
 
   return {
-    enabled: parseBoolean(env.QLING_GUARD_ENABLED, defaults.enabled),
+    enabled: parseEnvBool(env.QLING_GUARD_ENABLED, defaults.enabled),
     network: {
       url_fetch: {
-        allowed_url_prefixes: prefixes,
-        deny_private_ips: parseBoolean(
+        allowed_url_prefixes: parseEnvArr(
+          env.QLING_GUARD_NETWORK_URL_FETCH_ALLOWED_URL_PREFIXES,
+          defaults.network.url_fetch.allowed_url_prefixes
+        ),
+        deny_private_ips: parseEnvBool(
           env.QLING_GUARD_NETWORK_URL_FETCH_DENY_PRIVATE_IPS,
           defaults.network.url_fetch.deny_private_ips
         ),
-        follow_redirects: parseBoolean(
+        follow_redirects: parseEnvBool(
           env.QLING_GUARD_NETWORK_URL_FETCH_FOLLOW_REDIRECTS,
           defaults.network.url_fetch.follow_redirects
         ),
       },
     },
     redaction: {
-      enabled: parseBoolean(env.QLING_GUARD_REDACTION_ENABLED, defaults.redaction.enabled),
-      patterns: redactionPatterns,
+      enabled: parseEnvBool(env.QLING_GUARD_REDACTION_ENABLED, defaults.redaction.enabled),
+      patterns: parseEnvArr(env.QLING_GUARD_REDACTION_PATTERNS, defaults.redaction.patterns),
     },
     audit: {
       jsonl_path: env.QLING_GUARD_AUDIT_JSONL_PATH ?? defaults.audit.jsonl_path,
     },
     rate_limit: {
-      enabled: parseBoolean(env.QLING_GUARD_RATE_LIMIT_ENABLED, defaults.rate_limit.enabled),
-      max_per_minute: parseNumber(env.QLING_GUARD_RATE_LIMIT_MAX_PER_MINUTE, defaults.rate_limit.max_per_minute),
+      enabled: parseEnvBool(env.QLING_GUARD_RATE_LIMIT_ENABLED, defaults.rate_limit.enabled),
+      max_per_minute: parseEnvNum(env.QLING_GUARD_RATE_LIMIT_MAX_PER_MINUTE, defaults.rate_limit.max_per_minute),
     },
     content_filter: {
-      enabled: parseBoolean(env.QLING_GUARD_CONTENT_FILTER_ENABLED, defaults.content_filter.enabled),
-      pii_detection: parseBoolean(env.QLING_GUARD_CONTENT_FILTER_PII, defaults.content_filter.pii_detection),
-      injection_detection: parseBoolean(env.QLING_GUARD_CONTENT_FILTER_INJECTION, defaults.content_filter.injection_detection),
-      custom_patterns: parseStringArray(env.QLING_GUARD_CONTENT_FILTER_CUSTOM, defaults.content_filter.custom_patterns),
+      enabled: parseEnvBool(env.QLING_GUARD_CONTENT_FILTER_ENABLED, defaults.content_filter.enabled),
+      pii_detection: parseEnvBool(env.QLING_GUARD_CONTENT_FILTER_PII, defaults.content_filter.pii_detection),
+      injection_detection: parseEnvBool(env.QLING_GUARD_CONTENT_FILTER_INJECTION, defaults.content_filter.injection_detection),
+      custom_patterns: parseEnvArr(env.QLING_GUARD_CONTENT_FILTER_CUSTOM, defaults.content_filter.custom_patterns),
     },
     permissions: {
       default: resolvePermissionMode(
@@ -966,7 +972,7 @@ function buildEnvConfig(env: NodeJS.ProcessEnv, defaults: QlingConfig): Partial<
     setByPath(
       acc,
       "guard.content_filter.custom_patterns",
-      parseStringArray(
+      parseEnvValue(
         env.QLING_GUARD_CONTENT_FILTER_CUSTOM,
         defaults.guard.content_filter.custom_patterns
       )
@@ -1025,17 +1031,6 @@ function parseEnvValue(raw: string, defaultValue: unknown): unknown {
   return raw;
 }
 
-function parseBoolean(raw: string | undefined, fallback: boolean): boolean {
-  if (raw === undefined) return fallback;
-  return /^(1|true|yes|on)$/i.test(raw.trim());
-}
-
-function parseNumber(raw: string | undefined, fallback: number): number {
-  if (raw === undefined) return fallback;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : fallback;
-}
-
 function parsePermissionRules(
   raw: string | undefined,
   fallback: Array<{ tool_pattern: string; decision: "allow" | "deny" | "ask"; reason?: string; arg_pattern?: string }>
@@ -1069,25 +1064,6 @@ function parsePermissionRules(
     // ignore
   }
   return fallback;
-}
-
-function parseStringArray(raw: string | undefined, fallback: string[]): string[] {
-  if (!raw) return fallback;
-  const trimmed = raw.trim();
-  if (trimmed.startsWith("[")) {
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (Array.isArray(parsed)) {
-        return parsed.map((v) => String(v)).filter(Boolean);
-      }
-    } catch {
-      return fallback;
-    }
-  }
-  return trimmed
-    .split(",")
-    .map((v) => v.trim())
-    .filter(Boolean);
 }
 
 function resolvePermissionMode(
@@ -1171,13 +1147,20 @@ function applyCliOverrides(config: QlingConfig, cli: CliGlobalOptions): QlingCon
   return next;
 }
 
-function normalizeRuntimeRoots(config: QlingConfig): void {
+function isPathInsideDir(targetPath: string, rootDir: string): boolean {
+  const normTarget = process.platform === "win32" ? targetPath.toLowerCase() : targetPath;
+  const normRoot = process.platform === "win32" ? rootDir.toLowerCase() : rootDir;
+  const rel = path.relative(normRoot, normTarget);
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+}
+
+function normalizeRuntimeRoots(config: QlingConfig, preserveExplicitCacheDir = false): void {
   config.runtime.file_state_dir = path.resolve(config.runtime.file_state_dir);
   config.runtime.file_cache_dir = path.resolve(config.runtime.file_cache_dir);
   if (config.runtime.workspace_dir) {
     config.runtime.workspace_dir = path.resolve(config.runtime.workspace_dir);
   }
-  if (!config.runtime.file_cache_dir.startsWith(config.runtime.file_state_dir)) {
+  if (!preserveExplicitCacheDir && !isPathInsideDir(config.runtime.file_cache_dir, config.runtime.file_state_dir)) {
     config.runtime.file_cache_dir = path.join(config.runtime.file_state_dir, "cache");
   }
 }

@@ -633,6 +633,7 @@ export class FullscreenRenderer {
   >();
   private streamBlockCache = new Map<string, string[]>();
   private bodyCacheByWidth = new Map<number, BodyCacheRecord>();
+  private lastThemeId: ThemeId = getActiveThemeId();
   private streamRenderTimer: NodeJS.Timeout | null = null;
   private streamRenderPending = false;
   private lastStreamRenderAt = 0;
@@ -770,9 +771,22 @@ export class FullscreenRenderer {
     this.render(true);
   }
 
+  private invalidateThemeCachesIfChanged(): boolean {
+    const current = getActiveThemeId();
+    if (current === this.lastThemeId) return false;
+    this.lastThemeId = current;
+    this.entryRenderCache = new WeakMap();
+    this.prefixCacheByWidth.clear();
+    this.streamBlockCache.clear();
+    this.bodyCacheByWidth.clear();
+    this.previous = [];
+    return true;
+  }
+
   updateChrome(patch: Partial<FullscreenChrome>): void {
     this.chrome = { ...this.chrome, ...patch };
-    this.render(false, true);
+    const themeChanged = this.invalidateThemeCachesIfChanged();
+    this.render(themeChanged, true);
   }
 
   setInput(value: string, placeholder?: string, cursorIndex = value.length): void {
@@ -1856,6 +1870,7 @@ private decorateScrollbar(
 
   private render(force = false, refreshChrome = false): void {
     if (!this.active) return;
+    if (this.invalidateThemeCachesIfChanged()) force = true;
     if (force) this.clearStreamRenderTimer();
     const lines = this.compose();
     const fixedRows = new Set<number>();
