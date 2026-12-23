@@ -409,6 +409,11 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
                   ? "computerUse"
                   : "models"
             }
+            onSectionChange={(sec) =>
+              wb.setActiveView(
+                sec === "approvals" ? "approvals" : sec === "computerUse" ? "computerUse" : "settings",
+              )
+            }
             approvalsSlot={
               <div className="approvals-shell">
                 <GovernancePanel

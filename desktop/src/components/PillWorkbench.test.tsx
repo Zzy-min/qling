@@ -168,8 +168,9 @@ describe("Stitch Option 2 Zero-Sidebar Pill Workbench", () => {
     expect(totalCssLines).toBeLessThan(4700);
   });
 
-  it("SettingsCenter organizes left navigation into 3 clear groups", () => {
+  it("SettingsCenter organizes left navigation into 3 clear groups and reports section changes", () => {
     const mockClient = { rpc: vi.fn(async () => ({})) } as unknown as DesktopBridgeClient;
+    const onSectionChange = vi.fn();
     render(
       <SettingsCenter
         client={mockClient}
@@ -179,6 +180,7 @@ describe("Stitch Option 2 Zero-Sidebar Pill Workbench", () => {
         density="comfortable"
         approvalsSlot={<div>Approvals</div>}
         computerUseSlot={<div>CUA</div>}
+        onSectionChange={onSectionChange}
         onSettingsUpdated={vi.fn()}
         onChangeTheme={vi.fn()}
         onChangeFontScale={vi.fn()}
@@ -191,5 +193,13 @@ describe("Stitch Option 2 Zero-Sidebar Pill Workbench", () => {
     expect(screen.getByTestId("settings-group-core")).toBeTruthy();
     expect(screen.getByTestId("settings-group-governance")).toBeTruthy();
     expect(screen.getByTestId("settings-group-system")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("settings-tab-approvals"));
+    expect(onSectionChange).toHaveBeenCalledWith("approvals");
+
+    const desktopSrc = path.resolve(__dirname, "..");
+    const appCss = fs.readFileSync(path.join(desktopSrc, "styles", "app.css"), "utf8");
+    expect(appCss).toContain(".approvals-embedded { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }");
+    expect(appCss).toContain("padding: 12px 24px;");
   });
 });

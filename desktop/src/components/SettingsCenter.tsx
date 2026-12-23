@@ -40,6 +40,7 @@ interface SettingsCenterProps {
   visibleModels?: string[] | null;
   onChangeVisibleModels?: (next: string[] | null) => void;
   initialSection?: SettingsSection;
+  onSectionChange?: (section: SettingsSection) => void;
   approvalsSlot?: React.ReactNode;
   computerUseSlot?: React.ReactNode;
 }
@@ -62,6 +63,7 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
   visibleModels = null,
   onChangeVisibleModels,
   initialSection,
+  onSectionChange,
   approvalsSlot,
   computerUseSlot,
 }) => {
@@ -327,7 +329,10 @@ export const SettingsCenter: React.FC<SettingsCenterProps> = ({
                   className={`nav-item ${section === item.id ? "active" : ""}`}
                   data-testid={`settings-tab-${item.id}`}
                   aria-current={section === item.id ? "page" : undefined}
-                  onClick={() => setSection(item.id)}
+                  onClick={() => {
+                    setSection(item.id);
+                    onSectionChange?.(item.id);
+                  }}
                 >
                   <span className="nav-item-label">{item.label}</span>
                 </button>
