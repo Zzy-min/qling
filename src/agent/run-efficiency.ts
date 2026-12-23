@@ -1678,7 +1678,7 @@ export class RunEfficiencyGuard {
       value: 0,
     });
     if (!signal) return null;
-    this.lastStallKind = signal.code === "NO_PROGRESS_HALT" ? "zero_novel_info" : "zero_novel_info";
+    this.lastStallKind = "zero_novel_info";
     return {
       ...signal,
       domain: this.activeDomain,

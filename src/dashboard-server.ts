@@ -2,6 +2,7 @@ import * as http from "node:http";
 import { createHash } from "node:crypto";
 import { open, readdir, readFile, stat } from "node:fs/promises";
 import * as path from "node:path";
+import { resolveDaemonPort } from "./config.js";
 
 import type { AgentLoop } from "./agent-loop.js";
 import { buildDashboardTasks } from "./dashboard/model.js";
@@ -883,8 +884,7 @@ export class DashboardServer {
   }
 
   private daemonUrl(): string {
-    const port = Number(process.env.QLING_DAEMON_PORT) || 9998;
-    return `http://127.0.0.1:${port}`;
+    return `http://127.0.0.1:${resolveDaemonPort()}`;
   }
 
   private actionLabel(action: string): string {

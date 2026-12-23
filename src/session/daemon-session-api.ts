@@ -3,14 +3,14 @@ import axios, { AxiosInstance } from "axios";
 import type { SessionTask } from "./session-scheduler.js";
 import type { SessionGoalState } from "./session-goal-manager.js";
 import { daemonAuthHeaders } from "../daemon-security.js";
+import { resolveDaemonPort } from "../config.js";
 
 export class DaemonSessionApi {
   private readonly client: AxiosInstance;
 
   constructor(baseUrl?: string) {
-    const port = process.env.QLING_DAEMON_PORT || "9998";
     this.client = axios.create({
-      baseURL: baseUrl ?? `http://127.0.0.1:${port}`,
+      baseURL: baseUrl ?? `http://127.0.0.1:${resolveDaemonPort()}`,
       timeout: 3_000,
       headers: daemonAuthHeaders(),
     });

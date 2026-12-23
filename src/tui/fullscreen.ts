@@ -132,7 +132,6 @@ export function resolveTuiMode(
     capabilities.columns >= 80 &&
     capabilities.rows >= 24;
   if (mode === "classic") return "classic";
-  if (mode === "fullscreen") return capable ? "fullscreen" : "classic";
   return capable ? "fullscreen" : "classic";
 }
 
@@ -721,7 +720,7 @@ export class FullscreenRenderer {
     const hadPending = this.streamRenderPending;
     this.clearStreamRenderTimer();
     if (hadPending && !skipRender && this.active) {
-      this.lastStreamRenderAt = Date.now();
+      this.lastStreamRenderAt = this.now().getTime();
       this.render();
     }
   }
@@ -893,7 +892,7 @@ export class FullscreenRenderer {
     if (previous?.kind === "assistant" && previous.streaming) {
       this.entries[this.entries.length - 1] = { kind: "assistant", text, streaming: true };
       this.entriesRevision += 1;
-      const now = Date.now();
+      const now = this.now().getTime();
       const elapsed = now - this.lastStreamRenderAt;
       if (elapsed >= 16) {
         this.clearStreamRenderTimer();
@@ -906,7 +905,7 @@ export class FullscreenRenderer {
             this.streamRenderTimer = null;
             if (!this.streamRenderPending) return;
             this.streamRenderPending = false;
-            this.lastStreamRenderAt = Date.now();
+            this.lastStreamRenderAt = this.now().getTime();
             if (this.active) this.render();
           }, Math.max(1, 16 - elapsed));
           this.streamRenderTimer.unref?.();
@@ -916,7 +915,7 @@ export class FullscreenRenderer {
     }
     this.clearStreamRenderTimer();
     this.streamBlockCache.clear();
-    this.lastStreamRenderAt = Date.now();
+    this.lastStreamRenderAt = this.now().getTime();
     this.append({ kind: "assistant", text, streaming: true });
   }
 
@@ -1558,10 +1557,6 @@ handleMouse(event: FullscreenMouseEvent): boolean {
     }
     this.bodyCacheByWidth.set(width, record);
     return record;
-  }
-
-  private buildBody(width: number): string[] {
-    return this.buildBodyWithPlain(width).styledLines;
   }
 
 private decorateScrollbar(

@@ -9,7 +9,7 @@ import { MissionManager } from "./mission/manager.js";
 import { TaskRunner } from "./utils/task-graph.js";
 import type { Mission, MissionPriority } from "./mission/types.js";
 import { AgentLoop } from "./agent-loop.js";
-import { loadQlingConfig, applyConfigToProcessEnv } from "./config.js";
+import { loadQlingConfig, applyConfigToProcessEnv, DEFAULT_STATE_DIR, resolveDaemonPort } from "./config.js";
 import * as path from "path";
 import * as os from "os";
 import * as fs from "fs";
@@ -50,8 +50,6 @@ import {
   resolveDaemonBodyLimit,
 } from "./daemon-security.js";
 
-const HOME_DIR = os.homedir();
-const DEFAULT_STATE_DIR = path.join(HOME_DIR, ".qling");
 const VALID_MISSION_PRIORITIES = new Set<MissionPriority>(["low", "normal", "high", "critical"]);
 
 function createDaemonValidationError(message: string): Error & { statusCode: number; code: string } {
@@ -432,10 +430,6 @@ export class DaemonMissionScheduler {
     return runnable;
   }
 
-  getInFlightIds(): string[] {
-    return [...this.activePromises.keys()];
-  }
-
   async waitForIdle(): Promise<void> {
     while (this.activePromises.size > 0) {
       await Promise.allSettled([...this.activePromises.values()]);
@@ -457,7 +451,7 @@ function loadEnv() {
     dir = parent;
   }
   // 2. 全局配置
-  const globalEnv = path.join(HOME_DIR, ".qling", ".env");
+  const globalEnv = path.join(os.homedir(), ".qling", ".env");
   if (fs.existsSync(globalEnv)) {
     dotenv.config({ path: globalEnv });
   }
@@ -483,7 +477,7 @@ async function main() {
     log: (message) => console.log(`[qlingd] ${message}`),
   });
 
-  const PORT = Number(process.env.QLING_DAEMON_PORT) || 9998;
+  const PORT = resolveDaemonPort();
   const { host: HOST, authEnabled } = resolveDaemonBinding();
   const bodyLimit = resolveDaemonBodyLimit();
   const bearerToken = authEnabled ? await getOrCreateDaemonToken(stateDir) : "";

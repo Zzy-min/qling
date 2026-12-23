@@ -553,7 +553,7 @@ function freshVerificationEvidence(
 ): Map<VerificationKind, ToolExecutionEvidenceItem> {
   const latest = new Map<VerificationKind, ToolExecutionEvidenceItem>();
   for (const item of items) {
-    if (item.mutation || MUTATION_TOOLS.has(item.tool)) latest.clear();
+    if (!item.failed && (item.mutation || MUTATION_TOOLS.has(item.tool))) latest.clear();
     if (item.tool !== "bash" && item.tool !== "verify") continue;
     if (item.verificationKind === "deliverable") {
       latest.set("deliverable", item);
@@ -1038,10 +1038,7 @@ function evaluateAuditedResult(input: ResultEvaluationInput, claimAuditFindings:
         evidence.some((e) => e.startsWith("file_created:") || e.startsWith("file_updated:")))
     ) {
       completionStatus = "completed_unverified";
-    } else if (successfulTools.length > 0) {
-      completionStatus = "completed_unverified";
     } else {
-      // Pure conversational / general QA turn without tool calls
       completionStatus = "completed_unverified";
     }
   }

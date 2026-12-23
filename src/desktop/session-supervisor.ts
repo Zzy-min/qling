@@ -11,7 +11,7 @@ import * as path from "node:path";
 import axios from "axios";
 
 import { AgentLoop, type LlmSessionPatch } from "../agent-loop.js";
-import { applyConfigToProcessEnv, loadQlingConfig, type QlingConfig } from "../config.js";
+import { applyConfigToProcessEnv, loadQlingConfig, resolveDaemonPort, type QlingConfig } from "../config.js";
 import {
   SidebarBrowserBridge,
   type SidebarBrowserDriver,
@@ -1812,7 +1812,7 @@ export class DesktopSessionSupervisor {
         const active = await this.ensureInitialSession();
         const sessionId =
           typeof params.sessionId === "string" && params.sessionId ? params.sessionId : active.sessionId;
-        const daemonPort = Number(process.env.QLING_DAEMON_PORT) || 9998;
+        const daemonPort = resolveDaemonPort();
         const forwarded = await this.tryForwardMissionToDaemon(
           `http://127.0.0.1:${daemonPort}/missions`,
           { name, description, sessionId },
@@ -1845,7 +1845,7 @@ export class DesktopSessionSupervisor {
         if (!["pause", "resume", "cancel", "retry"].includes(action)) {
           throw new Error(`不支持的 Mission 动作：${action}`);
         }
-        const daemonPort = Number(process.env.QLING_DAEMON_PORT) || 9998;
+        const daemonPort = resolveDaemonPort();
         const forwarded = await this.tryForwardMissionToDaemon(
           `http://127.0.0.1:${daemonPort}/missions/${encodeURIComponent(id)}/${action}`,
           {},

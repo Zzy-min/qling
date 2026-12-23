@@ -1,14 +1,14 @@
 import { SlashCommand } from "./types.js";
 import axios from "axios";
 import { daemonAuthHeaders } from "../daemon-security.js";
+import { resolveDaemonPort } from "../config.js";
 
 export const detachCommand: SlashCommand = {
   name: "/detach",
   description: "将当前任务脱离终端在后台运行 (v0.5 M3)",
   usage: "/detach",
   execute: async (_args, context) => {
-    const DAEMON_PORT = process.env.QLING_DAEMON_PORT || "9998";
-    const endpoint = `http://localhost:${DAEMON_PORT}/missions`;
+    const endpoint = `http://localhost:${resolveDaemonPort()}/missions`;
 
     context.writeLine("");
     context.writeLine("🚀 【正在尝试后台脱离...】");

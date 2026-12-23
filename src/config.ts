@@ -299,8 +299,17 @@ export interface LoadedConfig {
 export type { LlmFieldSource, LlmFieldSources };
 
 const HOME = os.homedir();
-const DEFAULT_STATE_DIR = path.join(HOME, ".qling");
+export const DEFAULT_STATE_DIR = path.join(HOME, ".qling");
 const DEFAULT_CACHE_DIR = path.join(DEFAULT_STATE_DIR, "cache");
+export const DEFAULT_DAEMON_PORT = 9998;
+
+/** Parse QLING_DAEMON_PORT safely into a valid TCP port (1–65535), falling back to 9998. */
+export function resolveDaemonPort(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.QLING_DAEMON_PORT?.trim();
+  if (!raw || !/^\d+$/.test(raw)) return DEFAULT_DAEMON_PORT;
+  const parsed = Number.parseInt(raw, 10);
+  return parsed >= 1 && parsed <= 65535 ? parsed : DEFAULT_DAEMON_PORT;
+}
 
 export function buildDefaultConfig(): QlingConfig {
   return {
@@ -773,7 +782,7 @@ export function applyConfigToProcessEnv(config: QlingConfig): void {
   process.env.QLING_JSON_HOOKS_WORKSPACE_DIR = config.hooks?.workspace_dir ?? config.runtime.workspace_dir ?? "";
   process.env.QLING_JSON_HOOKS_TIMEOUT_MS = String(config.hooks?.timeout_ms ?? 5000);
   process.env.QLING_JSON_HOOKS_MAX_OUTPUT_BYTES = String(config.hooks?.max_output_bytes ?? 16 * 1024);
-  process.env.QLING_TRUST_ALL_WORKSPACES = String(config.trust?.all_workspaces === true || isTrustAllWorkspacesEnv(process.env));
+  process.env.QLING_TRUST_ALL_WORKSPACES = String(config.trust?.all_workspaces === true || isTrustAllWorkspaces(process.env));
 
   const guard = config.guard;
   publish("guard", guard, "enabled");
@@ -873,8 +882,6 @@ export function guardConfigFromEnv(env: NodeJS.ProcessEnv = process.env): GuardC
     },
   };
 }
-
-const isTrustAllWorkspacesEnv = isTrustAllWorkspaces;
 
 /** Project and ad-hoc config files cannot opt the process into trusting every workspace. */
 function configRequestsTrustAll(value: Partial<QlingConfig>): boolean {

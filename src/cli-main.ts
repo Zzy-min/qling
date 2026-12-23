@@ -32,7 +32,7 @@ import {
   writeHeadlessLine,
 } from "./cli/headless-json.js";
 import { runBootstrap } from "./cli/bootstrap.js";
-import { applyConfigToProcessEnv, loadQlingConfig } from "./config.js";
+import { applyConfigToProcessEnv, loadQlingConfig, resolveDaemonPort } from "./config.js";
 import { buildToolRegistry } from "./tools/index.js";
 import { runSetup } from "./cli/setup.js";
 import { prepareStartupConnection } from "./cli/first-run.js";
@@ -304,8 +304,8 @@ async function createStandaloneMissionManager(stateDir: string): Promise<Mission
   return manager;
 }
 
-function daemonRequestOptions(stateDir: string, timeout = 2_000) {
-  return { timeout, maxRedirects: 0, proxy: false as const, headers: daemonAuthHeaders(stateDir) };
+function daemonRequestOptions(stateDir: string) {
+  return { timeout: 2_000, maxRedirects: 0, proxy: false as const, headers: daemonAuthHeaders(stateDir) };
 }
 
 async function buildMissionReader(
@@ -401,7 +401,7 @@ export async function runCli(decision: CliResolutionOk) {
   const originalMcpServersEnv = process.env.QLING_MCP_SERVERS;
   applyConfigToProcessEnv(loaded.config);
   const stateDir = loaded.config.runtime.file_state_dir;
-  const DAEMON_PORT = process.env.QLING_DAEMON_PORT || "9998";
+  const DAEMON_PORT = String(resolveDaemonPort());
   const daemonUrl = `http://localhost:${DAEMON_PORT}`;
   let standaloneMissionManagerPromise: Promise<MissionManager> | null = null;
   const getStandaloneMissionManager = async (): Promise<MissionManager> => {
@@ -565,7 +565,7 @@ export async function runCli(decision: CliResolutionOk) {
     const sub = normalizeMemorySubcommand(rawSub);
     try {
       if (sub === "list") {
-        const count = rawSub && normalizeMemorySubcommand(rawSub) === "list" ? memoryArgs[0] : rawSub;
+        const count = sub === "list" ? memoryArgs[0] : rawSub;
         const report = await buildLocalMemoryReport(stateDir, {
           count: parseMemoryReportCount(count),
         });
@@ -616,7 +616,7 @@ export async function runCli(decision: CliResolutionOk) {
         return;
       }
       if (sub !== "reindex") {
-        console.error("用法: qling memory status [count] | list [count] | search <query> [count] | sources | practices [count] | graph [count] | show <id> | reindex [--full]");
+        console.error("用法: qling memory status [count] | list [count] | search <query> [count] | sources | practices [count] | graph [count] | show <id> | reindex");
         process.exit(1);
       }
     } catch (err) {
@@ -819,7 +819,7 @@ export async function runCli(decision: CliResolutionOk) {
     const [sub] = decision.subArgs;
     const daemonOptions = {
       stateDir: process.env.QLING_FILE_STATE_DIR || loaded.config.runtime.file_state_dir || path.join(os.homedir(), ".qling"),
-      port: Number(process.env.QLING_DAEMON_PORT || "9998"),
+      port: resolveDaemonPort(),
       daemonEntry: path.join(DIST_DIR, "daemon.js"),
       cwd: process.cwd(),
       env: process.env,
@@ -1223,7 +1223,7 @@ export async function runCli(decision: CliResolutionOk) {
         console.error("✅ 索引重建完成");
         return;
       }
-      console.error("用法: qling memory reindex [--full]");
+      console.error("用法: qling memory reindex");
       process.exit(1);
     }
 

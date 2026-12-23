@@ -1287,25 +1287,35 @@ async function executePreparedToolsScoped(
       ...(efficiencyRedirect ? { redirected: true } : {}),
       actionFingerprint,
       ...(progressKind
-        ? {
-            progressKind,
-            evidenceFingerprint: typeof verificationMeta?.normalizedFingerprint === "string"
-              ? verificationMeta.normalizedFingerprint
-              : `${tc.name}:${createHash("sha256").update(normalizeEvidenceOutput(result.output)).digest("hex")}`,
-            ...(typeof tc.arguments.root_cause_id === "string" && tc.arguments.root_cause_id.trim()
-              ? { rootCauseId: tc.arguments.root_cause_id.trim() }
-              : {}),
-            ...(progressKind === "verification_delta"
-              ? {
-                  verifierId: typeof verificationMeta?.commandId === "string" ? verificationMeta.commandId : actionFingerprint,
-                  mutationId: typeof verificationMeta?.mutationId === "string" ? verificationMeta.mutationId : undefined,
-                  verificationBaseFingerprint: typeof verificationMeta?.verificationBaseFingerprint === "string" ? verificationMeta.verificationBaseFingerprint : undefined,
-                  workspaceFingerprint: typeof verificationMeta?.workspaceFingerprint === "string" ? verificationMeta.workspaceFingerprint : undefined,
-                  ...(verificationMeta?.verdict === "pass" || verificationMeta?.verdict === "fail" || verificationMeta?.verdict === "blocked"
-                    ? { verificationVerdict: verificationMeta.verdict } : {}),
-                }
-              : {}),
-          }
+        ? (() => {
+            const normalizedEvidence =
+              typeof verificationMeta?.normalizedFingerprint === "string"
+                ? verificationMeta.normalizedFingerprint
+                : normalizeEvidenceOutput(result.output);
+            const evidenceFingerprint =
+              typeof verificationMeta?.normalizedFingerprint === "string"
+                ? verificationMeta.normalizedFingerprint
+                : normalizedEvidence.length > 0
+                  ? `${tc.name}:${createHash("sha256").update(normalizedEvidence).digest("hex")}`
+                  : undefined;
+            return {
+              progressKind,
+              ...(evidenceFingerprint ? { evidenceFingerprint } : {}),
+              ...(typeof tc.arguments.root_cause_id === "string" && tc.arguments.root_cause_id.trim()
+                ? { rootCauseId: tc.arguments.root_cause_id.trim() }
+                : {}),
+              ...(progressKind === "verification_delta"
+                ? {
+                    verifierId: typeof verificationMeta?.commandId === "string" ? verificationMeta.commandId : actionFingerprint,
+                    mutationId: typeof verificationMeta?.mutationId === "string" ? verificationMeta.mutationId : undefined,
+                    verificationBaseFingerprint: typeof verificationMeta?.verificationBaseFingerprint === "string" ? verificationMeta.verificationBaseFingerprint : undefined,
+                    workspaceFingerprint: typeof verificationMeta?.workspaceFingerprint === "string" ? verificationMeta.workspaceFingerprint : undefined,
+                    ...(verificationMeta?.verdict === "pass" || verificationMeta?.verdict === "fail" || verificationMeta?.verdict === "blocked"
+                      ? { verificationVerdict: verificationMeta.verdict } : {}),
+                  }
+                : {}),
+            };
+          })()
         : {}),
       failureFingerprint: result.is_error && !efficiencyRedirect
         ? normalizeFailureFingerprint({

@@ -696,15 +696,6 @@ export class ContextCompactor {
     this.promptCache = envelope;
   }
 
-  /** 会话级熔断状态（供调用方观测/测试）。 */
-  getCompactionState(): { consecutiveFailures: number; breakerOpen: boolean; breakerThreshold: number } {
-    return {
-      consecutiveFailures: this.consecutiveFailures,
-      breakerOpen: this.isBreakerOpen(),
-      breakerThreshold: this.breakerThreshold,
-    };
-  }
-
   /** 会话重置时清零连续失败计数，恢复 LLM 摘要尝试。 */
   resetBreaker(): void {
     this.consecutiveFailures = 0;
@@ -1035,17 +1026,6 @@ export class ContextCompactor {
         createdAt: Date.now(),
       },
     };
-  }
-
-  // 精简超长工具结果
-  trimToolResult(msg: Message): Message {
-    if (msg.role !== "tool") return msg;
-    const MAX_TOOL_OUTPUT = 800;
-    if (msg.content.length <= MAX_TOOL_OUTPUT) return msg;
-
-    const trimmed =
-      msg.content.slice(0, MAX_TOOL_OUTPUT) + "\n...（已截断）";
-    return { ...msg, content: trimmed };
   }
 
   // 扫描上下文中的冲突（供 AgentLoop 主动警告）
