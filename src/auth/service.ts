@@ -293,6 +293,14 @@ export function createAuthService(deps: Dependencies = {}) {
       await persist(dir, s);
       await retireSecret(dir, e?.credentialFile);
     });
+  const deactivateActiveConnection = async (dir: string): Promise<boolean> =>
+    locked(resolve(dir), async () => {
+      const s = await read(dir);
+      if (!s.activeId) return false;
+      s.activeId = null;
+      await persist(dir, s);
+      return true;
+    });
   return {
     loadActiveProfile,
     inspectActiveConnection,
@@ -301,6 +309,7 @@ export function createAuthService(deps: Dependencies = {}) {
     loginChatGpt,
     loginGrok,
     logoutProfile,
+    deactivateActiveConnection,
   };
 }
 const service = createAuthService();
@@ -312,4 +321,5 @@ export const {
   loginChatGpt,
   loginGrok,
   logoutProfile,
+  deactivateActiveConnection,
 } = service;

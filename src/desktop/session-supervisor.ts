@@ -62,9 +62,11 @@ import {
   DesktopChannel,
   summarizeToolArguments,
 } from "./channel.js";
+import { deactivateActiveConnection } from "../auth/service.js";
+import { isManagedProvider } from "../providers/managed-auth.js";
 import {
   buildSanitizedSettingsSnapshot,
-  persistProviderEnvFile,
+  persistActiveModelSelectionEnvFile,
 } from "./env-settings.js";
 import { isDesktopMainSession } from "./session-history.js";
 import type {
@@ -1751,6 +1753,17 @@ export class DesktopSessionSupervisor {
           model,
           ...(credential.apiKey !== undefined ? { apiKey: credential.apiKey } : {}),
         });
+        await enqueueFileOperation(this.envFile, async () => {
+          await persistActiveModelSelectionEnvFile(this.envFile, applied);
+          if (!isManagedProvider(applied.provider)) {
+            await deactivateActiveConnection(this.stateDir);
+          }
+        });
+        if (this.loadedConfig) {
+          this.loadedConfig.llm.provider = applied.provider;
+          this.loadedConfig.llm.endpoint = applied.endpoint;
+          this.loadedConfig.llm.model = applied.model;
+        }
         await this.broadcastSessionList();
         return {
           ...applied,

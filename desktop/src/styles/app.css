@@ -555,6 +555,7 @@ select:focus-visible,
 }
 
 .msg-group:hover .msg-actions { opacity: 1; }
+.msg-actions-assistant { align-self: flex-start; margin-top: 2px; }
 
 .text-btn {
   height: 24px;

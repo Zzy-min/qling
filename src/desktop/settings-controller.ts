@@ -35,7 +35,8 @@ import {
   buildLocalPermissionsReport,
   explainLocalPermissionDecision,
 } from "../permissions-report.js";
-import { managedRequestHeaders } from "../providers/managed-auth.js";
+import { deactivateActiveConnection } from "../auth/service.js";
+import { isManagedProvider, managedRequestHeaders } from "../providers/managed-auth.js";
 import { isHttpEndpoint, normalizeLlmEndpoint } from "../providers/resolve-llm.js";
 import { listSkills } from "../skills/registry.js";
 import { getSkillDirs } from "../tools/skill.js";
@@ -139,6 +140,15 @@ export async function dispatchDesktopControlRpc(
         const agents = ctx.getAgents();
         for (const a of agents) a.validateLlmSessionPatch(patch);
         await persistProviderEnvFile(ctx.envFile, patch);
+        if (!isManagedProvider(provider)) {
+          await deactivateActiveConnection(ctx.stateDir);
+        }
+        if (ctx.loadedConfig) {
+          ctx.loadedConfig.llm.provider = provider;
+          ctx.loadedConfig.llm.endpoint = endpoint;
+          ctx.loadedConfig.llm.model = model;
+          if (apiKey) ctx.loadedConfig.llm.api_key = apiKey;
+        }
         for (const a of agents) a.applyLlmSession(patch);
       });
       await ctx.broadcastSessionList();

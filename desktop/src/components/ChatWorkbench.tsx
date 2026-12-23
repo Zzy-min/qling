@@ -253,34 +253,6 @@ const ChatMessageRow: React.FC<{
                 </span>
               ) : null}
             </div>
-            {msg.status !== "streaming" ? (
-              <div className="msg-actions">
-                {msg.content ? (
-                  <button type="button" className="text-btn" onClick={() => onCopy(msg)}>
-                    <IconCopy size={12} /> {copied ? "已复制" : "复制"}
-                  </button>
-                ) : null}
-                {isLast && !isRunning ? (
-                  <>
-                    <button
-                      type="button"
-                      className="text-btn"
-                      data-testid="regenerate-btn"
-                      onClick={() => void onRegenerate()}
-                    >
-                      <IconRefresh size={12} /> 重新生成
-                    </button>
-                    <button
-                      type="button"
-                      className="text-btn"
-                      onClick={() => void onRewind(1)}
-                    >
-                      回退本轮
-                    </button>
-                  </>
-                ) : null}
-              </div>
-            ) : null}
           </div>
 
           {msg.progressText ? <ProgressBlock content={msg.progressText} /> : null}
@@ -320,6 +292,35 @@ const ChatMessageRow: React.FC<{
           {msg.status === "canceled" ? (
             <div className="notice-banner" style={{ color: "var(--text-secondary)" }}>
               本次任务已由用户中止。
+            </div>
+          ) : null}
+
+          {msg.status !== "streaming" && (Boolean(msg.content) || (isLast && !isRunning)) ? (
+            <div className="msg-actions msg-actions-assistant" data-testid="assistant-msg-actions">
+              {msg.content ? (
+                <button type="button" className="text-btn" onClick={() => onCopy(msg)}>
+                  <IconCopy size={12} /> {copied ? "已复制" : "复制"}
+                </button>
+              ) : null}
+              {isLast && !isRunning ? (
+                <>
+                  <button
+                    type="button"
+                    className="text-btn"
+                    data-testid="regenerate-btn"
+                    onClick={() => void onRegenerate()}
+                  >
+                    <IconRefresh size={12} /> 重新生成
+                  </button>
+                  <button
+                    type="button"
+                    className="text-btn"
+                    onClick={() => void onRewind(1)}
+                  >
+                    回退本轮
+                  </button>
+                </>
+              ) : null}
             </div>
           ) : null}
         </div>

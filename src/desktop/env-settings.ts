@@ -257,3 +257,69 @@ export async function persistModelRolesEnvFile(
   for (const key of removals) delete process.env[key];
   for (const [key, value] of updates.entries()) process.env[key] = value;
 }
+
+/**
+ * Persist an interactive provider/model selection to `.env` without wiping
+ * provider-scoped API keys (e.g. `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`).
+ * When switching providers, only the stale generic `QLING_LLM_API_KEY` and its
+ * owner tag are cleared so credentials cannot leak to a different endpoint.
+ */
+export async function persistActiveModelSelectionEnvFile(
+  envFilePath: string,
+  selection: {
+    provider: string;
+    model: string;
+    endpoint: string;
+  }
+): Promise<void> {
+  await mkdir(path.dirname(envFilePath), { recursive: true });
+  let existing = "";
+  try {
+    existing = await readFile(envFilePath, "utf8");
+  } catch {
+    existing = "";
+  }
+
+  const nextProvider = selection.provider.trim();
+  const previousProvider =
+    readEnvValue(existing, API_KEY_OWNER_KEY) ?? readEnvValue(existing, "QLING_LLM_PROVIDER");
+  const updates = new Map<string, string>([
+    ["QLING_LLM_PROVIDER", nextProvider],
+    ["QLING_LLM_MODEL", selection.model.trim()],
+    ["QLING_LLM_ENDPOINT", selection.endpoint.trim()],
+  ]);
+  const removals = new Set<string>();
+  if (previousProvider && previousProvider !== nextProvider) {
+    removals.add("QLING_LLM_API_KEY");
+    removals.add(API_KEY_OWNER_KEY);
+  }
+
+  const lines = existing ? existing.split(/\r?\n/) : [];
+  const written = new Set<string>();
+  const nextLines: string[] = [];
+  for (const line of lines) {
+    const match = /^\s*([A-Z0-9_]+)\s*=/.exec(line);
+    const key = match?.[1];
+    if (key && removals.has(key)) continue;
+    if (key && updates.has(key)) {
+      if (written.has(key)) continue;
+      written.add(key);
+      nextLines.push(`${key}=${escapeEnvValue(updates.get(key)!)}`);
+      continue;
+    }
+    nextLines.push(line);
+  }
+  for (const [key, value] of updates.entries()) {
+    if (!written.has(key)) {
+      nextLines.push(`${key}=${escapeEnvValue(value)}`);
+    }
+  }
+
+  const finalBody = nextLines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
+  const tmpPath = `${envFilePath}.${process.pid}.tmp`;
+  await writeFile(tmpPath, finalBody, { encoding: "utf8", mode: 0o600 });
+  await rename(tmpPath, envFilePath);
+
+  for (const key of removals) delete process.env[key];
+  for (const [key, value] of updates.entries()) process.env[key] = value;
+}

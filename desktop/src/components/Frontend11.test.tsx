@@ -282,6 +282,44 @@ describe("Qling Frontend 11.0 verification", () => {
     expect(onChangeMode).toHaveBeenCalledWith("agent");
   });
 
+  it("renders assistant message actions (copy/regenerate/rewind) below the assistant content", () => {
+    const { container } = render(
+      <ChatWorkbench
+        session={makeSession({
+          messages: [
+            { id: "u1", role: "user", content: "你好", timestamp: 1, status: "complete" },
+            { id: "a1", role: "assistant", content: "你好，我是轻灵。", timestamp: 2, status: "complete" },
+          ],
+        })}
+        presets={[]}
+        draft=""
+        onDraftChange={vi.fn()}
+        onSend={vi.fn(async () => true)}
+        onCancel={vi.fn(async () => {})}
+        onRegenerate={vi.fn(async () => {})}
+        onRewind={vi.fn(async () => {})}
+        onCompact={vi.fn(async () => {})}
+        onPickFiles={vi.fn(async () => [])}
+        onChangeMode={vi.fn(async () => {})}
+        onChangeModel={vi.fn(async () => {})}
+        onResolveApproval={vi.fn(async () => {})}
+        onRecoveryAction={vi.fn(async () => {})}
+        onOpenExternal={vi.fn()}
+        onOpenFile={vi.fn()}
+      />
+    );
+    const assistant = container.querySelector('[data-testid="chat-msg-assistant"]');
+    const contentEl = assistant?.querySelector(".md-content");
+    const actionsEl = screen.getByTestId("assistant-msg-actions");
+    expect(contentEl).toBeTruthy();
+    expect(
+      Boolean(contentEl && (contentEl.compareDocumentPosition(actionsEl) & Node.DOCUMENT_POSITION_FOLLOWING))
+    ).toBe(true);
+    expect(actionsEl.textContent).toContain("复制");
+    expect(actionsEl.textContent).toContain("重新生成");
+    expect(actionsEl.textContent).toContain("回退本轮");
+  });
+
   it("Qling Studio: TitleBar renders Ctrl+K on Windows and ⌘K on macOS", () => {
     const platformSpy = vi.spyOn(navigator, "platform", "get");
     platformSpy.mockReturnValue("Win32");
