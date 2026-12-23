@@ -36,9 +36,7 @@
   scrollbar-width: none;
 }
 
-.codex-inspector-tabs::-webkit-scrollbar {
-  display: none;
-}
+.codex-inspector-tabs::-webkit-scrollbar { display: none; }
 
 .codex-inspector-tab {
   height: 26px;
@@ -207,9 +205,7 @@
   color: var(--text-primary);
 }
 
-.codex-review-filter-input::placeholder {
-  color: var(--text-tertiary);
-}
+.codex-review-filter-input::placeholder { color: var(--text-tertiary); }
 
 .codex-diff-accordion {
   display: flex;
@@ -235,13 +231,9 @@
   transition: background var(--dur-fast);
 }
 
-.codex-diff-card.expanded .codex-diff-card-head {
-  border-bottom-color: var(--border-subtle);
-}
+.codex-diff-card.expanded .codex-diff-card-head { border-bottom-color: var(--border-subtle); }
 
-.codex-diff-card-head:hover {
-  background: var(--bg-surface-hover);
-}
+.codex-diff-card-head:hover { background: var(--bg-surface-hover); }
 
 .codex-diff-card-toggle {
   flex: 1;
@@ -344,9 +336,7 @@
   color: var(--diff-hunk-ink);
 }
 
-.codex-diff-table.sbs {
-  overflow-x: hidden;
-}
+.codex-diff-table.sbs { overflow-x: hidden; }
 
 .codex-diff-table.sbs .codex-diff-row.pair {
   display: grid;
@@ -365,9 +355,7 @@
   overflow-wrap: anywhere;
 }
 
-.codex-diff-sbs-cell[data-side="new"] {
-  border-right: none;
-}
+.codex-diff-sbs-cell[data-side="new"] { border-right: none; }
 
 .codex-diff-sbs-cell.add { background: var(--diff-add-bg); color: var(--diff-add-ink); }
 .codex-diff-sbs-cell.del { background: var(--diff-del-bg); color: var(--diff-del-ink); }
@@ -466,9 +454,7 @@
   transition: background var(--dur-fast), color var(--dur-fast);
 }
 
-.codex-seg-btn:hover {
-  color: var(--text-secondary);
-}
+.codex-seg-btn:hover { color: var(--text-secondary); }
 
 .codex-seg-btn.active {
   background: var(--accent-soft);
@@ -584,9 +570,7 @@
   padding-bottom: 0;
 }
 
-.codex-kv-key {
-  color: var(--text-tertiary);
-}
+.codex-kv-key { color: var(--text-tertiary); }
 
 .codex-kv-val {
   color: var(--text-primary);
@@ -598,9 +582,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .codex-ctx-fill {
-    transition: none !important;
-  }
+  .codex-ctx-fill { transition: none !important; }
 }
 
 /* ─── Fullscreen Inspector + Floating Chat Dock (Codex Style) ─── */
@@ -611,10 +593,6 @@
   border-left: none;
 }
 
-.codex-inspector.is-fullscreen .inspector-body {
-  padding-bottom: 164px;
-}
+.codex-inspector.is-fullscreen .inspector-body { padding-bottom: 164px; }
 
-.codex-inspector.is-fullscreen .inspector-body.flush {
-  padding-bottom: 0;
-}
+.codex-inspector.is-fullscreen .inspector-body.flush { padding-bottom: 0; }

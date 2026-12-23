@@ -7,7 +7,6 @@ import type { DesktopApprovalItem, DesktopSessionDetail } from "@protocol";
 import { ApprovalCard } from "./ApprovalCard";
 import { ChatWorkbench } from "./ChatWorkbench";
 import { CommandPalette } from "./CommandPalette";
-import { Sidebar } from "./Sidebar";
 import { TitleBar } from "./TitleBar";
 import { ApprovalsView } from "./ApprovalsView";
 import { SettingsCenter } from "./SettingsCenter";
@@ -180,27 +179,31 @@ describe("Qling Frontend 11.0 verification", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("Qling Studio v2: Sidebar streamlines primary nav while SettingsCenter mounts Approvals and Computer Use slots cleanly", () => {
+  it("Qling Studio v2: TitleBar pill nav streamlines primary views while SettingsCenter mounts Approvals and Computer Use slots cleanly", () => {
     const onSelectView = vi.fn();
     render(
-      <Sidebar
-        width={252}
+      <TitleBar
+        workspaceDir="D:\\Projects\\qling"
+        gitBranch="main"
+        sessionTitle="新对话"
+        runStatus="idle"
         activeView="chat"
-        sessions={[]}
-        activeSessionId=""
-        pendingApprovalCount={0}
-        activeMissionsCount={0}
-        changedFilesCount={0}
+        inspectorOpen={false}
+        inspectorBadgeCount={0}
+        theme="light"
+        resolvedTheme="light"
         onSelectView={onSelectView}
-        onNewSession={vi.fn()}
-        onSelectSession={vi.fn()}
-        onForkSession={vi.fn()}
-        onDeleteSession={vi.fn()}
+        onToggleInspector={vi.fn()}
+        onPickWorkspace={vi.fn()}
+        onToggleTheme={vi.fn()}
+        onOpenPalette={vi.fn()}
+        onNewWindow={vi.fn()}
       />
     );
     expect(screen.getByTestId("nav-chat")).toBeTruthy();
     expect(screen.getByTestId("nav-missions")).toBeTruthy();
     expect(screen.getByTestId("nav-files")).toBeTruthy();
+    expect(screen.getByTestId("nav-approvals")).toBeTruthy();
     expect(screen.getByTestId("nav-settings")).toBeTruthy();
     expect(screen.queryByTestId("nav-more-toggle")).toBeNull();
 

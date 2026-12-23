@@ -43,13 +43,9 @@
   border-radius: 6px;
 }
 
-.cua-live-canvas.compact .cua-live-img {
-  max-height: 260px;
-}
+.cua-live-canvas.compact .cua-live-img { max-height: 260px; }
 
-.cua-live-canvas.full .cua-live-img {
-  max-height: 68vh;
-}
+.cua-live-canvas.full .cua-live-img { max-height: 68vh; }
 
 .cua-live-overlay-svg {
   position: absolute;
@@ -80,19 +76,13 @@
   }
 }
 
-.cua-click-ripple {
-  animation: cua-ripple-expand 750ms ease-out forwards;
-}
+.cua-click-ripple { animation: cua-ripple-expand 750ms ease-out forwards; }
 
 @keyframes cua-drag-dash {
-  to {
-    stroke-dashoffset: -24;
-  }
+  to { stroke-dashoffset: -24; }
 }
 
-.cua-drag-line {
-  animation: cua-drag-dash 700ms linear infinite;
-}
+.cua-drag-line { animation: cua-drag-dash 700ms linear infinite; }
 
 /* Floating Keystroke / Text HUD pill */
 .cua-live-hud-pill {
@@ -168,9 +158,7 @@
   transition: width 180ms ease, transform 180ms ease;
 }
 
-.cua-pip-dock.expanded {
-  width: 488px;
-}
+.cua-pip-dock.expanded { width: 488px; }
 
 .cua-pip-pill {
   position: fixed;
@@ -191,9 +179,7 @@
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.36);
 }
 
-.cua-pip-pill:hover {
-  border-color: rgba(16, 185, 129, 0.72);
-}
+.cua-pip-pill:hover { border-color: rgba(16, 185, 129, 0.72); }
 
 .cua-pip-header {
   display: flex;
@@ -220,9 +206,7 @@
   text-overflow: ellipsis;
 }
 
-.cua-pip-body {
-  padding: 8px;
-}
+.cua-pip-body { padding: 8px; }
 
 .cua-pip-footer {
   display: flex;

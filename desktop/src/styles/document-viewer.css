@@ -469,14 +469,10 @@
   padding-bottom: 4px;
 }
 
-.doc-ast-h2 {
-  font-size: 14.5px;
-}
+.doc-ast-h2 { font-size: 14.5px; }
 
 .doc-ast-h3,
-.doc-ast-h4 {
-  font-size: 13px;
-}
+.doc-ast-h4 { font-size: 13px; }
 
 .doc-ast-p {
   margin: 0;

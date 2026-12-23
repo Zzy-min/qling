@@ -69,13 +69,22 @@ export interface ToastNotice {
   text: string;
 }
 
-function sidebarSize(width: number) {
-  return Number.isFinite(width) ? Math.max(216, Math.min(360, Math.round(width))) : 256;
+export interface GovernancePostureState {
+  killSwitchActive: boolean;
+  sandboxKind: string;
+  a2aProtocolVersion: string;
+}
+
+function defaultInspectorWidth() {
+  const viewport = typeof window !== "undefined" ? window.innerWidth : 1440;
+  return Math.max(360, Math.min(600, Math.round(viewport * 0.42)));
 }
 
 function inspectorSize(width: number) {
-  const viewport = typeof window !== "undefined" ? window.innerWidth : 1280;
-  return Number.isFinite(width) ? Math.max(300, Math.min(Math.max(360, viewport - 300), Math.round(width))) : 348;
+  const viewport = typeof window !== "undefined" ? window.innerWidth : 1440;
+  return Number.isFinite(width)
+    ? Math.max(300, Math.min(Math.max(360, viewport - 320), Math.round(width)))
+    : defaultInspectorWidth();
 }
 
 function appendOrUpdateTimeline(list: DesktopTimelineNode[], node: DesktopTimelineNode): DesktopTimelineNode[] {
@@ -147,12 +156,18 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
     action: DesktopBrowserCommandAction;
     params: Record<string, unknown>;
   } | null>(null);
-  const [sidebarOpen, setSidebarOpen] = useState<boolean>(() => readStored("qling.sidebarOpen", true));
+  const [threadSwitcherOpen, setThreadSwitcherOpen] = useState<boolean>(false);
+  const [governancePosture, setGovernancePosture] = useState<GovernancePostureState>({
+    killSwitchActive: false,
+    sandboxKind: "soft-path",
+    a2aProtocolVersion: "1.0.0",
+  });
   const [inspectorOpen, setInspectorOpen] = useState<boolean>(() => readStored("qling.inspectorOpen", false));
   const [inspectorFullscreen, setInspectorFullscreen] = useState<boolean>(false);
-  const [sidebarWidth, setSidebarWidth] = useState(() => sidebarSize(readStored("qling.sidebarWidth", 256)));
-  const [inspectorWidth, setInspectorWidth] = useState(() => inspectorSize(readStored("qling.inspectorWidth", 348)));
-  const [theme, setThemeState] = useState<ThemeMode>(() => readStored<ThemeMode>("qling.theme", "dark"));
+  const [inspectorWidth, setInspectorWidth] = useState(() =>
+    inspectorSize(readStored("qling.inspectorWidth", defaultInspectorWidth()))
+  );
+  const [theme, setThemeState] = useState<ThemeMode>(() => readStored<ThemeMode>("qling.theme", "light"));
   const [systemTheme, setSystemTheme] = useState<ResolvedTheme>(() => resolveSystemTheme());
   const [fontScale, setFontScaleState] = useState<FontScale>(() => readStored<FontScale>("qling.fontScale", "md"));
   const [density, setDensityState] = useState<DensityMode>(() => readStored<DensityMode>("qling.density", "comfortable"));
@@ -256,11 +271,11 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
   }, [client, resolvedTheme, fontScale, density]);
 
   const toggleSidebar = useCallback(() => {
-    setSidebarOpen((v) => {
-      const next = !v;
-      writeStored("qling.sidebarOpen", next);
-      return next;
-    });
+    setThreadSwitcherOpen((v) => !v);
+  }, []);
+
+  const closeThreadSwitcher = useCallback(() => {
+    setThreadSwitcherOpen(false);
   }, []);
 
   const toggleInspector = useCallback(() => {
@@ -281,12 +296,6 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
       }
       return next;
     });
-  }, []);
-
-  const updateSidebarWidth = useCallback((w: number) => {
-    const clamped = sidebarSize(w);
-    setSidebarWidth(clamped);
-    writeStored("qling.sidebarWidth", clamped);
   }, []);
 
   const updateInspectorWidth = useCallback((w: number) => {
@@ -443,6 +452,7 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
         setWorkspaceDir(event.workspaceDir);
         setGitBranch(event.gitBranch);
         void refreshGitDiff();
+        void refreshGovernanceStatus();
         return;
       }
 
@@ -858,6 +868,7 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
           for (const frame of result.replay) applyEvent(frame);
         }
         void refreshGitDiff();
+        void refreshGovernanceStatus();
         return;
       }
       throw new Error(
@@ -1266,7 +1277,55 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
     });
   }, []);
 
-  // Global keyboard shortcuts (Ctrl+K palette, Ctrl+N new thread, Ctrl+B sidebar, Ctrl+I inspector)
+    const refreshGovernanceStatus = useCallback(async () => {
+    try {
+      const res = await client.rpc<GovernancePostureState>("governance.status");
+      if (res && typeof res.killSwitchActive === "boolean") {
+        setGovernancePosture({
+          killSwitchActive: res.killSwitchActive,
+          sandboxKind: res.sandboxKind || "soft-path",
+          a2aProtocolVersion: res.a2aProtocolVersion || "1.0.0",
+        });
+      }
+    } catch {
+      // keep existing posture when host is unavailable
+    }
+  }, [client]);
+
+  useEffect(() => {
+    if (activeView === "approvals") {
+      void refreshGovernanceStatus();
+    }
+  }, [activeView, refreshGovernanceStatus]);
+
+  const toggleKillSwitch = useCallback(
+    async (nextActive: boolean) => {
+      try {
+        const res = await client.rpc<GovernancePostureState & { canceledRuns?: number }>(
+          "governance.setKillSwitch",
+          { active: nextActive },
+        );
+        if (res && typeof res.killSwitchActive === "boolean") {
+          setGovernancePosture({
+            killSwitchActive: res.killSwitchActive,
+            sandboxKind: res.sandboxKind || "soft-path",
+            a2aProtocolVersion: res.a2aProtocolVersion || "1.0.0",
+          });
+        }
+        pushToast(
+          nextActive
+            ? `已激活后端急停${res?.canceledRuns ? `并中止 ${res.canceledRuns} 个运行中任务` : ""}`
+            : "已解除后端急停，恢复受控工具执行",
+          nextActive ? "warn" : "info",
+        );
+      } catch (err) {
+        pushToast(err instanceof Error ? err.message : "切换急停状态失败", "error");
+      }
+    },
+    [client, pushToast],
+  );
+
+  // Global keyboard shortcuts (Ctrl+K palette, Ctrl+N new thread, Ctrl+B thread switcher, Ctrl+I inspector)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const mod = e.ctrlKey || e.metaKey;
@@ -1348,15 +1407,19 @@ export function useDesktopWorkbench(client: DesktopBridgeClient) {
     openBrowserInSidebar,
     toggleBrowserInSidebar,
     appendToComposerDraft,
-    sidebarOpen,
+    threadSwitcherOpen,
+    setThreadSwitcherOpen,
+    closeThreadSwitcher,
+    sidebarOpen: threadSwitcherOpen,
     toggleSidebar,
+    governancePosture,
+    toggleKillSwitch,
+    refreshGovernanceStatus,
     inspectorOpen,
     toggleInspector,
     inspectorFullscreen,
     setInspectorFullscreen,
     toggleInspectorFullscreen,
-    sidebarWidth,
-    updateSidebarWidth,
     inspectorWidth,
     updateInspectorWidth,
     theme,

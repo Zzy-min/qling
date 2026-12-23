@@ -18,29 +18,24 @@ function workbenchFixture() {
 }
 
 it("bounds restored pane sizes and 200 deterministic drag updates", async () => {
-  localStorage.setItem("qling.sidebarWidth", "null");
   localStorage.setItem("qling.inspectorWidth", "99999");
   const { result, unmount } = workbenchFixture();
   try {
     await waitFor(() => expect(result.current.activeSession?.sessionId).toBe("s"));
     const check = () => {
-      expect(result.current.sidebarWidth).toBeGreaterThanOrEqual(216);
-      expect(result.current.sidebarWidth).toBeLessThanOrEqual(360);
       expect(result.current.inspectorWidth).toBeGreaterThanOrEqual(300);
-      expect(result.current.inspectorWidth).toBeLessThanOrEqual(Math.max(360, window.innerWidth - 300));
+      expect(result.current.inspectorWidth).toBeLessThanOrEqual(Math.max(360, window.innerWidth - 320));
     };
     check();
     for (let i = 0; i < 200; i++) {
       const width = i % 31 ? ((i * 719) % 2100) - 500 : NaN;
       act(() => {
-        result.current.updateSidebarWidth(width);
         result.current.updateInspectorWidth(width);
       });
       check();
     }
   } finally {
     unmount();
-    localStorage.removeItem("qling.sidebarWidth");
     localStorage.removeItem("qling.inspectorWidth");
   }
 });

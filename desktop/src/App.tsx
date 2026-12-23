@@ -9,7 +9,6 @@ import { FilesWorkspace } from "./components/FilesWorkspace";
 import { InspectorPane } from "./components/InspectorPane";
 import { MissionCenter } from "./components/MissionCenter";
 import { SettingsCenter } from "./components/SettingsCenter";
-import { Sidebar } from "./components/Sidebar";
 import { TitleBar } from "./components/TitleBar";
 import { OnboardingWizard } from "./components/OnboardingWizard";
 import { getDesktopClient, type DesktopBridgeClient } from "./lib/desktop-client";
@@ -31,59 +30,9 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
     else openBrowserInSidebar(url, true);
   }, [client, openBrowserInSidebar]);
   const wt = useWorktreeManager(client, wb.workspaceDir);
-  const [governancePosture, setGovernancePosture] = useState({
-    killSwitchActive: false,
-    sandboxKind: "soft-path",
-    a2aProtocolVersion: "1.0.0",
-  });
   const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || "");
 
-  useEffect(() => {
-    let active = true;
-    void client
-      .rpc<{ killSwitchActive: boolean; sandboxKind: string; a2aProtocolVersion: string }>("governance.status")
-      .then((res) => {
-        if (active && res && typeof res.killSwitchActive === "boolean") {
-          setGovernancePosture({
-            killSwitchActive: res.killSwitchActive,
-            sandboxKind: res.sandboxKind || "soft-path",
-            a2aProtocolVersion: res.a2aProtocolVersion || "1.0.0",
-          });
-        }
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [client, wb.activeView === "approvals"]);
-
-  const handleToggleKillSwitch = async (nextActive: boolean) => {
-    try {
-      const res = await client.rpc<{
-        killSwitchActive: boolean;
-        sandboxKind: string;
-        a2aProtocolVersion: string;
-        canceledRuns?: number;
-      }>("governance.setKillSwitch", { active: nextActive });
-      if (res && typeof res.killSwitchActive === "boolean") {
-        setGovernancePosture({
-          killSwitchActive: res.killSwitchActive,
-          sandboxKind: res.sandboxKind || "soft-path",
-          a2aProtocolVersion: res.a2aProtocolVersion || "1.0.0",
-        });
-      }
-      wb.pushToast(
-        nextActive
-          ? `已激活后端急停${res?.canceledRuns ? `并中止 ${res.canceledRuns} 个运行中任务` : ""}`
-          : "已解除后端急停，恢复受控工具执行",
-        nextActive ? "warn" : "info",
-      );
-    } catch (err) {
-      wb.pushToast(err instanceof Error ? err.message : "切换急停状态失败", "error");
-    }
-  };
-
-  const { activeSessionId, pushToast, refreshGitDiff, sidebarOpen, sidebarWidth, toggleSidebar, updateInspectorWidth } = wb;
+  const { activeSessionId, pushToast, refreshGitDiff, updateInspectorWidth } = wb;
   const handleApplyDiffHunk = React.useCallback(async (relativePath: string, patch: string, action: "stage" | "revert") => {
     try {
       const res = await client.rpc<{ ok: boolean; error?: string }>("workspace.applyHunk", {
@@ -103,10 +52,8 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
     }
   }, [client, activeSessionId, pushToast, refreshGitDiff]);
   const resizeInspector = React.useCallback((nextW: number) => {
-    const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
-    if (nextW > 540 && sidebarOpen && vw - sidebarWidth - nextW < 300) toggleSidebar();
     updateInspectorWidth(nextW);
-  }, [sidebarOpen, sidebarWidth, toggleSidebar, updateInspectorWidth]);
+  }, [updateInspectorWidth]);
   const exportDiagnostics = React.useCallback(async (defaultName: string, content: string) => {
     const res = await client.saveFile(defaultName, content);
     if (res.saved) pushToast(`已导出脱敏诊断：${res.filePath ?? defaultName}`);
@@ -114,24 +61,24 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
   const capturePage = React.useMemo(() => client.captureBrowserPage?.bind(client), [client]);
   const openExternalUrl = React.useCallback((url: string) => void client.openExternal(url), [client]);
   const prefs = useWorkbenchPreferences();
-  const [draggingPane, setDraggingPane] = useState<"left" | "right" | null>(null);
+  const [draggingRight, setDraggingRight] = useState(false);
   const [floatingChatExpanded, setFloatingChatExpanded] = useState(false);
   const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(
-    () => typeof window !== "undefined" && window.innerWidth < 1100
+    () => typeof window !== "undefined" && window.innerWidth < 1060
   );
   const dragStartRef = useRef<{ x: number; initial: number } | null>(null);
 
   useEffect(() => {
     const onResize = () => {
-      setIsNarrowViewport(window.innerWidth < 1100);
-      const maxInsp = Math.max(300, window.innerWidth - (wb.sidebarOpen ? wb.sidebarWidth : 0) - 296);
+      setIsNarrowViewport(window.innerWidth < 1060);
+      const maxInsp = Math.max(300, window.innerWidth - 320);
       if (wb.inspectorOpen && wb.inspectorWidth > maxInsp) {
         wb.updateInspectorWidth(maxInsp);
       }
     };
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
-  }, [wb.inspectorOpen, wb.inspectorWidth, wb.sidebarOpen, wb.sidebarWidth, wb.updateInspectorWidth]);
+  }, [wb.inspectorOpen, wb.inspectorWidth, wb.updateInspectorWidth]);
 
   const showNarrowInspectorDrawer =
     isNarrowViewport &&
@@ -170,38 +117,26 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [showNarrowInspectorDrawer, isInspectorFullscreen, wb.paletteOpen, wb.setInspectorFullscreen, wb.toggleInspector]);
 
-  const beginDrag = (side: "left" | "right", startX: number) => {
-    setDraggingPane(side);
-    dragStartRef.current = {
-      x: startX,
-      initial: side === "left" ? wb.sidebarWidth : wb.inspectorWidth,
-    };
+  const beginDragRight = (startX: number) => {
+    setDraggingRight(true);
+    dragStartRef.current = { x: startX, initial: wb.inspectorWidth };
 
     const onMove = (ev: MouseEvent) => {
       if (!dragStartRef.current) return;
       const dx = ev.clientX - dragStartRef.current.x;
-      const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
-      if (side === "left") {
-        const raw = dragStartRef.current.initial + dx;
-        const maxLeft = Math.max(216, vw - (wb.inspectorOpen ? wb.inspectorWidth : 0) - 296);
-        wb.updateSidebarWidth(Math.min(raw, maxLeft));
-      } else {
-        const raw = dragStartRef.current.initial - dx;
-        const maxRight = Math.max(300, vw - (wb.sidebarOpen ? wb.sidebarWidth : 0) - 296);
-        wb.updateInspectorWidth(Math.min(raw, maxRight));
-      }
+      const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
+      const maxRight = Math.max(320, vw - 320);
+      wb.updateInspectorWidth(Math.min(dragStartRef.current.initial - dx, maxRight));
     };
 
     const onUp = (ev: MouseEvent) => {
       if (dragStartRef.current) {
         const dx = ev.clientX - dragStartRef.current.x;
-        if (side === "left" && dragStartRef.current.initial + dx < 145 && wb.sidebarOpen) {
-          wb.toggleSidebar();
-        } else if (side === "right" && dragStartRef.current.initial - dx < 210 && wb.inspectorOpen) {
+        if (dragStartRef.current.initial - dx < 210 && wb.inspectorOpen) {
           wb.toggleInspector();
         }
       }
-      setDraggingPane(null);
+      setDraggingRight(false);
       dragStartRef.current = null;
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
@@ -291,7 +226,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
     ? wb.inspectorWidth
     : Math.min(
         wb.inspectorWidth,
-        Math.max(300, (typeof window !== "undefined" ? window.innerWidth : 1280) - (wb.sidebarOpen ? wb.sidebarWidth : 0) - 296),
+        Math.max(320, (typeof window !== "undefined" ? window.innerWidth : 1440) - 340),
       );
 
   const renderChat = () => (
@@ -371,19 +306,52 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
   );
 
   return (
-    <div className={`desktop-shell ${draggingPane ? "is-resizing" : ""}`}>
+    <div className={`desktop-shell ${draggingRight ? "is-resizing" : ""}`}>
       <TitleBar
         workspaceDir={wb.workspaceDir}
         gitBranch={wb.gitBranch}
         sessionTitle={displaySessionTitle}
         runStatus={activeSession.runStatus}
-        sidebarOpen={wb.sidebarOpen}
+        activeView={wb.activeView}
+        sessions={wb.sessions}
+        activeSessionId={wb.activeSessionId}
+        pendingApprovalCount={wb.pendingApprovals.length}
+        activeMissionsCount={wb.activeMissionsCount}
+        changedFilesCount={wb.gitDiff?.files.length ?? 0}
+        worktrees={wt.worktrees}
+        killSwitchActive={wb.governancePosture.killSwitchActive}
+        threadSwitcherOpen={wb.threadSwitcherOpen}
+        onToggleThreadSwitcher={() => wb.setThreadSwitcherOpen((v) => !v)}
+        onCloseThreadSwitcher={wb.closeThreadSwitcher}
+        onSelectView={wb.setActiveView}
+        onNewSession={() => void wb.createSession()}
+        onSelectSession={(id) => void wb.selectSession(id)}
+        onForkSession={(id) => void wb.forkSession(id)}
+        onDeleteSession={(id) => void wb.deleteSession(id)}
+        onNewSessionInWorkspace={(dir) => void wb.createSession(dir)}
+        onCreateWorktree={async (name) => {
+          try {
+            const created = await wt.createWorktree(name);
+            wb.pushToast(`已创建仓外 Worktree：${created.name}`, "info");
+            if (created?.path) void wb.createSession(created.path);
+          } catch (err) {
+            wb.pushToast(err instanceof Error ? err.message : "创建 Worktree 失败", "error");
+          }
+        }}
+        onRemoveWorktree={async (wtPath) => {
+          try {
+            await wt.removeWorktree(wtPath);
+            wb.pushToast("已移除 Worktree", "info");
+          } catch (err) {
+            wb.pushToast(err instanceof Error ? err.message : "移除 Worktree 失败", "error");
+          }
+        }}
+        onToggleKillSwitch={wb.toggleKillSwitch}
         inspectorOpen={wb.inspectorOpen}
         inspectorBadgeCount={inspectorBadgeCount}
         browserActive={wb.activeView === "chat" && wb.inspectorOpen && wb.inspectorTab === "browser"}
         theme={wb.theme}
         resolvedTheme={wb.resolvedTheme}
-        onToggleSidebar={wb.toggleSidebar}
         onToggleInspector={wb.toggleInspector}
         onToggleBrowser={wb.toggleBrowserInSidebar}
         onPickWorkspace={() => void wb.pickWorkspaceDirectory()}
@@ -391,6 +359,7 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
         onOpenPalette={() => wb.setPaletteOpen(true)}
         onNewWindow={() => void client.newWindow()}
         locale={prefs.locale}
+        onChangeLocale={prefs.setLocale}
       />
 
       {wb.bootError || wb.loading ? (
@@ -402,60 +371,6 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
         </div>
       ) : null}
       <div className="desktop-body">
-        {wb.sidebarOpen && !isInspectorFullscreen ? (
-          <>
-            <Sidebar
-              width={wb.sidebarWidth}
-              activeView={wb.activeView}
-              sessions={wb.sessions}
-              activeSessionId={wb.activeSessionId}
-              pendingApprovalCount={wb.pendingApprovals.length}
-              activeMissionsCount={wb.activeMissionsCount}
-              changedFilesCount={wb.gitDiff?.files.length ?? 0}
-              computerUseStreaming={Boolean(wb.computerUseState?.streaming)}
-              workspaceDir={wb.workspaceDir}
-              gitBranch={wb.gitBranch}
-              browserActive={wb.activeView === "chat" && wb.inspectorOpen && wb.inspectorTab === "browser"}
-              onSelectView={wb.setActiveView}
-              onNewSession={() => void wb.createSession()}
-              onSelectSession={(id) => void wb.selectSession(id)}
-              onForkSession={(id) => void wb.forkSession(id)}
-              onDeleteSession={(id) => void wb.deleteSession(id)}
-              onToggleBrowser={wb.toggleBrowserInSidebar}
-              onPickWorkspace={() => void wb.pickWorkspaceDirectory()}
-              onNewSessionInWorkspace={(dir) => void wb.createSession(dir)}
-              worktrees={wt.worktrees}
-              onCreateWorktree={async (name) => {
-                try {
-                  const created = await wt.createWorktree(name);
-                  wb.pushToast(`已创建仓外 Worktree：${created.name}`, "info");
-                  if (created?.path) void wb.createSession(created.path);
-                } catch (err) {
-                  wb.pushToast(err instanceof Error ? err.message : "创建 Worktree 失败", "error");
-                }
-              }}
-              onRemoveWorktree={async (wtPath) => {
-                try {
-                  await wt.removeWorktree(wtPath);
-                  wb.pushToast("已移除 Worktree", "info");
-                } catch (err) {
-                  wb.pushToast(err instanceof Error ? err.message : "移除 Worktree 失败", "error");
-                }
-              }}
-              locale={prefs.locale}
-              onChangeLocale={prefs.setLocale}
-            />
-            <div
-              className={`pane-resizer ${draggingPane === "left" ? "dragging" : ""}`}
-              role="separator"
-              aria-orientation="vertical"
-              aria-label="调整左侧边栏宽度（双击恢复默认）"
-              onMouseDown={(e) => beginDrag("left", e.clientX)}
-              onDoubleClick={() => wb.updateSidebarWidth(256)}
-            />
-          </>
-        ) : null}
-
         {wb.activeView === "chat" && !isInspectorFullscreen ? renderChat() : null}
 
         {wb.activeView === "missions" ? (
@@ -497,9 +412,9 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
             approvalsSlot={
               <div className="approvals-shell">
                 <GovernancePanel
-                  posture={governancePosture}
+                  posture={wb.governancePosture}
                   cards={[]}
-                  onToggleKillSwitch={handleToggleKillSwitch}
+                  onToggleKillSwitch={wb.toggleKillSwitch}
                 />
                 <ApprovalsView
                   client={client}
@@ -538,12 +453,12 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
           <>
             {!isInspectorFullscreen ? (
               <div
-                className={`pane-resizer ${draggingPane === "right" ? "dragging" : ""}`}
+                className={`pane-resizer ${draggingRight ? "dragging" : ""}`}
                 role="separator"
                 aria-orientation="vertical"
-                aria-label="调整右侧检查器宽度（双击恢复默认）"
-                onMouseDown={(e) => beginDrag("right", e.clientX)}
-                onDoubleClick={() => wb.updateInspectorWidth(380)}
+                aria-label="调整右侧工件舞台宽度（双击恢复默认）"
+                onMouseDown={(e) => beginDragRight(e.clientX)}
+                onDoubleClick={() => wb.updateInspectorWidth(Math.round((window.innerWidth || 1440) * 0.42))}
               />
             ) : null}
             {renderInspector()}
@@ -658,8 +573,8 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
         currentMode={activeSession.mode}
         onChangeMode={(mode) => void wb.setAgentMode(mode)}
         onCompact={() => void wb.compactSession()}
-        killSwitchActive={governancePosture.killSwitchActive}
-        onToggleKillSwitch={(next) => void handleToggleKillSwitch(next)}
+        killSwitchActive={wb.governancePosture.killSwitchActive}
+        onToggleKillSwitch={(next) => void wb.toggleKillSwitch(next)}
       />
 
       <OnboardingWizard
