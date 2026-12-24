@@ -9,6 +9,7 @@ import { TaskCostLedger } from "../metrics/task-cost-ledger.js";
 
 export interface BenchmarkAdapterSummary {
   suite: "osworld-2.0" | "swe-bench-multilingual" | "gaia-2";
+  evaluationKind: "fixture_adapter";
   passed: number;
   total: number;
   score: number;
@@ -17,6 +18,9 @@ export interface BenchmarkAdapterSummary {
 
 export interface PublicBenchmarkReport {
   eval: "public-benchmarks";
+  evaluationKind: "fixture_adapter";
+  isOfficialBenchmarkResult: false;
+  disclaimer: string;
   status: "pass" | "fail";
   totalPassed: number;
   totalCases: number;
@@ -78,6 +82,7 @@ export async function runOsWorld2Adapter(): Promise<BenchmarkAdapterSummary> {
   const passed = details.filter((d) => d.passed).length;
   return {
     suite: "osworld-2.0",
+    evaluationKind: "fixture_adapter",
     passed,
     total: details.length,
     score: Math.round((passed / details.length) * 1000) / 1000,
@@ -134,6 +139,7 @@ export function runSweBenchMultilingualAdapter(): BenchmarkAdapterSummary {
   const passed = details.filter((d) => d.passed).length;
   return {
     suite: "swe-bench-multilingual",
+    evaluationKind: "fixture_adapter",
     passed,
     total: details.length,
     score: Math.round((passed / details.length) * 1000) / 1000,
@@ -181,6 +187,7 @@ export function runGaia2Adapter(): BenchmarkAdapterSummary {
   const passed = details.filter((d) => d.passed).length;
   return {
     suite: "gaia-2",
+    evaluationKind: "fixture_adapter",
     passed,
     total: details.length,
     score: Math.round((passed / details.length) * 1000) / 1000,
@@ -200,6 +207,10 @@ export async function runPublicBenchmarkSuite(): Promise<PublicBenchmarkReport> 
 
   return {
     eval: "public-benchmarks",
+    evaluationKind: "fixture_adapter",
+    isOfficialBenchmarkResult: false,
+    disclaimer:
+      "Fixed-fixture adapter smoke tests only; these scores do NOT represent official public benchmark results.",
     status: totalPassed === totalCases ? "pass" : "fail",
     totalPassed,
     totalCases,

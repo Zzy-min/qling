@@ -107,11 +107,8 @@ export class MemoryCardIndex {
   private readonly dbPath: string;
   private readonly now: () => number;
   private db: Database.Database | null = null;
-  private ftsAvailable = false;
   private mutationVersion = 0;
   private stmtUpsert: Database.Statement | null = null;
-  private stmtFtsDelete: Database.Statement | null = null;
-  private stmtFtsInsert: Database.Statement | null = null;
   private stmtDelete: Database.Statement | null = null;
   private stmtTouch: Database.Statement | null = null;
   private stmtGet: Database.Statement | null = null;
@@ -150,12 +147,6 @@ export class MemoryCardIndex {
       CREATE INDEX IF NOT EXISTS idx_memory_cards_scope ON memory_cards(scope);
       CREATE INDEX IF NOT EXISTS idx_memory_cards_expiry ON memory_cards(expires_at);
     `);
-    try {
-      this.db.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS memory_cards_fts USING fts5(id UNINDEXED, content);`);
-      this.ftsAvailable = true;
-    } catch {
-      this.ftsAvailable = false;
-    }
     this.stmtUpsert = this.db.prepare(`
       INSERT INTO memory_cards (
         id, kind, scope, content, source_event_ids, confidence, importance,
@@ -174,12 +165,6 @@ export class MemoryCardIndex {
         supersedes = excluded.supersedes,
         vector = COALESCE(excluded.vector, memory_cards.vector)
     `);
-    this.stmtFtsDelete = this.ftsAvailable
-      ? this.db.prepare("DELETE FROM memory_cards_fts WHERE id = ?")
-      : null;
-    this.stmtFtsInsert = this.ftsAvailable
-      ? this.db.prepare("INSERT INTO memory_cards_fts (id, content) VALUES (?, ?)")
-      : null;
     this.stmtDelete = this.db.prepare("DELETE FROM memory_cards WHERE id = ?");
     this.stmtTouch = this.db.prepare("UPDATE memory_cards SET last_accessed_at = ? WHERE id = ?");
     this.stmtGet = this.db.prepare(`SELECT ${CARD_COLS_NO_VEC} FROM memory_cards WHERE id = ?`);
@@ -211,10 +196,6 @@ export class MemoryCardIndex {
       normalized.supersedes ?? null,
       vectorBuffer,
     );
-    if (this.ftsAvailable && this.stmtFtsDelete && this.stmtFtsInsert) {
-      this.stmtFtsDelete.run(normalized.id);
-      this.stmtFtsInsert.run(normalized.id, normalized.content);
-    }
   }
 
   upsert(card: MemoryCard, vector?: number[]): void {
@@ -239,7 +220,6 @@ export class MemoryCardIndex {
   remove(id: string): boolean {
     const db = this.requireDb();
     const changes = db.transaction(() => {
-      if (this.ftsAvailable && this.stmtFtsDelete) this.stmtFtsDelete.run(id);
       return this.stmtDelete!.run(id).changes;
     })();
     if (changes > 0) this.mutationVersion++;
@@ -403,8 +383,6 @@ export class MemoryCardIndex {
 
   close(): void {
     this.stmtUpsert = null;
-    this.stmtFtsDelete = null;
-    this.stmtFtsInsert = null;
     this.stmtDelete = null;
     this.stmtTouch = null;
     this.stmtGet = null;

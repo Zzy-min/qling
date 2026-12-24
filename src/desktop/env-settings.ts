@@ -171,7 +171,12 @@ export async function persistProviderEnvFile(
     const previousProvider = readEnvValue(existing, API_KEY_OWNER_KEY) ?? readEnvValue(existing, "QLING_LLM_PROVIDER");
     const nextProvider = patch.provider.trim();
     if (previousProvider && previousProvider !== nextProvider) {
-      for (const key of ["QLING_LLM_API_KEY", providerApiKeyEnv(previousProvider), providerApiKeyEnv(nextProvider)]) {
+      for (const key of [
+        "QLING_LLM_API_KEY",
+        "QLING_LLM_API_KEY_ENDPOINT",
+        providerApiKeyEnv(previousProvider),
+        providerApiKeyEnv(nextProvider),
+      ]) {
         if (key) removals.add(key);
       }
       removals.add(API_KEY_OWNER_KEY);
@@ -205,6 +210,9 @@ export async function persistProviderEnvFile(
   await rename(tmpPath, envFilePath);
 
   // Sync current process.env for immediate consistency
+  for (const key of removals) {
+    delete process.env[key];
+  }
   for (const [key, value] of updates.entries()) {
     process.env[key] = value;
   }
@@ -291,6 +299,7 @@ export async function persistActiveModelSelectionEnvFile(
   const removals = new Set<string>();
   if (previousProvider && previousProvider !== nextProvider) {
     removals.add("QLING_LLM_API_KEY");
+    removals.add("QLING_LLM_API_KEY_ENDPOINT");
     removals.add(API_KEY_OWNER_KEY);
   }
 

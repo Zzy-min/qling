@@ -179,6 +179,8 @@ export class WriteAheadLog {
     if (!fsSync.existsSync(this.walPath)) return;
     const entries = await this.readEntries(this.state.lastCheckpointSeq + 1);
     const lines = entries.map((e) => JSON.stringify(e)).join("\n");
-    await fs.writeFile(this.walPath, lines + (lines ? "\n" : ""), "utf-8");
+    const tmpPath = `${this.walPath}.${process.pid}.tmp`;
+    await fs.writeFile(tmpPath, lines + (lines ? "\n" : ""), "utf-8");
+    await fs.rename(tmpPath, this.walPath);
   }
 }

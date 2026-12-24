@@ -1,7 +1,7 @@
 # 轻灵 Qling
 
-<!-- release-1.5.0-status -->
-源码版本：**1.5.0**。`v1.5.0` 已全渠道发布到 GitHub Release、npm、WinGet 官方源与公共 Scoop bucket——各渠道核验状态见 [分发状态](#分发状态)。
+<!-- source-version: 2.0.0 | published-version: 1.5.0 -->
+源码版本（`main`）：**2.0.0**（开发主线，尚未向外部安装包渠道发布）。当前已核验全渠道发布的最新安装包版本为 **`v1.5.0`**（GitHub Release、npm、WinGet 官方源与公共 Scoop bucket）——各渠道核验状态见 [分发状态](#分发状态)。
 
 [![Node](https://img.shields.io/badge/Node-%E2%89%A522-339933?logo=node.js&logoColor=white)](#安装)
 [![GitHub Release](https://img.shields.io/github/v/release/Zzy-min/qling?label=release)](https://github.com/Zzy-min/qling/releases/latest)
@@ -84,7 +84,7 @@ git clone https://github.com/Zzy-min/qling.git
 cd qling
 npm install
 npm run build
-node dist/index.js --version   # 应输出 qling/1.5.0
+node dist/index.js --version   # 应输出 qling/2.0.0
 ```
 
 `npm run build` 会依次清理 `dist/`、编译 TypeScript、构建 Dashboard。桌面端另需 `npm run desktop:build`（会自动先构建后端）。
@@ -537,14 +537,14 @@ npm run entry:check
 
 | 渠道 | 已核验状态 | 核验方式 |
 |---|---|---|
-| 源码（`main`） | **`1.5.0`** | `node dist/index.js --version` |
+| 源码（`main`） | **`2.0.0`**（与 `desktop/package.json` 对齐；尚未发布到外部渠道） | `node dist/index.js --version` |
 | GitHub Release | **`v1.5.0`**（最新 Release，附 ZIP / TGZ / `SHA256SUMS`） | `releases/tag/v1.5.0` |
 | npm `@qlingzzy/qling` | **`1.5.0`**（`latest`） | `npm view @qlingzzy/qling dist-tags --registry=https://registry.npmjs.org/` |
 | WinGet | 官方源已收录 **`1.3.1`**、**`1.4.1`** 与 **`1.5.0`**（[PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) 已合并发布） | upstream manifest 目录 |
 | 公共 `Zzy-min/scoop-qling` bucket | **`1.5.0`**（便携 ZIP + hash 与 GitHub Release 对齐） | bucket `qling.json` |
 | Scoop Extras | 未收录（PR #18307 属于无关包） | — |
 
-**1.5.0 已全渠道发布到 GitHub Release、npm、WinGet 官方源与公共 Scoop bucket。** 其余渠道状态与上面表格一致，各渠道仍可能按独立节奏发布，不要从单一渠道推断其他渠道已同步。
+**`1.5.0` 是当前已核验发布的最新安装包版本；`main` 源码版本为 `2.0.0`（尚未向外部渠道发布）。** 其余渠道状态与上面表格一致，各渠道仍可能按独立节奏发布，不要从单一渠道推断其他渠道已同步。
 
 安装与校验命令见 [安装指南](docs/install.md)。
 

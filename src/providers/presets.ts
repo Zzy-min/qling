@@ -171,8 +171,8 @@ export interface ModelCapabilities {
 
 export function inferModelTier(model: string): ModelTier {
   const m = String(model ?? "").toLowerCase();
+  if (/(^|[-_/])(flash|mini|haiku|lite|nano|fast|turbo|small)($|[-_/])/.test(m)) return "fast";
   if (/(reasoner|thinking|-r1\b|\bo[134]\b|opus|fable|-pro\b)/.test(m)) return "reasoning";
-  if (/(flash|mini|haiku|lite|nano|fast|turbo|small)/.test(m)) return "fast";
   return "balanced";
 }
 
@@ -185,13 +185,14 @@ export function resolveModelCapabilities(provider: string, model: string): Model
   const tier = inferModelTier(model);
   const reasoning =
     tier === "reasoning" ||
-    /(deepseek-r|deepseek-flash|deepseek-v4|claude-(sonnet-4|opus|3-7)|gemini-(2\.5|3)|glm-5|kimi-k2|kimi-k3)/.test(m);
+    /(deepseek-r|deepseek-flash|deepseek-v4|claude-(sonnet-4|opus|3-7)|gemini-(2\.5|3)|glm-5|kimi-k2|kimi-k3|\bo[134]-mini\b|gpt-5|grok-4|qwq)/.test(m);
   const vision =
     /(vision|-vl\b|gpt-4o|gpt-4\.1|gpt-5|claude-(3|4|sonnet|opus|haiku)|gemini|grok-4|qwen.*vl|mimo-v2)/.test(m);
+  const tools = !/(deepseek-reasoner|o1-preview|o1-mini)/.test(m);
   return {
     contextWindow,
     ...(maxOutputTokens !== undefined ? { maxOutputTokens } : {}),
-    tools: true,
+    tools,
     vision,
     reasoning,
     tier,

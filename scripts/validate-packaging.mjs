@@ -18,9 +18,57 @@ const errors = [];
 const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
 const sourceVersion = pkg.version;
 
+const desktopPkgPath = join(root, "desktop", "package.json");
+if (existsSync(desktopPkgPath)) {
+  const desktopPkg = JSON.parse(await readFile(desktopPkgPath, "utf8"));
+  if (desktopPkg.version !== sourceVersion) {
+    errors.push(`desktop/package.json version (${desktopPkg.version}) != root package.json (${sourceVersion})`);
+  }
+}
+
 const scoopRaw = await readFile(join(root, "packaging", "scoop", "qling.json"), "utf8");
 const scoop = JSON.parse(scoopRaw);
 const version = scoop.version;
+const readmeZhPath = join(root, "README.md");
+if (existsSync(readmeZhPath)) {
+  const readmeZh = await readFile(readmeZhPath, "utf8");
+  const hasSourceLine =
+    readmeZh.includes(`源码版本（\`main\`）：**${sourceVersion}**`) ||
+    readmeZh.includes(`源码版本：**${sourceVersion}**`);
+  if (!hasSourceLine) {
+    errors.push(`README.md missing matching source version ${sourceVersion}`);
+  }
+  if (!readmeZh.includes(`qling/${sourceVersion}`)) {
+    errors.push(`README.md missing expected CLI output qling/${sourceVersion}`);
+  }
+  if (
+    sourceVersion !== version &&
+    (readmeZh.includes(`\`v${sourceVersion}\` 已全渠道发布`) ||
+      readmeZh.includes(`**${sourceVersion} 已全渠道发布`))
+  ) {
+    errors.push(`README.md claims unpublished source version ${sourceVersion} is published across channels`);
+  }
+}
+const readmeEnPath = join(root, "README.en.md");
+if (existsSync(readmeEnPath)) {
+  const readmeEn = await readFile(readmeEnPath, "utf8");
+  const hasSourceLine =
+    readmeEn.includes(`Source version (\`main\`): **${sourceVersion}**`) ||
+    readmeEn.includes(`Source version: **${sourceVersion}**`);
+  if (!hasSourceLine) {
+    errors.push(`README.en.md missing matching source version ${sourceVersion}`);
+  }
+  if (!readmeEn.includes(`qling/${sourceVersion}`)) {
+    errors.push(`README.en.md missing expected CLI output qling/${sourceVersion}`);
+  }
+  if (
+    sourceVersion !== version &&
+    (readmeEn.includes(`\`v${sourceVersion}\` is published across`) ||
+      readmeEn.includes(`**${sourceVersion} is published across`))
+  ) {
+    errors.push(`README.en.md claims unpublished source version ${sourceVersion} is published across channels`);
+  }
+}
 const semver = /^\d+\.\d+\.\d+$/;
 if (!semver.test(sourceVersion) || !semver.test(version)) errors.push("invalid source/published semantic version");
 else {

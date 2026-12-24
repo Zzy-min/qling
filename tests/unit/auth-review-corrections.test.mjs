@@ -12,6 +12,7 @@ mock.module('../../dist/auth/service.js', { namedExports: {
   loadActiveProfile: async () => selected,
   inspectActiveConnection: async () => ({profile:selected,status}),
   resolveProfileCredential: async () => 'DESTINATION-VAULT-KEY',
+  deactivateActiveConnection: async () => false,
 } });
 const { modelCommand } = await import('../../dist/commands/model.js');
 const { buildGroupedModelPickerSpec } = await import('../../dist/tui/model-picker.js');

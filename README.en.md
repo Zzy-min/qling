@@ -1,7 +1,7 @@
 # Qling (轻灵)
 
-<!-- release-1.5.0-status -->
-Source version: **1.5.0**. `v1.5.0` is published across GitHub Release, npm, WinGet, and the public Scoop bucket. Actual per-channel state is in [Distribution status](#distribution-status).
+<!-- source-version: 2.0.0 | published-version: 1.5.0 -->
+Source version (`main`): **2.0.0** (unpublished on external package channels). The latest verified published release is **`v1.5.0`** across GitHub Release, npm, WinGet, and the public Scoop bucket. Actual per-channel state is in [Distribution status](#distribution-status).
 
 [![Node](https://img.shields.io/badge/Node-%E2%89%A522-339933?logo=node.js&logoColor=white)](#install)
 [![GitHub Release](https://img.shields.io/github/v/release/Zzy-min/qling?label=release)](https://github.com/Zzy-min/qling/releases/latest)
@@ -84,7 +84,7 @@ git clone https://github.com/Zzy-min/qling.git
 cd qling
 npm install
 npm run build
-node dist/index.js --version   # prints qling/1.5.0
+node dist/index.js --version   # prints qling/2.0.0
 ```
 
 `npm run build` cleans `dist/`, compiles TypeScript, then builds the Dashboard. The desktop app additionally needs `npm run desktop:build` (which builds the backend first).
@@ -434,14 +434,14 @@ Verified on **2026-12-02**; channel pages remain the source of truth after that 
 
 | Channel | Verified state | How it was checked |
 |---|---|---|
-| Source (`main`) | **`1.5.0`** | `node dist/index.js --version` |
+| Source (`main`) | **`2.0.0`** (aligned with `desktop/package.json`; unpublished on external channels) | `node dist/index.js --version` |
 | GitHub Release | **`v1.5.0`** (latest release, with ZIP / TGZ / `SHA256SUMS`) | `releases/tag/v1.5.0` |
 | npm `@qlingzzy/qling` | **`1.5.0`** (`latest`) | `npm view @qlingzzy/qling dist-tags --registry=https://registry.npmjs.org/` |
 | WinGet | Official source carries **`1.3.1`**, **`1.4.1`**, and **`1.5.0`** ([PR #494170](https://github.com/microsoft/winget-pkgs/pull/494170) merged and published) | upstream manifest directories |
 | Public `Zzy-min/scoop-qling` bucket | **`1.5.0`** (portable ZIP and hash aligned with the GitHub Release) | bucket `qling.json` |
 | Scoop Extras | Not listed (PR #18307 belongs to an unrelated package) | — |
 
-**1.5.0 is published across GitHub Release, npm, WinGet, and the public Scoop bucket.** Each channel runs on an independent cadence; do not infer one channel's state from another.
+**`1.5.0` is the latest verified published installer release; `main` source is at `2.0.0` (unpublished on external channels).** Each channel runs on an independent cadence; do not infer one channel's state from another.
 
 Install and verification commands are in [docs/install.md](docs/install.md).
 

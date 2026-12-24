@@ -144,10 +144,15 @@ export async function dispatchDesktopControlRpc(
           await deactivateActiveConnection(ctx.stateDir);
         }
         if (ctx.loadedConfig) {
+          const prevProvider = ctx.loadedConfig.llm.provider;
           ctx.loadedConfig.llm.provider = provider;
           ctx.loadedConfig.llm.endpoint = endpoint;
           ctx.loadedConfig.llm.model = model;
-          if (apiKey) ctx.loadedConfig.llm.api_key = apiKey;
+          ctx.loadedConfig.llm.api_key = apiKey
+            ? apiKey
+            : prevProvider && prevProvider !== provider
+              ? ""
+              : ctx.loadedConfig.llm.api_key;
         }
         for (const a of agents) a.applyLlmSession(patch);
       });

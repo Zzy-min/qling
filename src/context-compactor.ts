@@ -1287,7 +1287,7 @@ export function getModifiedFilesFromHistory(messages: Message[]): Set<string> {
     if (msg.role === "assistant" && msg.tool_calls) {
       for (const tc of msg.tool_calls) {
         if (MUTATION_TOOL_NAMES.has(tc.function.name)) {
-          const target = callPathArgument(parseCallArgs(tc));
+          const target = callPathArgument(tc.function.arguments);
           if (target) modified.add(target);
         }
       }
@@ -1306,7 +1306,7 @@ export function skeletonizeMessages(messages: Message[], modifiedFiles: Set<stri
         if (tc.id) {
           toolCallMap.set(tc.id, {
             name: tc.function.name,
-            path: callPathArgument(parseCallArgs(tc)) ?? "",
+            path: callPathArgument(tc.function.arguments) ?? "",
           });
         }
       }

@@ -685,9 +685,23 @@ export function resolveTemporalTierSelection(
   policy: TemporalTierPolicy,
   input: TemporalTierInput
 ): TemporalTierSelection {
+  const fastRoleRaw = String(policy.env?.QLING_LLM_FAST_MODEL ?? "").trim();
+  let fastRoleModel = "";
+  if (fastRoleRaw) {
+    if (fastRoleRaw.includes("::")) {
+      const [fp, fm] = fastRoleRaw.split("::");
+      const primaryProvider = String(policy.env?.QLING_LLM_PROVIDER ?? "").trim().toLowerCase();
+      if (fm?.trim() && (!fp?.trim() || !primaryProvider || fp.trim().toLowerCase() === primaryProvider)) {
+        fastRoleModel = fm.trim();
+      }
+    } else {
+      fastRoleModel = fastRoleRaw;
+    }
+  }
   const explorerModel =
     policy.explorerModel?.trim() ||
     String(policy.env?.QLING_EXPLORER_MODEL ?? "").trim() ||
+    fastRoleModel ||
     "";
   const explorerMaxTurns = Math.max(0, Math.floor(policy.explorerMaxTurns ?? 2));
   const turnIndex = Math.max(1, Math.floor(input.turnIndex || 1));

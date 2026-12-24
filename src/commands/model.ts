@@ -20,8 +20,12 @@ import {
   validateModelName,
 } from "../providers/resolve-llm.js";
 import { listRemoteModels } from "../providers/remote-models.js";
-import { inspectActiveConnection, resolveProfileCredential } from "../auth/service.js";
-import { AUTH_MARKER_PREFIX } from "../providers/managed-auth.js";
+import {
+  deactivateActiveConnection,
+  inspectActiveConnection,
+  resolveProfileCredential,
+} from "../auth/service.js";
+import { AUTH_MARKER_PREFIX, isManagedProvider } from "../providers/managed-auth.js";
 import { captureGenericCredentialOrigin, normalizeLlmEndpoint, isUsableApiKey } from "../providers/resolve-llm.js";
 import { openOptionPickerOrFallback } from "../tui/option-picker-helpers.js";
 import {
@@ -114,6 +118,9 @@ export const modelCommand: SlashCommand = {
       } else {
         context.writeError("❌ 当前 AgentLoop 不支持 session 级模型切换。");
         return false;
+      }
+      if (stateDir && !isManagedProvider(preset.provider)) {
+        await deactivateActiveConnection(stateDir);
       }
       await context.onModelChanged?.(preset.model);
       context.writeLine(
@@ -267,6 +274,9 @@ export const modelCommand: SlashCommand = {
               if (session.apiKey !== undefined) {
                 process.env.QLING_LLM_API_KEY = session.apiKey;
               }
+            }
+            if (stateDir && session.provider && !isManagedProvider(session.provider)) {
+              await deactivateActiveConnection(stateDir);
             }
             await context.onModelChanged?.(session.model);
           },

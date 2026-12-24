@@ -25,6 +25,9 @@ import {
   resolveEffectiveWorkspace,
   resolveToolPath,
 } from "../runtime-paths.js";
+import { guardConfigFromEnv } from "../config.js";
+import { checkUrlFetchPolicy } from "../guard.js";
+import type { DnsLookupFn } from "../utils/ssrf-guard.js";
 import { toolError } from "./error-utils.js";
 
 export const DEFAULT_VISION_PROVIDER = "deepseek";
@@ -145,6 +148,7 @@ export interface VisionAnalyzeDeps {
   postImpl?: AxiosStatic["post"];
   disableCache?: boolean;
   enableCache?: boolean;
+  lookupFn?: DnsLookupFn;
 }
 
 export function resolveImageMimeType(filePath: string): string {
@@ -279,6 +283,8 @@ export async function runVisionAnalyze(
   deps: VisionAnalyzeDeps = {}
 ): Promise<ToolResult> {
   const env = deps.env ?? process.env;
+  const preKeyProvider = env.QLING_LLM_API_KEY_PROVIDER;
+  const preKeyEndpoint = env.QLING_LLM_API_KEY_ENDPOINT;
   const post = deps.postImpl ?? (await import("axios")).default.post;
   const mode = args.mode === "locate" ? "locate" : "general";
 
@@ -436,10 +442,40 @@ export async function runVisionAnalyze(
         }
       }
     } else if (args.image_url) {
-      imageHash = createHash("sha256").update(args.image_url.trim()).digest("hex");
+      const trimmedUrl = args.image_url.trim();
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(trimmedUrl);
+      } catch {
+        return toolError("VISION_INVALID_IMAGE_URL", `invalid image_url: ${trimmedUrl}`, {
+          category: "validation",
+        });
+      }
+      if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
+        return toolError(
+          "VISION_UNSUPPORTED_PROTOCOL",
+          `unsupported image_url protocol: ${parsedUrl.protocol}`,
+          { category: "permission" },
+        );
+      }
+      const policyDecision = await checkUrlFetchPolicy(
+        parsedUrl,
+        guardConfigFromEnv(env as NodeJS.ProcessEnv),
+        env as NodeJS.ProcessEnv,
+        deps.lookupFn,
+      );
+      if (!policyDecision.allowed) {
+        return toolError(
+          "VISION_IMAGE_URL_BLOCKED",
+          policyDecision.reason || "image_url blocked by URL fetch policy",
+          { category: "permission" },
+        );
+      }
+      const safeUrl = parsedUrl.toString();
+      imageHash = createHash("sha256").update(safeUrl).digest("hex");
       content.push({
         type: "image_url",
-        image_url: { url: args.image_url, detail: args.detail || "auto" }
+        image_url: { url: safeUrl, detail: args.detail || "auto" }
       });
     } else {
       return {
@@ -507,7 +543,13 @@ export async function runVisionAnalyze(
       activeEndpoint !== endpoint &&
       active.model &&
       !["chatgpt", "grok-account"].includes(active.provider) &&
-      (Boolean(active.apiKey) || active.provider === "ollama" || active.provider === "local")
+      (Boolean(active.apiKey) || active.provider === "ollama" || active.provider === "local") &&
+      (!active.apiKey ||
+        canSendCredentialToEndpoint(active.provider, activeBase, {
+          ...env,
+          QLING_LLM_API_KEY_PROVIDER: preKeyProvider,
+          QLING_LLM_API_KEY_ENDPOINT: preKeyEndpoint,
+        }))
     );
     const hasExplicitVisionTimeout = Boolean(env.QLING_VISION_TIMEOUT_MS?.trim());
     const primaryTimeoutMs = activeEligible && !hasExplicitVisionTimeout

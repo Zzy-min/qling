@@ -81,9 +81,16 @@ export const importCommand: SlashCommand = {
         targetModel: parsed.targetModel,
         name: parsed.name,
       });
+      const r = res.report;
       context.writeLine(
-        `✅ 已从 ${res.source} 导入 ${res.importedMessages} 条消息 → 会话 ${res.name} (目标模型 ${res.targetModel})`,
+        `✅ 已从 ${res.source} 导入 ${r.importedMessages} 条消息（${r.toolCalls} 次工具调用、${r.toolResults} 条工具结果）→ 会话 ${res.name} (目标模型 ${res.targetModel})`,
       );
+      if (r.skippedRecords > 0) {
+        context.writeLine(
+          `   ⚠️ 已跳过 ${r.skippedRecords} 条记录（其中损坏 JSON ${r.corruptedRecords} 条）。`,
+        );
+      }
+      context.writeLine(`   恢复级别: ${r.recoveryLevel}（仅恢复对话历史，原任务执行状态与审批授权未继承）`);
       context.writeLine(`   恢复命令: ${res.resumeCommand}`);
     } catch (err) {
       context.writeError(`导入失败: ${err instanceof Error ? err.message : String(err)}`);

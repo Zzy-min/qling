@@ -166,6 +166,15 @@ describe("Stitch Option 2 Zero-Sidebar Pill Workbench", () => {
       .filter((f) => f.endsWith(".css"))
       .reduce((sum, f) => sum + fs.readFileSync(path.join(stylesDir, f), "utf8").split(/\r?\n/).length, 0);
     expect(totalCssLines).toBeLessThan(4700);
+
+    // Electron smoke gate must assert the active thread switcher pill instead of deleted Sidebar
+    const electronMain = fs.readFileSync(path.join(desktopSrc, "..", "electron", "main.cjs"), "utf8");
+    expect(electronMain).toContain('data-testid="thread-switcher-pill"');
+    expect(electronMain).not.toContain('data-testid="desktop-sidebar"');
+
+    // High-risk confirm button warning style must not be shadowed by a duplicate rule
+    const appCss = fs.readFileSync(path.join(stylesDir, "app.css"), "utf8");
+    expect((appCss.match(/^\.btn-high-risk-confirm\s*\{/gm) || []).length).toBe(1);
   });
 
   it("SettingsCenter organizes left navigation into 3 clear groups and reports section changes", () => {

@@ -1129,7 +1129,7 @@ async function runSmokeCheck(win) {
       const bootstrapRpcMs = Math.round(performance.now() - rpcStart);
       const rootText = document.getElementById("root")?.innerText || "";
       const hasComposer = Boolean(document.querySelector('[data-testid="chat-composer-input"]'));
-      const hasSidebar = Boolean(document.querySelector('[data-testid="desktop-sidebar"]'));
+      const hasThreadSwitcher = Boolean(document.querySelector('[data-testid="thread-switcher-pill"]'));
       const hasTitlebar = Boolean(document.querySelector('[data-testid="desktop-titlebar"]'));
       return {
         hasBridge,
@@ -1138,7 +1138,7 @@ async function runSmokeCheck(win) {
         sessionId: boot?.activeSession?.sessionId || null,
         presetsCount: boot?.settings?.presets?.length || 0,
         hasComposer,
-        hasSidebar,
+        hasThreadSwitcher,
         hasTitlebar,
         rootLength: rootText.length,
         bootstrapRpcMs,
@@ -1211,7 +1211,7 @@ async function runSmokeCheck(win) {
     Boolean(probe.sessionId) &&
     probe.presetsCount > 0 &&
     probe.hasComposer &&
-    probe.hasSidebar &&
+    probe.hasThreadSwitcher &&
     probe.hasTitlebar &&
     consoleErrors.length === 0;
 

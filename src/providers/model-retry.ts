@@ -252,8 +252,24 @@ export function resolveModelRetryPolicy(env: NodeJS.ProcessEnv = process.env): M
   const fallbackModels = readString(env.QLING_LLM_FALLBACK_MODELS)
     .split(",")
     .map((item) => item.trim())
-    .filter(Boolean)
-    .slice(0, 3);
+    .filter(Boolean);
+  const singleFallbackRaw = readString(env.QLING_LLM_FALLBACK_MODEL);
+  if (singleFallbackRaw) {
+    const primaryProvider = readString(env.QLING_LLM_PROVIDER).toLowerCase();
+    let candidate = singleFallbackRaw;
+    if (singleFallbackRaw.includes("::")) {
+      const [roleProvider, roleModel] = singleFallbackRaw.split("::");
+      const normRoleProvider = String(roleProvider ?? "").trim().toLowerCase();
+      const normRoleModel = String(roleModel ?? "").trim();
+      candidate =
+        normRoleModel && (!normRoleProvider || !primaryProvider || normRoleProvider === primaryProvider)
+          ? normRoleModel
+          : "";
+    }
+    if (candidate && !fallbackModels.includes(candidate)) {
+      fallbackModels.push(candidate);
+    }
+  }
   return {
     maxRetries: readBoundedInt(env.QLING_LLM_MAX_RETRIES, 5, 0, 20),
     baseMs: readBoundedInt(env.QLING_LLM_RETRY_BASE_MS, 1000, 100, 10_000),
@@ -261,7 +277,7 @@ export function resolveModelRetryPolicy(env: NodeJS.ProcessEnv = process.env): M
     retryAfterMaxMs: readBoundedInt(env.QLING_LLM_RETRY_AFTER_MAX_MS, 60_000, 0, 600_000),
     maxElapsedMs: readBoundedInt(env.QLING_LLM_RETRY_MAX_ELAPSED_MS, 300_000, 0, 1_800_000),
     runRetryBudget: readBoundedInt(env.QLING_LLM_RUN_RETRY_BUDGET, 20, 0, 200),
-    fallbackModels,
+    fallbackModels: fallbackModels.slice(0, 3),
     streamIdleMs: readStreamIdleMs(env.QLING_LLM_STREAM_IDLE_MS),
   };
 }

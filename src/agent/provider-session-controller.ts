@@ -149,24 +149,46 @@ export function sanitizeMessagesForModelHandoff(
   messages: Message[],
   fromProvider: string,
   toProvider: string,
+  options?: { force?: boolean },
 ): number {
   const from = String(fromProvider ?? "").trim().toLowerCase();
   const to = String(toProvider ?? "").trim().toLowerCase();
-  if (!from || !to || from === to) return 0;
-  let stripped = 0;
-  for (const msg of messages) {
-    if (msg.role !== "assistant") continue;
-    const rec = msg as unknown as Record<string, unknown>;
-    if ("reasoning_content" in rec && rec.reasoning_content !== undefined) {
-      delete rec.reasoning_content;
-      stripped++;
-    }
-    if ("thinking" in rec && rec.thinking !== undefined) {
-      delete rec.thinking;
-      stripped++;
+  const crossTarget = Boolean(options?.force) || (Boolean(from) && Boolean(to) && from !== to);
+  if (!crossTarget) return 0;
+
+  let changes = 0;
+  const knownToolCallIds = new Set<string>();
+  const orphanIndices: number[] = [];
+
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i];
+    if (msg.role === "assistant") {
+      const rec = msg as unknown as Record<string, unknown>;
+      if ("reasoning_content" in rec && rec.reasoning_content !== undefined) {
+        delete rec.reasoning_content;
+        changes++;
+      }
+      if ("thinking" in rec && rec.thinking !== undefined) {
+        delete rec.thinking;
+        changes++;
+      }
+      if (Array.isArray(msg.tool_calls)) {
+        for (const tc of msg.tool_calls) {
+          if (tc?.id) knownToolCallIds.add(tc.id);
+        }
+      }
+    } else if (msg.role === "tool" && msg.tool_call_id) {
+      if (!knownToolCallIds.has(msg.tool_call_id)) {
+        orphanIndices.push(i);
+      }
     }
   }
-  return stripped;
+
+  for (let j = orphanIndices.length - 1; j >= 0; j--) {
+    messages.splice(orphanIndices[j], 1);
+    changes++;
+  }
+  return changes;
 }
 
 export function applyLlmSessionForHost(
@@ -175,6 +197,18 @@ export function applyLlmSessionForHost(
   patch: LlmSessionPatch,
 ): { provider: string; endpoint: string; model: string } {
   const previousProvider = host.config.provider ?? "";
+  const prevConfig = {
+    provider: host.config.provider,
+    endpoint: host.config.endpoint,
+    model: host.config.model,
+    apiKey: host.config.apiKey,
+  };
+  const prevSources = { ...host.llmSources };
+  const prevEnv = {
+    QLING_LLM_PROVIDER: process.env.QLING_LLM_PROVIDER,
+    QLING_LLM_ENDPOINT: process.env.QLING_LLM_ENDPOINT,
+    QLING_LLM_MODEL: process.env.QLING_LLM_MODEL,
+  };
   const { providerChanged, endpointChanged } = validateLlmSessionPatchForHost(host, patch);
   captureGenericCredentialOrigin(process.env, host.config.provider, host.config.endpoint);
   if (typeof patch.provider === "string" && patch.provider.trim()) {
@@ -216,23 +250,40 @@ export function applyLlmSessionForHost(
     );
     if (ensured) host.config.apiKey = ensured;
   }
+
+  try {
+    host.llmClient.reconfigure({
+      authStateDir: host.runtimeRootDir,
+      endpoint: host.config.endpoint ?? "",
+      apiKey: host.config.apiKey,
+      timeoutMs: resolveLlmRequestTimeoutForHost(host),
+      provider: host.config.provider,
+    });
+  } catch (err) {
+    host.config.provider = prevConfig.provider;
+    host.config.endpoint = prevConfig.endpoint;
+    host.config.model = prevConfig.model;
+    host.config.apiKey = prevConfig.apiKey;
+    Object.assign(host.llmSources, prevSources);
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    throw err;
+  }
+
   if (modelChanged || providerChanged) {
     // Explicit switch always supersedes any prior fallback sticky model or temporal tier.
     host.stickyModel = null;
     host.lockedTemporalTier = undefined;
   }
-  if (providerChanged) {
-    sanitizeMessagesForModelHandoff(host.messages, previousProvider, host.config.provider ?? "");
+  if (providerChanged || endpointChanged) {
+    sanitizeMessagesForModelHandoff(host.messages, previousProvider, host.config.provider ?? "", {
+      force: endpointChanged,
+    });
   }
   if (modelChanged) ops.refreshCompactor();
 
-  host.llmClient.reconfigure({
-    authStateDir: host.runtimeRootDir,
-    endpoint: host.config.endpoint ?? "",
-    apiKey: host.config.apiKey,
-    timeoutMs: resolveLlmRequestTimeoutForHost(host),
-    provider: host.config.provider,
-  });
   publishProcessLlmSession({
     provider: host.config.provider ?? "unknown",
     endpoint: host.config.endpoint ?? "",

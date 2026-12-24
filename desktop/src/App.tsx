@@ -63,6 +63,9 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
   const prefs = useWorkbenchPreferences();
   const [draggingRight, setDraggingRight] = useState(false);
   const [floatingChatExpanded, setFloatingChatExpanded] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<
+    "models" | "mcp" | "skills" | "permissions" | "memory" | "appearance" | "diagnostics"
+  >("models");
   const [isNarrowViewport, setIsNarrowViewport] = useState<boolean>(
     () => typeof window !== "undefined" && window.innerWidth < 1060
   );
@@ -407,13 +410,16 @@ export const App: React.FC<AppProps> = ({ client: injectedClient }) => {
                 ? "approvals"
                 : wb.activeView === "computerUse"
                   ? "computerUse"
-                  : "models"
+                  : settingsSection
             }
-            onSectionChange={(sec) =>
+            onSectionChange={(sec) => {
+              if (sec !== "approvals" && sec !== "computerUse") {
+                setSettingsSection(sec);
+              }
               wb.setActiveView(
                 sec === "approvals" ? "approvals" : sec === "computerUse" ? "computerUse" : "settings",
-              )
-            }
+              );
+            }}
             approvalsSlot={
               <div className="approvals-shell">
                 <GovernancePanel

@@ -42,9 +42,9 @@ export interface SweBenchInstanceTelemetry {
   instance_id: string;
   ok: boolean;
   durationMs: number;
-  cacheHitRate: number;
-  costUsd: number;
-  costCny: number;
+  cacheHitRate: number | null;
+  costUsd: number | null;
+  costCny: number | null;
   patchBytes: number;
   attempts: number;
   authError?: boolean;
@@ -91,9 +91,9 @@ export async function writePredictionsJsonl(
 
 export interface SweBenchExecOutcome {
   ok: boolean;
-  cacheHitRate?: number;
-  costUsd?: number;
-  costCny?: number;
+  cacheHitRate?: number | null;
+  costUsd?: number | null;
+  costCny?: number | null;
   patch?: string;
   authError?: boolean;
   errorSummary?: string;
@@ -147,11 +147,12 @@ export function parseHeadlessRunOutput(
   exitedOk: boolean,
   model = "deepseek-v4-1-flash-1017",
 ): SweBenchExecOutcome {
-  let cacheHitRate = 0;
-  let costUsd = 0;
+  let cacheHitRate: number | null = null;
+  let costUsd: number | null = null;
   let promptTokens = 0;
   let completionTokens = 0;
   let cacheReadTokens = 0;
+  let hasCacheReadTokens = false;
   let resultOk = exitedOk;
   let fullErrorText = "";
 
@@ -165,15 +166,20 @@ export function parseHeadlessRunOutput(
           ? (parsed.usage as Record<string, unknown>)
           : null;
       const rawCacheRate = usage?.cacheHitRate ?? parsed.cacheHitRate;
-      if (typeof rawCacheRate === "number" && Number.isFinite(rawCacheRate)) cacheHitRate = rawCacheRate;
+      if (typeof rawCacheRate === "number" && Number.isFinite(rawCacheRate) && rawCacheRate >= 0) {
+        cacheHitRate = rawCacheRate;
+      }
 
       const rawCost = usage?.costUsd ?? parsed.costUsd;
       const parsedCost = typeof rawCost === "number" ? rawCost : typeof rawCost === "string" ? Number(rawCost) : NaN;
-      if (Number.isFinite(parsedCost) && parsedCost > 0) costUsd = parsedCost;
+      if (Number.isFinite(parsedCost) && parsedCost >= 0) costUsd = parsedCost;
 
       if (typeof usage?.promptTokens === "number") promptTokens = usage.promptTokens;
       if (typeof usage?.completionTokens === "number") completionTokens = usage.completionTokens;
-      if (typeof usage?.cacheReadTokens === "number") cacheReadTokens = usage.cacheReadTokens;
+      if (typeof usage?.cacheReadTokens === "number") {
+        cacheReadTokens = usage.cacheReadTokens;
+        hasCacheReadTokens = true;
+      }
 
       if (parsed.type === "result" && typeof parsed.ok === "boolean") {
         resultOk = parsed.ok;
@@ -190,7 +196,7 @@ export function parseHeadlessRunOutput(
     }
   }
 
-  if (costUsd <= 0 && (promptTokens > 0 || completionTokens > 0)) {
+  if (costUsd === null && (promptTokens > 0 || completionTokens > 0)) {
     const ledger = new TaskCostLedger({ fxRateCny: 7.25 });
     const record = ledger.recordUsage("swebench", model || "deepseek-v4-1-flash-1017", {
       promptTokens: Math.max(0, promptTokens - cacheReadTokens),
@@ -199,9 +205,9 @@ export function parseHeadlessRunOutput(
       totalTokens: promptTokens + completionTokens,
     });
     costUsd = record.costUsd;
-    if (cacheHitRate === 0 && cacheReadTokens > 0 && promptTokens > 0) {
-      cacheHitRate = Number(Math.min(1, cacheReadTokens / Math.max(promptTokens, cacheReadTokens)).toFixed(4));
-    }
+  }
+  if (cacheHitRate === null && hasCacheReadTokens && promptTokens > 0) {
+    cacheHitRate = Number(Math.min(1, cacheReadTokens / Math.max(promptTokens, cacheReadTokens)).toFixed(4));
   }
 
   const stderrTail = stderrText.trim();
@@ -226,7 +232,7 @@ export function parseHeadlessRunOutput(
     ok: resultOk,
     cacheHitRate,
     costUsd,
-    costCny: Number((costUsd * 7.25).toFixed(4)),
+    costCny: costUsd === null ? null : Number((costUsd * 7.25).toFixed(4)),
     ...(authError ? { authError: true } : {}),
     ...(errorSummary ? { errorSummary } : {}),
   };
@@ -356,8 +362,22 @@ export async function runSweBenchInstance(
   }
 
   const durationMs = Math.max(1, Date.now() - startedAt);
-  const costUsd = Number(execOutcome.costUsd ?? 0);
-  const costCny = Number(execOutcome.costCny ?? costUsd * 7.25);
+  const costUsd =
+    typeof execOutcome.costUsd === "number" && Number.isFinite(execOutcome.costUsd) && execOutcome.costUsd >= 0
+      ? execOutcome.costUsd
+      : null;
+  const costCny =
+    typeof execOutcome.costCny === "number" && Number.isFinite(execOutcome.costCny) && execOutcome.costCny >= 0
+      ? execOutcome.costCny
+      : costUsd === null
+        ? null
+        : Number((costUsd * 7.25).toFixed(4));
+  const cacheHitRate =
+    typeof execOutcome.cacheHitRate === "number" &&
+    Number.isFinite(execOutcome.cacheHitRate) &&
+    execOutcome.cacheHitRate >= 0
+      ? execOutcome.cacheHitRate
+      : null;
 
   return {
     prediction: formatSweBenchPrediction({
@@ -369,7 +389,7 @@ export async function runSweBenchInstance(
       instance_id: task.instance_id,
       ok: Boolean(execOutcome.ok),
       durationMs,
-      cacheHitRate: Number(execOutcome.cacheHitRate ?? 0),
+      cacheHitRate,
       costUsd,
       costCny,
       patchBytes: Buffer.byteLength(modelPatch, "utf8"),
